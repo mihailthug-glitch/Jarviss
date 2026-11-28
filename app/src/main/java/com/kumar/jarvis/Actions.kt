@@ -38,7 +38,7 @@ object Actions {
                         .putExtra(AlarmClock.EXTRA_HOUR, a.optInt("hour"))
                         .putExtra(AlarmClock.EXTRA_MINUTES, a.optInt("minute"))
                         .putExtra(AlarmClock.EXTRA_MESSAGE, a.optString("label"))
-                        .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
                     launch(ctx, i); "alarm ok"
                 }
                 "timer" -> {
@@ -47,14 +47,16 @@ object Actions {
                         .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
                     launch(ctx, i); "timer ok"
                 }
-                "open_url" -> { launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse(a.optString("url")))); "url ok" }
+                "open_url" -> {
+                    val u = Uri.parse(a.optString("url"))
+                    if (u.scheme != "https") "ссылка заблокирована: разрешён только HTTPS"
+                    else { launch(ctx, Intent(Intent.ACTION_VIEW, u)); "url ok" }
+                }
                 "search" -> {
                     val q = Uri.encode(a.optString("query"))
                     launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$q"))); "search ok"
                 }
-                "click" -> needA11y { it.click(a.optString("text")) }
-                "type" -> needA11y { it.typeText(a.optString("text")) }
-                "enter" -> needA11y { it.enter() }
+                "click", "type", "enter", "scroll", "back", "home", "recents", "notifications" -> "управление экраном отключено в безопасном режиме"
                 "scroll" -> needA11y { it.scroll(a.optString("dir") != "up") }
                 "back" -> needA11y { it.global(AccessibilityService.GLOBAL_ACTION_BACK) }
                 "home" -> needA11y { it.global(AccessibilityService.GLOBAL_ACTION_HOME) }
@@ -107,9 +109,8 @@ object Actions {
         val num = if (number.isNotBlank()) number else findNumber(ctx, contact)
             ?: return "контакт «$contact» не найден (или нет доступа к контактам)"
         val uri = Uri.parse("tel:" + Uri.encode(num))
-        val granted = ctx.checkSelfPermission(android.Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-        launch(ctx, Intent(if (granted) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri))
-        return "звоню $num"
+        launch(ctx, Intent(Intent.ACTION_DIAL, uri))
+        return "открыт номер $num. Вызов нужно подтвердить вручную."
     }
 
     private fun sms(ctx: Context, to: String, text: String): String {

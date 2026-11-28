@@ -16,6 +16,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.widget.Toast
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -69,9 +70,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (running) return START_STICKY
         startInForeground()
         running = true
-        Bus.log("Кумар слушает. Скажи «Кумар, ...»")
+        Bus.log("Кумар запущен. Привет! Я на связи.")
+        Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
         main.post { listen() }
         return START_STICKY
     }
@@ -164,7 +167,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             var history = ""
             try {
                 for (step in 0 until 6) {
-                    val screen = if (step > 0) (KumarAccessibility.instance?.dump() ?: "(спец. возможности выключены)") else ""
+                    // Privacy-first: never transmit screen contents to the remote model.
+                    val screen = ""
                     val r = Brain.ask(this, command, screen, step, history)
                     val phrase = r.optString("say")
                     if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); say(phrase) }
@@ -174,7 +178,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             val a = acts.optJSONObject(k) ?: continue
                             val res = Actions.run(this, a)
                             Bus.log("→ ${a.optString("type")}: $res")
-                            history += "${a.optString("type")}:$res; "
+                            history += "${a.optString("type")}:done; "
                         }
                     }
                     if (!r.optBoolean("continue", false)) break
@@ -205,6 +209,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         tts?.shutdown()
         worker.shutdownNow()
         Bus.log("Кумар остановлен")
+        Toast.makeText(this, "Кумар остановлен", Toast.LENGTH_SHORT).show()
         super.onDestroy()
     }
 }

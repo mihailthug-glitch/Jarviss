@@ -8,34 +8,38 @@ import java.net.URL
 object Brain {
     fun prefs(ctx: Context) = ctx.getSharedPreferences("kumar", Context.MODE_PRIVATE)
 
-    /** Отправляет команду на сервер бота (/jarvis) и возвращает JSON: say, actions, continue. */
     fun ask(ctx: Context, text: String, screen: String, step: Int, history: String): JSONObject {
         val p = prefs(ctx)
         val base = (p.getString("url", "") ?: "").trim().trimEnd('/')
-        val token = (p.getString("token", "") ?: "").trim()
-        if (base.isEmpty()) return JSONObject().put("say", "Не задан адрес сервера в настройках.")
+        if (base.isBlank()) return JSONObject().put("say", "Не задан адрес сервера.")
+        val endpoint = try { URL(base) } catch (_: Exception) { null }
+        if (endpoint == null || endpoint.protocol != "https" || endpoint.host.isNullOrBlank())
+            return JSONObject().put("say", "Запрос заблокирован: нужен HTTPS адрес.")
+        val token = SecretStore.get(ctx)
+        if (token.isBlank()) return JSONObject().put("say", "Сначала задай токен сервера в настройках.")
         val c = URL("$base/jarvis").openConnection() as HttpURLConnection
         try {
+            c.instanceFollowRedirects = false
             c.requestMethod = "POST"
-            c.connectTimeout = 15000
-            c.readTimeout = 60000
+            c.connectTimeout = 10000
+            c.readTimeout = 30000
             c.doOutput = true
+            c.setRequestProperty("Accept", "application/json")
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             c.setRequestProperty("Authorization", "Bearer $token")
             val body = JSONObject()
-                .put("text", text).put("screen", screen)
-                .put("step", step).put("history", history)
+                .put("text", text.take(2000))
+                .put("screen", "")
+                .put("step", step.coerceIn(0, 5))
+                .put("history", history.take(1000))
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
+            if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")
             val stream = if (code < 400) c.inputStream else c.errorStream
-            val resp = stream?.bufferedReader(Charsets.UTF_8)?.readText() ?: ""
-            return try {
-                JSONObject(resp)
-            } catch (e: Exception) {
-                JSONObject().put("say", "Сервер ответил странно, код $code.")
-            }
-        } finally {
-            c.disconnect()
-        }
+            val bytes = stream?.use { it.readNBytes(65537) } ?: ByteArray(0)
+            if (bytes.size > 65536) return JSONObject().put("say", "Ответ сервера слишком большой и был отклонён.")
+            val response = String(bytes, Charsets.UTF_8)
+            return try { JSONObject(response) } catch (_: Exception) { JSONObject().put("say", "Ошибка ответа сервера: $code") }
+        } finally { c.disconnect() }
     }
 }
