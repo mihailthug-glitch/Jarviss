@@ -20,3 +20,9 @@ GitHub Actions builds a debug APK and, when signing secrets are configured, a si
 Never commit API keys, passwords, signing keys, or `.env` files. Keep the release keystore and its passwords backed up offline. A shared bearer token should never be shipped inside a public APK.
 
 Latest Android accessibility and app-launch fixes are included in the current main branch.
+
+## User token onboarding
+
+The Android app ships with only the public HTTPS server URL. It does not contain a shared API token.
+For the current backend, a user needs an individual bearer token issued by the service administrator. Until a self-service registration/token-issuance endpoint is implemented on the backend, users cannot mint their own token inside the APK; the administrator must create/provision one through the backend's supported admin mechanism and deliver it privately.
+Never place bearer tokens in source code, APK resources, GitHub Actions artifacts, screenshots, or public chat. Revoke and rotate any token that has been exposed.
