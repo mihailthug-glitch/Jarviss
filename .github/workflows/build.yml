@@ -37,6 +37,8 @@ jobs:
   signed-release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -88,3 +90,10 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 30
+      - name: Publish signed APK to Releases
+        if: steps.signing.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk Jarviss.apk
+          gh release create "build-${{ github.run_number }}" Jarviss.apk --title "Jarviss build ${{ github.run_number }}" --notes "Signed release APK" --latest
