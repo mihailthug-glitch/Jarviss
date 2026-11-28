@@ -21,3 +21,6 @@ This is a debug APK for testing, not a production-signed release. Do not distrib
 - Never commit API keys, passwords, signing keys, or `.env` files.
 
 Portrait avatar is now used for the launcher and home screen.
+
+
+Release signing secrets are configured in the repository. A fresh workflow run will verify the signed release pipeline.
