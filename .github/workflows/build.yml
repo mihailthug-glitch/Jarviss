@@ -1,9 +1,17 @@
 name: Build APK
 on:
   push:
+    branches: [main, security-diamond-ui]
+  pull_request:
   workflow_dispatch:
+
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,14 +24,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - run: gradle :app:assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
+      - name: Assemble debug APK
+        run: gradle :app:assembleDebug --no-daemon
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: kumar-jarvis-apk
+          name: jarviss-debug-apk
           path: app/build/outputs/apk/debug/*.apk
-      - name: Publish APK to Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp app/build/outputs/apk/debug/app-debug.apk KumarJarvis.apk
-          gh release create "v${{ github.run_number }}" KumarJarvis.apk --title "Kumar Jarvis build ${{ github.run_number }}" --notes "Debug APK" --latest
+          if-no-files-found: error
+          retention-days: 7
