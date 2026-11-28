@@ -240,7 +240,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         }
                     }
                     if (!response.optBoolean("continue", false)) break
-                    Thread.sleep(1200)
+                    // No artificial pause: continue immediately after each action step.
                 }
             } catch (e: Exception) {
                 Bus.log("Ошибка: ${e.message}")

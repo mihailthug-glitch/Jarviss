@@ -4,9 +4,11 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.view.KeyEvent
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.CountDownLatch
@@ -21,11 +23,10 @@ object Actions {
         "настройки" to "настройки", "ватсап" to "whatsapp", "вотсап" to "whatsapp",
         "инстаграм" to "instagram", "тикток" to "tiktok", "карты" to "maps",
         "музыка" to "music", "спотифай" to "spotify", "почта" to "gmail",
-        "калькулятор" to "calculator", "галерея" to "gallery", "фото" to "photos"
+        "калькулятор" to "calculator", "галерея" to "gallery", "фото" to "photos",
+        "вайбер" to "viber"
     )
 
-    // Start activities on Android's main thread. Voice commands are processed on a
-    // worker thread; dispatching UI launches there can be unreliable on some devices.
     private fun launch(ctx: Context, i: Intent) {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -35,17 +36,10 @@ object Actions {
         val latch = CountDownLatch(1)
         val failure = AtomicReference<Exception?>(null)
         Handler(Looper.getMainLooper()).post {
-            try {
-                ctx.startActivity(i)
-            } catch (e: Exception) {
-                failure.set(e)
-            } finally {
-                latch.countDown()
-            }
+            try { ctx.startActivity(i) } catch (e: Exception) { failure.set(e) }
+            finally { latch.countDown() }
         }
-        if (!latch.await(5, TimeUnit.SECONDS)) {
-            throw IllegalStateException("Android не подтвердил запуск приложения за 5 секунд")
-        }
+        if (!latch.await(5, TimeUnit.SECONDS)) throw IllegalStateException("Android не подтвердил запуск приложения")
         failure.get()?.let { throw it }
     }
 
@@ -56,13 +50,16 @@ object Actions {
                 "open_app" -> openApp(ctx, a.optString("name"))
                 "call" -> call(ctx, a.optString("number"), a.optString("contact"))
                 "sms" -> sms(ctx, a.optString("to"), a.optString("text"))
+                "open_chat" -> openChat(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"))
+                "messenger_message" -> messengerMessage(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"), a.optString("text"))
+                "messenger_call" -> messengerCall(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"))
                 "alarm" -> {
                     val i = Intent(AlarmClock.ACTION_SET_ALARM)
                         .putExtra(AlarmClock.EXTRA_HOUR, a.optInt("hour"))
                         .putExtra(AlarmClock.EXTRA_MINUTES, a.optInt("minute"))
                         .putExtra(AlarmClock.EXTRA_MESSAGE, a.optString("label"))
                         .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
-                    launch(ctx, i); "открыт экран создания будильника"
+                    launch(ctx, i); "открыт экран создания будильника, подтверди сохранение"
                 }
                 "timer" -> {
                     val i = Intent(AlarmClock.ACTION_SET_TIMER)
@@ -70,6 +67,9 @@ object Actions {
                         .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
                     launch(ctx, i); "открыт экран таймера"
                 }
+                "media" -> media(ctx, a.optString("command", "play_pause"))
+                "lock_screen" -> needA11y { if (android.os.Build.VERSION.SDK_INT >= 28) it.global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) else false }
+                "power_menu" -> needA11y { it.global(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG) }
                 "open_url" -> {
                     val u = Uri.parse(a.optString("url"))
                     if (u.scheme != "https" || u.host.isNullOrBlank()) "ссылка заблокирована: разрешён только HTTPS"
@@ -90,9 +90,7 @@ object Actions {
                 "wait" -> { Thread.sleep(a.optLong("ms", 1000).coerceIn(100, 5000)); "ожидание завершено" }
                 else -> "неизвестное действие: $type"
             }
-        } catch (e: Exception) {
-            "ошибка $type: ${e.message ?: "неизвестная ошибка"}"
-        }
+        } catch (e: Exception) { "ошибка $type: ${e.message ?: "неизвестная ошибка"}" }
     }
 
     private fun needA11y(block: (KumarAccessibility) -> Boolean): String {
@@ -110,16 +108,92 @@ object Actions {
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(launcher, PackageManager.MATCH_ALL)
         val found = apps.firstOrNull { normalize(it.loadLabel(pm).toString()) == wanted }
-            ?: apps.firstOrNull {
-                val label = normalize(it.loadLabel(pm).toString())
-                label.contains(wanted) || wanted.contains(label)
-            }
+            ?: apps.firstOrNull { val label = normalize(it.loadLabel(pm).toString()); label.contains(wanted) || wanted.contains(label) }
             ?: apps.firstOrNull { normalize(it.activityInfo.packageName).contains(wanted.replace(" ", "")) }
             ?: return "не нашёл приложение «$nameRaw». Проверь, что оно установлено."
-        val intent = pm.getLaunchIntentForPackage(found.activityInfo.packageName)
-            ?: return "Android не дал открыть «$nameRaw»"
+        val intent = pm.getLaunchIntentForPackage(found.activityInfo.packageName) ?: return "Android не дал открыть «$nameRaw»"
         launch(ctx, intent)
-        return "команда запуска отправлена: ${found.loadLabel(pm)} (${found.activityInfo.packageName})"
+        return "открыто: ${found.loadLabel(pm)}"
+    }
+
+    private fun messengerPackage(app: String): String? = when (normalize(app)) {
+        "whatsapp", "ватсап", "вотсап", "вацап" -> "com.whatsapp"
+        "telegram", "телеграм", "телега" -> "org.telegram.messenger"
+        "viber", "вайбер" -> "com.viber.voip"
+        else -> null
+    }
+
+    private fun digits(phone: String) = phone.filter { it.isDigit() }
+
+    private fun openChat(ctx: Context, app: String, contact: String, phone: String, username: String): String {
+        val target = normalize(app)
+        val p = messengerPackage(target) ?: return "укажи мессенджер: WhatsApp, Telegram или Viber"
+        val number = digits(phone)
+        val user = username.trim().removePrefix("@")
+        val uri = when (p) {
+            "com.whatsapp" -> if (number.isNotBlank()) Uri.parse("https://wa.me/$number") else null
+            "org.telegram.messenger" -> when {
+                user.isNotBlank() -> Uri.parse("tg://resolve?domain=${Uri.encode(user)}")
+                number.isNotBlank() -> Uri.parse("tg://msg?to=${Uri.encode(number)}")
+                else -> null
+            }
+            else -> if (number.isNotBlank()) Uri.parse("viber://chat?number=${Uri.encode("+" + number)}") else null
+        }
+        if (uri == null) return "для этого чата нужен номер с кодом страны или username. Имя контакта: $contact"
+        return try {
+            launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(p))
+            "открываю чат в $app. Если ссылка не поддерживается, открою приложение вручную."
+        } catch (_: Exception) {
+            val i = ctx.packageManager.getLaunchIntentForPackage(p) ?: return "$app не установлен"
+            launch(ctx, i); "открыл $app. Для поиска контакта нужен номер или username."
+        }
+    }
+
+    private fun messengerMessage(ctx: Context, app: String, contact: String, phone: String, username: String, text: String): String {
+        if (text.isBlank()) return "не услышал текст сообщения"
+        val target = normalize(app)
+        val p = messengerPackage(target) ?: return "укажи WhatsApp, Telegram или Viber"
+        if (target.contains("whats") && digits(phone).isNotBlank()) {
+            val uri = Uri.parse("https://wa.me/${digits(phone)}?text=${Uri.encode(text)}")
+            launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(p))
+            return "сообщение подготовлено в WhatsApp для $contact. Проверь и нажми отправить."
+        }
+        if (target.contains("telegram")) {
+            val user = username.trim().removePrefix("@")
+            val uri = if (user.isNotBlank()) Uri.parse("tg://resolve?domain=${Uri.encode(user)}&text=${Uri.encode(text)}")
+                else if (digits(phone).isNotBlank()) Uri.parse("tg://msg?to=${Uri.encode(digits(phone))}&text=${Uri.encode(text)}") else null
+            if (uri != null) {
+                launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(p))
+                return "сообщение подготовлено в Telegram. Проверь чат и отправь вручную."
+            }
+        }
+        if (target.contains("viber") && digits(phone).isNotBlank()) {
+            launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("viber://chat?number=${Uri.encode("+" + digits(phone))}")).setPackage(p))
+            return "открыл чат Viber. Вставь текст и подтверди отправку: $text"
+        }
+        val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).setPackage(p)
+        launch(ctx, share)
+        return "открыл $app с подготовленным текстом. Выбери получателя $contact и подтверди отправку."
+    }
+
+    private fun messengerCall(ctx: Context, app: String, contact: String, phone: String, username: String): String {
+        val opened = openChat(ctx, app, contact, phone, username)
+        if (opened.startsWith("ошибка") || opened.contains("не установлен") || opened.startsWith("укажи")) return opened
+        return "$opened Для звонка нажми кнопку вызова в приложении и подтверди его."
+    }
+
+    private fun media(ctx: Context, command: String): String {
+        val key = when (normalize(command)) {
+            "play", "включить", "старт" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause", "пауза", "стоп" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next", "следующая", "дальше" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "предыдущая", "назад" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+        return "медиа-команда отправлена"
     }
 
     private fun findNumber(ctx: Context, name: String): String? {
