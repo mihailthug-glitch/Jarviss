@@ -16,6 +16,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.widget.Toast
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -166,7 +167,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             var history = ""
             try {
                 for (step in 0 until 6) {
-                    val screen = if (step > 0) (KumarAccessibility.instance?.dump() ?: "(спец. возможности выключены)") else ""
+                    // Privacy-first: never transmit screen contents to the remote model.
+                    val screen = ""
                     val r = Brain.ask(this, command, screen, step, history)
                     val phrase = r.optString("say")
                     if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); say(phrase) }
