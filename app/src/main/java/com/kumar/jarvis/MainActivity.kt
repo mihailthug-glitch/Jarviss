@@ -23,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 class MainActivity : Activity() {
+    companion object { private const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app" }
     private lateinit var logView: TextView
     private lateinit var url: EditText
     private lateinit var token: EditText
@@ -82,7 +83,7 @@ class MainActivity : Activity() {
         add(hero, label("ДОБРО ПОЖАЛОВАТЬ", 11f, cyan, true), 14)
         add(hero, label("Я Кумар. Твой личный помощник.", 21f, Color.WHITE, true), 6)
         add(hero, label("Скажи «Кумар» и дай команду. Я на связи.", 13f, muted), 6)
-        add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на указанный тобой HTTPS-сервер. Экран телефона не передаётся.", 11f, muted), 10)
+        add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на HTTPS-сервер. Текст экрана передаётся только после отдельного включения этой функции.", 11f, muted), 10)
         add(root, hero, 12)
 
         val controls = card()
@@ -99,7 +100,7 @@ class MainActivity : Activity() {
 
         val setup = card()
         add(setup, label("ПОДКЛЮЧЕНИЕ И ЗАЩИТА", 11f, cyan, true), 0)
-        url = edit("HTTPS адрес сервера", p.getString("url", "") ?: "")
+        url = edit("HTTPS адрес сервера", p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL)
         token = edit("Токен сервера (зашифруется)", SecretStore.get(this), true)
         add(setup, url, 10); add(setup, token, 8)
         add(setup, button("СОХРАНИТЬ НАСТРОЙКИ", action = {
@@ -110,6 +111,15 @@ class MainActivity : Activity() {
                 SecretStore.put(this, token.text.toString().trim())
                 log("Настройки сохранены. Токен защищён Android Keystore.")
             }
+        }), 8)
+        add(setup, button("ВКЛЮЧИТЬ УПРАВЛЕНИЕ ПРИЛОЖЕНИЯМИ", action = {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            log("В настройках Android найди Кумар и включи специальные возможности. Это даст возможность нажимать кнопки и листать экран.")
+        }), 8)
+        add(setup, button("РАЗРЕШИТЬ ЧТЕНИЕ ТЕКСТА ЭКРАНА ДЛЯ ИИ", action = {
+            val enabled = !p.getBoolean("share_screen_context", false)
+            p.edit().putBoolean("share_screen_context", enabled).apply()
+            log(if (enabled) "Передача видимого текста экрана включена. Не используй её в банковских и приватных приложениях." else "Передача текста экрана выключена.")
         }), 8)
         add(setup, button("РАЗРЕШЕНИЯ МИКРОФОНА И УВЕДОМЛЕНИЙ", action = {
             val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
