@@ -38,11 +38,14 @@ object LocalCommands {
         return s
     }
 
+    @Volatile var lastResult: String = ""
+
     private fun act(ctx: Context, type: String, vararg kv: Pair<String, Any>): String {
         val o = JSONObject().put("type", type)
         for ((k, v) in kv) o.put(k, v)
         val r = Actions.run(ctx, o)
         Bus.log("→ $type: $r")
+        lastResult = r
         return r
     }
 

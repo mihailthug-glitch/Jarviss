@@ -127,7 +127,17 @@ class MainActivity : Activity() {
         add(setup, button("РАЗРЕШЕНИЯ: МИКРОФОН, ЗВОНКИ, КОНТАКТЫ", action = {
             val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS)
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            if (Build.VERSION.SDK_INT >= 31) perms.add(Manifest.permission.BLUETOOTH_CONNECT)
             requestPermissions(perms.toTypedArray(), 11)
+        }), 8)
+        add(setup, button("ОКНА ПОВЕРХ ЭКРАНА: РАЗРЕШИТЬ", action = {
+            if (Settings.canDrawOverlays(this)) log("Окна поверх экрана уже разрешены.")
+            else startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }), 8)
+        add(setup, button("ВСПЛЫВАЮЩИЕ ОКНА: ВКЛ / ВЫКЛ", action = {
+            val on = !p.getBoolean("overlay_enabled", true)
+            p.edit().putBoolean("overlay_enabled", on).apply()
+            log(if (on) "Всплывающие окна включены (ответы, наушники)." else "Всплывающие окна выключены.")
         }), 8)
         add(setup, button("НАСТРОЙКИ БАТАРЕИ", action = {
             val pm = getSystemService(PowerManager::class.java)

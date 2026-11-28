@@ -43,6 +43,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var listening = false
     private var retryPending = false
     @Volatile private var busy = false
+    private var audioMon: AudioDeviceMonitor? = null
     private var awaitingUntil = 0L
     private var beepsMuted = false
 
@@ -128,6 +129,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         startInForeground()
         running = true
         Bus.log("Кумар запущен. Привет! Я на связи.")
+        Overlay.show(this, "Кумар", if (alwaysListen()) "Запущен. Скажи «Кумар» и команду." else "Запущен. Нажми «Говорить» в уведомлении.", 3000L)
+        audioMon = AudioDeviceMonitor(this).also { it.start() }
         Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
         main.post { listen() }
         return START_STICKY
@@ -258,6 +261,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     awaiting = true
                     awaitingUntil = SystemClock.elapsedRealtime() + 8000L
                     Bus.log("Услышал «Кумар», жду команду")
+                    Overlay.show(this, "Кумар", "Слушаю…", 3000L)
                     say("Слушаю")
                     return
                 }
@@ -266,6 +270,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
         if (command.isNullOrBlank()) { scheduleListen(250L); return }
         Bus.log("Команда: $command")
+        Overlay.show(this, "Команда", command, 2500L)
         process(command)
     }
 
@@ -277,6 +282,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 val local = try { LocalCommands.tryHandle(this, command) } catch (e: Exception) { Bus.log("Локальная команда: ${e.message}"); null }
                 if (local != null) {
                     if (local.isNotBlank()) { Bus.log("Кумар: $local"); say(local) }
+                    val shown = if (local.isNotBlank()) local else LocalCommands.lastResult
+                    if (shown.isNotBlank()) Overlay.show(this, "Кумар", shown, 3500L)
                     return@execute
                 }
                 for (step in 0 until 6) {
@@ -285,7 +292,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     } else ""
                     val response = Brain.ask(this, command, screen, step, history)
                     val phrase = response.optString("say")
-                    if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); say(phrase) }
+                    var overlayText = phrase
+                    if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); say(phrase); Overlay.show(this, "Кумар", phrase, 5000L) }
                     val actions = response.optJSONArray("actions")
                     if (actions != null) {
                         for (index in 0 until actions.length()) {
@@ -293,13 +301,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             val result = Actions.run(this, action)
                             Bus.log("→ ${action.optString("type")}: $result")
                             history += "${action.optString("type")}: $result; "
+                            overlayText = (overlayText + "\n→ " + result).trim()
                         }
                     }
+                    if (overlayText.isNotBlank()) Overlay.show(this, "Кумар", overlayText.lines().takeLast(4).joinToString("\n"), 5000L)
                     if (!response.optBoolean("continue", false)) break
                     // No artificial pause: continue immediately after each action step.
                 }
             } catch (e: Exception) {
                 Bus.log("Ошибка: ${e.message}")
+                Overlay.show(this, "Ошибка", e.message ?: "что-то сломалось", 4000L)
                 say("Сорян, братан, что-то сломалось")
             } finally {
                 busy = false
@@ -326,6 +337,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         running = false
+        audioMon?.stop()
+        audioMon = null
+        Overlay.show(this, "Кумар", "Остановлен", 2000L)
         unmuteBeeps()
         main.removeCallbacks(retryListening)
         retryPending = false
