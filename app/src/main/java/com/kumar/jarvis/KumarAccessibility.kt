@@ -39,16 +39,20 @@ class KumarAccessibility : AccessibilityService() {
     /** Текст экрана для ИИ: кнопки, поля, подписи. */
     fun dump(): String {
         val root = rootInActiveWindow ?: return "(экран недоступен)"
-        val sb = StringBuilder()
-        sb.append("Приложение: ").append(root.packageName).append('\n')
+        val pkg = root.packageName?.toString()?.lowercase().orEmpty()
+        val privateHints = listOf("bank", "finance", "wallet", "revolut", "wise", "paypal",
+            "bnp", "pkobp", "mbank", "m-bank", "ing", "santander", "authenticator",
+            "1password", "bitwarden", "keepass")
+        if (privateHints.any { pkg.contains(it) }) return "(защищённое приложение: данные экрана не передаются)"
+        val sb = StringBuilder().append("Приложение: ").append(pkg).append('\n')
         fun walk(n: AccessibilityNodeInfo?) {
-            if (n == null || sb.length > 3000) return
-            val t = n.text?.toString() ?: n.contentDescription?.toString()
-            if (n.isVisibleToUser) {
-                if (n.isEditable) {
-                    sb.append("[поле] ").append((t ?: "").take(80)).append('\n')
-                } else if (!t.isNullOrBlank()) {
-                    sb.append(if (n.isClickable) "[кнопка] " else "").append(t.take(80)).append('\n')
+            if (n == null || sb.length > 1800) return
+            if (n.isVisibleToUser && !n.isPassword) {
+                val t = n.text?.toString() ?: n.contentDescription?.toString()
+                if (!t.isNullOrBlank() && !t.contains("password", true) &&
+                    !t.contains("парол", true) && !t.contains("verification code", true)) {
+                    if (n.isEditable) sb.append("[поле ввода, текст скрыт]\n")
+                    else sb.append(if (n.isClickable) "[кнопка] " else "").append(t.take(70)).append('\n')
                 }
             }
             for (i in 0 until n.childCount) walk(n.getChild(i))
