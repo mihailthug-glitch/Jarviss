@@ -1,0 +1,131 @@
+package com.kumar.jarvis
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class KumarAccessibility : AccessibilityService() {
+
+    companion object {
+        @Volatile var instance: KumarAccessibility? = null
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        Bus.log("Спец. возможности подключены ✅")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        instance = null
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        instance = null
+        super.onDestroy()
+    }
+
+    /** Текст экрана для ИИ: кнопки, поля, подписи. */
+    fun dump(): String {
+        val root = rootInActiveWindow ?: return "(экран недоступен)"
+        val sb = StringBuilder()
+        sb.append("Приложение: ").append(root.packageName).append('\n')
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || sb.length > 3000) return
+            val t = n.text?.toString() ?: n.contentDescription?.toString()
+            if (n.isVisibleToUser) {
+                if (n.isEditable) {
+                    sb.append("[поле] ").append((t ?: "").take(80)).append('\n')
+                } else if (!t.isNullOrBlank()) {
+                    sb.append(if (n.isClickable) "[кнопка] " else "").append(t.take(80)).append('\n')
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        return sb.toString()
+    }
+
+    fun click(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val nodes = root.findAccessibilityNodeInfosByText(text)
+        val target = nodes.firstOrNull { it.isVisibleToUser } ?: return false
+        var n: AccessibilityNodeInfo? = target
+        while (n != null && !n.isClickable) n = n.parent
+        if (n != null) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val r = Rect()
+        target.getBoundsInScreen(r)
+        return gesture(r.centerX().toFloat(), r.centerY().toFloat(), null, null, 50)
+    }
+
+    private fun findEditable(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (root == null) return null
+        if (root.isEditable && root.isVisibleToUser) return root
+        for (i in 0 until root.childCount) {
+            val f = findEditable(root.getChild(i))
+            if (f != null) return f
+        }
+        return null
+    }
+
+    fun typeText(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root) ?: return false
+        val b = Bundle()
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+    }
+
+    fun enter(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root) ?: return false
+        if (Build.VERSION.SDK_INT >= 30) {
+            return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+        return false
+    }
+
+    fun scroll(down: Boolean): Boolean {
+        val m = resources.displayMetrics
+        val x = m.widthPixels / 2f
+        val from = m.heightPixels * (if (down) 0.7f else 0.3f)
+        val to = m.heightPixels * (if (down) 0.3f else 0.7f)
+        return gesture(x, from, x, to, 350)
+    }
+
+    fun global(action: Int): Boolean = performGlobalAction(action)
+
+    private fun gesture(x1: Float, y1: Float, x2: Float?, y2: Float?, duration: Long): Boolean {
+        val p = Path()
+        p.moveTo(x1, y1)
+        if (x2 != null && y2 != null) p.lineTo(x2, y2)
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, duration))
+            .build()
+        val latch = CountDownLatch(1)
+        var ok = false
+        val sent = dispatchGesture(g, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                ok = true
+                latch.countDown()
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                latch.countDown()
+            }
+        }, null)
+        if (!sent) return false
+        latch.await(3, TimeUnit.SECONDS)
+        return ok
+    }
+}
