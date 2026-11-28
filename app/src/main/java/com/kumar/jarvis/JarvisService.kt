@@ -168,7 +168,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             try {
                 for (step in 0 until 6) {
                     // Privacy-first: never transmit screen contents to the remote model.
-                    val screen = ""
+                    val screen = if (Brain.prefs(this).getBoolean("share_screen_context", false)) {
+                        KumarAccessibility.instance?.dump().orEmpty().take(1800)
+                    } else ""
                     val r = Brain.ask(this, command, screen, step, history)
                     val phrase = r.optString("say")
                     if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); say(phrase) }
