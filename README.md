@@ -19,3 +19,5 @@ This is a debug APK for testing, not a production-signed release. Do not distrib
 - App backup is disabled.
 - CI has read-only repository permissions and does not publish APK releases.
 - Never commit API keys, passwords, signing keys, or `.env` files.
+
+Portrait avatar is now used for the launcher and home screen.
