@@ -103,6 +103,7 @@ class MainActivity : Activity() {
         url = edit("HTTPS адрес сервера", p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL)
         token = edit("Токен сервера (зашифруется)", SecretStore.get(this), true)
         add(setup, url, 10); add(setup, token, 8)
+        add(setup, label("Адрес сервера уже заполнен. Личный токен выдаёт администратор сервиса после регистрации. Не используй общий токен из чата и не вставляй секреты в публичный APK.", 11f, muted), 8)
         add(setup, button("СОХРАНИТЬ НАСТРОЙКИ", action = {
             val endpoint = url.text.toString().trim().trimEnd('/')
             if (!endpoint.startsWith("https://")) log("Настройки не сохранены: сервер должен использовать HTTPS.")
