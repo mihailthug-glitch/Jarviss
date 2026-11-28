@@ -87,6 +87,22 @@ object LocalCommands {
         if (Regex("^(предыдущий|предыдущая|предыдущий трек|предыдущая песня|прошлая песня|прошлый трек|включи предыдущий трек)$").matches(t)) {
             act(ctx, "media", "command" to "previous"); return ""
         }
+        // громкость в процентах
+        Regex("(увеличь|прибавь|добавь|повысь|подними|убавь|уменьши|понизь|снизь|убери|громче|погромче|тише|потише)(?: громкость| звук)?(?: на)? (\\d{1,3})").find(t)?.let { mt ->
+            val up = Regex("^(увеличь|прибавь|добавь|повысь|подними|громче|погромче)").containsMatchIn(mt.groupValues[1])
+            val n = mt.groupValues[2].toInt().coerceIn(0, 100)
+            return result(act(ctx, "volume", "delta" to (if (up) n else -n)), "").ifBlank { "Громкость " + (if (up) "плюс " else "минус ") + n }
+        }
+        Regex("(?:громкост\\w*|звук)(?: на| в| до)? (\\d{1,3})").find(t)?.let { mt ->
+            val n = mt.groupValues[1].toInt().coerceIn(0, 100)
+            return result(act(ctx, "volume", "percent" to n), "Громкость $n")
+        }
+        if (Regex("(громкост\\w*|звук)(?: на| в| до)? (максимум|максимальн\\w*|полную)").containsMatchIn(t)) {
+            return result(act(ctx, "volume", "percent" to 100), "Громкость максимум")
+        }
+        if (Regex("(громкост\\w*|звук)(?: на| в| до)? (минимум|минимальн\\w*)|^без звука$").containsMatchIn(t)) {
+            return result(act(ctx, "volume", "percent" to 0), "Громкость минимум")
+        }
         if (Regex("^(громче|погромче|прибавь звук|прибавь громкость|увеличь громкость)$").matches(t)) {
             act(ctx, "volume", "dir" to "up"); return ""
         }

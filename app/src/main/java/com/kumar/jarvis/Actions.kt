@@ -70,7 +70,7 @@ object Actions {
                 }
                 "media" -> media(ctx, a.optString("command", "play_pause"))
                 "flashlight" -> flashlight(ctx, a.optBoolean("on", true))
-                "volume" -> volume(ctx, a.optString("dir", "up"))
+                "volume" -> volume(ctx, a)
                 "lock_screen" -> needA11y { if (android.os.Build.VERSION.SDK_INT >= 28) it.global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) else false }
                 "power_menu" -> needA11y { it.global(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG) }
                 "open_url" -> {
@@ -132,11 +132,22 @@ object Actions {
         return if (on) "фонарик включён" else "фонарик выключен"
     }
 
-    private fun volume(ctx: Context, dir: String): String {
+    private fun volume(ctx: Context, a: JSONObject): String {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val d = if (dir == "down") AudioManager.ADJUST_LOWER else AudioManager.ADJUST_RAISE
-        repeat(2) { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, d, AudioManager.FLAG_SHOW_UI) }
-        return "громкость изменена"
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val idx = when {
+            a.has("percent") -> Math.round(a.optInt("percent").coerceIn(0, 100) * max / 100.0).toInt()
+            a.has("delta") -> {
+                val d = a.optInt("delta")
+                var change = Math.round(d * max / 100.0).toInt()
+                if (change == 0 && d != 0) change = if (d > 0) 1 else -1
+                cur + change
+            }
+            else -> cur + (if (a.optString("dir", "up") == "down") -2 else 2)
+        }.coerceIn(0, max)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, idx, AudioManager.FLAG_SHOW_UI)
+        return "громкость ${Math.round(idx * 100.0 / max).toInt()}%"
     }
 
     private fun messengerPackage(app: String): String? = when (normalize(app)) {
