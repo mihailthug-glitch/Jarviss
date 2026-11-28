@@ -38,7 +38,7 @@ object Actions {
                         .putExtra(AlarmClock.EXTRA_HOUR, a.optInt("hour"))
                         .putExtra(AlarmClock.EXTRA_MINUTES, a.optInt("minute"))
                         .putExtra(AlarmClock.EXTRA_MESSAGE, a.optString("label"))
-                        .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
                     launch(ctx, i); "alarm ok"
                 }
                 "timer" -> {
@@ -56,7 +56,7 @@ object Actions {
                     val q = Uri.encode(a.optString("query"))
                     launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$q"))); "search ok"
                 }
-                "click", "type", "enter" -> "действие заблокировано в безопасном режиме: требуется отдельное подтверждение на телефоне"
+                "click", "type", "enter", "scroll", "back", "home", "recents", "notifications" -> "управление экраном отключено в безопасном режиме"
                 "scroll" -> needA11y { it.scroll(a.optString("dir") != "up") }
                 "back" -> needA11y { it.global(AccessibilityService.GLOBAL_ACTION_BACK) }
                 "home" -> needA11y { it.global(AccessibilityService.GLOBAL_ACTION_HOME) }
