@@ -7,6 +7,11 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
 object Actions {
@@ -19,9 +24,29 @@ object Actions {
         "калькулятор" to "calculator", "галерея" to "gallery", "фото" to "photos"
     )
 
+    // Start activities on Android's main thread. Voice commands are processed on a
+    // worker thread; dispatching UI launches there can be unreliable on some devices.
     private fun launch(ctx: Context, i: Intent) {
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        ctx.startActivity(i)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            ctx.startActivity(i)
+            return
+        }
+        val latch = CountDownLatch(1)
+        val failure = AtomicReference<Exception?>(null)
+        Handler(Looper.getMainLooper()).post {
+            try {
+                ctx.startActivity(i)
+            } catch (e: Exception) {
+                failure.set(e)
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (!latch.await(5, TimeUnit.SECONDS)) {
+            throw IllegalStateException("Android не подтвердил запуск приложения за 5 секунд")
+        }
+        failure.get()?.let { throw it }
     }
 
     fun run(ctx: Context, a: JSONObject): String {
@@ -94,7 +119,7 @@ object Actions {
         val intent = pm.getLaunchIntentForPackage(found.activityInfo.packageName)
             ?: return "Android не дал открыть «$nameRaw»"
         launch(ctx, intent)
-        return "открываю ${found.loadLabel(pm)}"
+        return "команда запуска отправлена: ${found.loadLabel(pm)} (${found.activityInfo.packageName})"
     }
 
     private fun findNumber(ctx: Context, name: String): String? {
