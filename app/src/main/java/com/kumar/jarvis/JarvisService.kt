@@ -10,7 +10,9 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
+import android.media.AudioManager
 import android.os.Handler
+import android.os.SystemClock
 import android.os.IBinder
 import android.os.Looper
 import android.speech.RecognitionListener
@@ -26,6 +28,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
         const val ACTION_STOP = "com.kumar.jarvis.STOP"
+        const val ACTION_LISTEN = "com.kumar.jarvis.LISTEN"
         @Volatile var running = false
         private val WAKE = Regex("(кумар|кумер|кумор|kumar|kumaar)", RegexOption.IGNORE_CASE)
     }
@@ -40,6 +43,35 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var listening = false
     private var retryPending = false
     @Volatile private var busy = false
+    private var awaitingUntil = 0L
+    private var beepsMuted = false
+
+    private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", true)
+    private fun keepListening(): Boolean =
+        alwaysListen() || (awaiting && SystemClock.elapsedRealtime() < awaitingUntil)
+
+    /** Глушим писк распознавателя (старт/конец прослушивания), но не трогаем звук, если играет музыка. */
+    private fun muteBeeps() {
+        try {
+            val am = getSystemService(AudioManager::class.java)
+            if (am.isMusicActive) { if (beepsMuted) unmuteBeeps(); return }
+            if (beepsMuted) return
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+            beepsMuted = true
+        } catch (_: Exception) { }
+        try {
+            getSystemService(AudioManager::class.java).adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+        } catch (_: Exception) { }
+    }
+
+    private fun unmuteBeeps() {
+        try {
+            val am = getSystemService(AudioManager::class.java)
+            if (beepsMuted) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
+        } catch (_: Exception) { }
+        beepsMuted = false
+    }
 
     private val retryListening = Runnable {
         retryPending = false
@@ -59,6 +91,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             return
         }
         tts?.language = Locale("ru", "RU")
+        tts?.setSpeechRate(1.1f)
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) { afterSpeech() }
@@ -77,6 +110,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_LISTEN) {
+            if (running) {
+                awaiting = true
+                awaitingUntil = SystemClock.elapsedRealtime() + 8000L
+                main.post { if (!busy && !speaking) listen() }
+            }
+            return START_STICKY
         }
         if (running) return START_STICKY
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -99,10 +140,15 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             this, 0, Intent(this, JarvisService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE
         )
+        val listenNow = PendingIntent.getService(
+            this, 1, Intent(this, JarvisService::class.java).setAction(ACTION_LISTEN),
+            PendingIntent.FLAG_IMMUTABLE
+        )
         val n = Notification.Builder(this, "kumar")
             .setContentTitle("Кумар слушает")
-            .setContentText("Скажи «Кумар» и команду")
+            .setContentText(if (alwaysListen()) "Скажи «Кумар» и команду" else "Нажми «Говорить» и скажи команду")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_btn_speak_now, "Говорить", listenNow).build())
             .addAction(Notification.Action.Builder(android.R.drawable.ic_media_pause, "Стоп", stop).build())
             .setOngoing(true)
             .build()
@@ -114,7 +160,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun scheduleListen(delayMs: Long) {
-        if (!running || retryPending) return
+        if (!running || retryPending || !keepListening()) return
         retryPending = true
         main.postDelayed(retryListening, delayMs)
     }
@@ -128,7 +174,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun listen() {
-        if (!running || speaking || busy || listening) return
+        if (!running || speaking || busy || listening || !keepListening()) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Bus.log("Доступ к микрофону отозван. Остановил голосовое управление.")
             stopSelf()
@@ -174,6 +220,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
                 override fun onResults(results: Bundle?) {
                     releaseRecognizer(instance)
+                    unmuteBeeps()
                     val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
                     handle(list)
                 }
@@ -183,6 +230,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            muteBeeps()
             instance.startListening(intent)
             listening = true
         } catch (e: Exception) {
@@ -197,15 +246,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (!running) return
         if (heard.isEmpty()) { scheduleListen(250L); return }
         var command: String? = null
-        if (awaiting) {
+        if (awaiting && SystemClock.elapsedRealtime() < awaitingUntil + 4000L) {
             command = heard[0]
             awaiting = false
         } else {
+            awaiting = false
             for (h in heard) {
                 val match = WAKE.find(h) ?: continue
                 command = h.substring(match.range.last + 1).trim(' ', ',', '.', '!', '?', ':')
                 if (command.isEmpty()) {
                     awaiting = true
+                    awaitingUntil = SystemClock.elapsedRealtime() + 8000L
                     Bus.log("Услышал «Кумар», жду команду")
                     say("Слушаю")
                     return
@@ -223,6 +274,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         worker.execute {
             var history = ""
             try {
+                val local = try { LocalCommands.tryHandle(this, command) } catch (e: Exception) { Bus.log("Локальная команда: ${e.message}"); null }
+                if (local != null) {
+                    if (local.isNotBlank()) { Bus.log("Кумар: $local"); say(local) }
+                    return@execute
+                }
                 for (step in 0 until 6) {
                     val screen = if (Brain.prefs(this).getBoolean("share_screen_context", false)) {
                         KumarAccessibility.instance?.dump().orEmpty().take(1800)
@@ -256,6 +312,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         main.post {
             if (!ttsReady || !running) return@post
             speaking = true
+            unmuteBeeps()
             try {
                 rec?.cancel()
                 tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "u" + System.nanoTime())
@@ -269,6 +326,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         running = false
+        unmuteBeeps()
         main.removeCallbacks(retryListening)
         retryPending = false
         listening = false

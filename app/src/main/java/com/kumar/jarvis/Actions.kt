@@ -29,14 +29,15 @@ object Actions {
 
     private fun launch(ctx: Context, i: Intent) {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val starter: Context = KumarAccessibility.instance ?: ctx
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            ctx.startActivity(i)
+            starter.startActivity(i)
             return
         }
         val latch = CountDownLatch(1)
         val failure = AtomicReference<Exception?>(null)
         Handler(Looper.getMainLooper()).post {
-            try { ctx.startActivity(i) } catch (e: Exception) { failure.set(e) }
+            try { starter.startActivity(i) } catch (e: Exception) { failure.set(e) }
             finally { latch.countDown() }
         }
         if (!latch.await(5, TimeUnit.SECONDS)) throw IllegalStateException("Android не подтвердил запуск приложения")
@@ -58,16 +59,18 @@ object Actions {
                         .putExtra(AlarmClock.EXTRA_HOUR, a.optInt("hour"))
                         .putExtra(AlarmClock.EXTRA_MINUTES, a.optInt("minute"))
                         .putExtra(AlarmClock.EXTRA_MESSAGE, a.optString("label"))
-                        .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
-                    launch(ctx, i); "открыт экран создания будильника, подтверди сохранение"
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                    launch(ctx, i); "будильник поставлен"
                 }
                 "timer" -> {
                     val i = Intent(AlarmClock.ACTION_SET_TIMER)
                         .putExtra(AlarmClock.EXTRA_LENGTH, a.optInt("seconds", 60).coerceIn(1, 86400))
-                        .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
-                    launch(ctx, i); "открыт экран таймера"
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                    launch(ctx, i); "таймер запущен"
                 }
                 "media" -> media(ctx, a.optString("command", "play_pause"))
+                "flashlight" -> flashlight(ctx, a.optBoolean("on", true))
+                "volume" -> volume(ctx, a.optString("dir", "up"))
                 "lock_screen" -> needA11y { if (android.os.Build.VERSION.SDK_INT >= 28) it.global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) else false }
                 "power_menu" -> needA11y { it.global(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG) }
                 "open_url" -> {
@@ -100,20 +103,40 @@ object Actions {
 
     private fun normalize(s: String) = s.lowercase().replace("ё", "е").trim()
 
-    private fun openApp(ctx: Context, nameRaw: String): String {
+    fun findApp(ctx: Context, nameRaw: String): android.content.pm.ResolveInfo? {
         val name = normalize(nameRaw)
-        if (name.isBlank()) return "скажи название приложения"
+        if (name.isBlank()) return null
         val wanted = normalize(aliases[name] ?: name)
         val pm = ctx.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(launcher, PackageManager.MATCH_ALL)
-        val found = apps.firstOrNull { normalize(it.loadLabel(pm).toString()) == wanted }
-            ?: apps.firstOrNull { val label = normalize(it.loadLabel(pm).toString()); label.contains(wanted) || wanted.contains(label) }
+        return apps.firstOrNull { normalize(it.loadLabel(pm).toString()) == wanted }
+            ?: apps.firstOrNull { val label = normalize(it.loadLabel(pm).toString()); label.length >= 3 && (label.contains(wanted) || wanted.contains(label)) }
             ?: apps.firstOrNull { normalize(it.activityInfo.packageName).contains(wanted.replace(" ", "")) }
-            ?: return "не нашёл приложение «$nameRaw». Проверь, что оно установлено."
-        val intent = pm.getLaunchIntentForPackage(found.activityInfo.packageName) ?: return "Android не дал открыть «$nameRaw»"
+    }
+
+    private fun openApp(ctx: Context, nameRaw: String): String {
+        if (nameRaw.isBlank()) return "скажи название приложения"
+        val found = findApp(ctx, nameRaw) ?: return "не нашёл приложение «$nameRaw». Проверь, что оно установлено."
+        val intent = ctx.packageManager.getLaunchIntentForPackage(found.activityInfo.packageName) ?: return "Android не дал открыть «$nameRaw»"
         launch(ctx, intent)
-        return "открыто: ${found.loadLabel(pm)}"
+        return "открыто: ${found.loadLabel(ctx.packageManager)}"
+    }
+
+    private fun flashlight(ctx: Context, on: Boolean): String {
+        val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+        val id = cm.cameraIdList.firstOrNull {
+            cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        } ?: return "на этом телефоне нет фонарика"
+        cm.setTorchMode(id, on)
+        return if (on) "фонарик включён" else "фонарик выключен"
+    }
+
+    private fun volume(ctx: Context, dir: String): String {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val d = if (dir == "down") AudioManager.ADJUST_LOWER else AudioManager.ADJUST_RAISE
+        repeat(2) { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, d, AudioManager.FLAG_SHOW_UI) }
+        return "громкость изменена"
     }
 
     private fun messengerPackage(app: String): String? = when (normalize(app)) {
@@ -198,21 +221,29 @@ object Actions {
 
     private fun findNumber(ctx: Context, name: String): String? {
         if (ctx.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
-        val c = ctx.contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?",
-            arrayOf("%$name%"), null
-        ) ?: return null
-        c.use { if (it.moveToFirst()) return it.getString(0) }
+        val clean = name.trim()
+        val tries = linkedSetOf(clean)
+        if (clean.length > 3) tries.add(clean.dropLast(1))
+        if (clean.length > 4) tries.add(clean.dropLast(2))
+        for (q in tries) {
+            val c = ctx.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?",
+                arrayOf("%$q%"), null
+            ) ?: continue
+            c.use { if (it.moveToFirst()) return it.getString(0) }
+        }
         return null
     }
 
     private fun call(ctx: Context, number: String, contact: String): String {
         val num = if (number.isNotBlank()) number else findNumber(ctx, contact)
             ?: return "контакт не найден или не выдан доступ к контактам"
-        launch(ctx, Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num))))
-        return "открыт номер $num. Вызов подтверди вручную."
+        val uri = Uri.parse("tel:" + Uri.encode(num))
+        val granted = ctx.checkSelfPermission(android.Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        launch(ctx, Intent(if (granted) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri))
+        return if (granted) "звоню $num" else "открыт номер $num. Нажми вызов (разреши звонки в настройках приложения, чтобы звонить сразу)."
     }
 
     private fun sms(ctx: Context, to: String, text: String): String {

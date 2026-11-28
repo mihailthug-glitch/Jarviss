@@ -24,8 +24,8 @@ object Brain {
         try {
             c.instanceFollowRedirects = false
             c.requestMethod = "POST"
-            c.connectTimeout = 10000
-            c.readTimeout = 30000
+            c.connectTimeout = 6000
+            c.readTimeout = 25000
             c.doOutput = true
             c.setRequestProperty("Accept", "application/json")
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -39,9 +39,17 @@ object Brain {
             val code = c.responseCode
             if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")
             val stream = if (code < 400) c.inputStream else c.errorStream
-            val bytes = stream?.use { it.readNBytes(65537) } ?: ByteArray(0)
-            if (bytes.size > 65536) return JSONObject().put("say", "Ответ сервера слишком большой и был отклонён.")
-            val response = String(bytes, Charsets.UTF_8)
+            val out = java.io.ByteArrayOutputStream()
+            if (stream != null) stream.use { input ->
+                val buf = ByteArray(4096)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > 65536) return JSONObject().put("say", "Ответ сервера слишком большой и был отклонён.")
+                }
+            }
+            val response = String(out.toByteArray(), Charsets.UTF_8)
             return try { JSONObject(response) } catch (_: Exception) { JSONObject().put("say", "Ошибка ответа сервера: $code") }
         } finally { c.disconnect() }
     }

@@ -119,8 +119,13 @@ class MainActivity : Activity() {
             p.edit().putBoolean("share_screen_context", enabled).apply()
             log(if (enabled) "Передача видимого текста экрана включена. Не используй её в банковских и приватных приложениях." else "Передача текста экрана выключена.")
         }), 8)
-        add(setup, button("РАЗРЕШЕНИЯ МИКРОФОНА И УВЕДОМЛЕНИЙ", action = {
-            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        add(setup, button("РЕЖИМ: ВСЕГДА СЛУШАТЬ «КУМАР» / ТОЛЬКО ПО КНОПКЕ", action = {
+            val always = !p.getBoolean("always_listen", true)
+            p.edit().putBoolean("always_listen", always).apply()
+            log(if (always) "Режим: всегда слушаю слово «Кумар». Перезапусти помощника." else "Режим: слушаю только после кнопки «Говорить» в уведомлении (тишина, без писка). Перезапусти помощника.")
+        }), 8)
+        add(setup, button("РАЗРЕШЕНИЯ: МИКРОФОН, ЗВОНКИ, КОНТАКТЫ", action = {
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS)
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             requestPermissions(perms.toTypedArray(), 11)
         }), 8)
