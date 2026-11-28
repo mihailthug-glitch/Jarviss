@@ -18,3 +18,5 @@ GitHub Actions builds a debug APK and, when signing secrets are configured, a si
 ## Security
 
 Never commit API keys, passwords, signing keys, or `.env` files. Keep the release keystore and its passwords backed up offline. A shared bearer token should never be shipped inside a public APK.
+
+Latest Android accessibility and app-launch fixes are included in the current main branch.
