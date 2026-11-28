@@ -74,11 +74,11 @@ class MainActivity : Activity() {
 
         val hero = card()
         val photo = ImageView(this).apply {
-            setImageResource(R.drawable.jarvis_hero); scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageResource(R.drawable.jarvis_avatar); scaleType = ImageView.ScaleType.CENTER_CROP
             clipToOutline = true
             background = GradientDrawable().apply { cornerRadius = dp(18).toFloat() }
         }
-        hero.addView(photo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)))
+        hero.addView(photo, LinearLayout.LayoutParams(dp(180), dp(180)).apply { gravity = Gravity.CENTER })
         add(hero, label("ДОБРО ПОЖАЛОВАТЬ", 11f, cyan, true), 14)
         add(hero, label("Я Кумар. Твой личный помощник.", 21f, Color.WHITE, true), 6)
         add(hero, label("Скажи «Кумар» и дай команду. Я на связи.", 13f, muted), 6)
