@@ -1,26 +1,20 @@
 # Jarviss / Кумар для Android
 
-## Privacy-first build (work in progress)
+## Android privacy and setup
 
-The app uses Android's system speech-recognition service. Depending on the selected Android speech provider and device settings, audio may be processed by that provider. Recognized command text is sent to the HTTPS endpoint configured by the user, with a bearer token stored using Android Keystore encryption.
-
-The app does **not** send screen contents to the remote assistant. Accessibility-based screen reading and unattended taps/text entry are disabled in this build. Calls open the dialer for manual confirmation; SMS opens a compose screen and requires the user to press Send. Alarm creation opens the system UI for confirmation.
+- Default HTTPS endpoint: `https://kumar-bot.ethiodeploy.app`.
+- Each user must supply their own server credential/token. No shared bearer token is embedded in this public APK or repository.
+- API requests use HTTPS and a bearer token encrypted at rest with Android Keystore (AES-GCM).
+- Android speech recognition is provided by the configured system speech service; the provider may process audio according to its own policy.
+- Screen text sharing is OFF by default. The user must explicitly enable it in the app. Avoid enabling it in banking, password-manager, authentication, or other private apps. Known financial/authenticator package names are filtered locally.
+- Accessibility permission is optional and must be enabled manually in Android Settings. It allows requested UI clicks, typing, scrolling, Back/Home and related actions. Grant it only if you trust this app.
+- Calls open the dialer for manual confirmation. SMS opens a compose screen and requires the user to press Send. Alarms/timers open system UI for confirmation.
+- The app does not request SMS sending or call placing permissions.
 
 ## Build
 
-Open GitHub → Actions → Build APK → select the latest successful run → download the `jarviss-debug-apk` artifact.
+GitHub Actions builds a debug APK and, when signing secrets are configured, a signed release APK. Download the latest successful `jarviss-signed-release-apk` artifact for installation.
 
-This is a debug APK for testing, not a production-signed release. Do not distribute it as a trusted production build.
+## Security
 
-## Security notes
-
-- API requests require HTTPS and a configured bearer token.
-- Tokens are encrypted with AES-GCM using a key held by Android Keystore.
-- App backup is disabled.
-- CI has read-only repository permissions and does not publish APK releases.
-- Never commit API keys, passwords, signing keys, or `.env` files.
-
-Portrait avatar is now used for the launcher and home screen.
-
-
-Release signing secrets are configured in the repository. A fresh workflow run will verify the signed release pipeline.
+Never commit API keys, passwords, signing keys, or `.env` files. Keep the release keystore and its passwords backed up offline. A shared bearer token should never be shipped inside a public APK.
