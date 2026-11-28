@@ -3,112 +3,136 @@ package com.kumar.jarvis
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
 class MainActivity : Activity() {
-
     private lateinit var logView: TextView
     private lateinit var url: EditText
     private lateinit var token: EditText
-
-    private fun btn(text: String, onClick: () -> Unit): Button {
-        val b = Button(this)
-        b.text = text
-        b.setOnClickListener { onClick() }
-        return b
+    private val bg = Color.rgb(8, 11, 18)
+    private val panel = Color.rgb(20, 27, 40)
+    private val cyan = Color.rgb(111, 226, 244)
+    private val silver = Color.rgb(226, 235, 247)
+    private val muted = Color.rgb(151, 166, 188)
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(panel, Color.rgb(29, 39, 57))).apply {
+            cornerRadius = dp(20).toFloat(); setStroke(dp(1), Color.rgb(65, 86, 113))
+        }
+    }
+    private fun label(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        text = s; textSize = size; setTextColor(color)
+        if (bold) setTypeface(null, Typeface.BOLD)
+    }
+    private fun add(parent: LinearLayout, view: View, top: Int = 8) {
+        parent.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) })
+    }
+    private fun button(s: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
+        text = s; isAllCaps = false; textSize = 14f; setTextColor(if (primary) Color.BLACK else silver)
+        background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+            if (primary) intArrayOf(cyan, Color.rgb(180, 248, 255)) else intArrayOf(Color.rgb(48, 62, 84), Color.rgb(35, 46, 65))).apply { cornerRadius = dp(15).toFloat() }
+        setOnClickListener { action() }
+    }
+    private fun edit(h: String, v: String, secret: Boolean = false) = EditText(this).apply {
+        hint = h; setText(v); textSize = 14f; setTextColor(Color.WHITE); setHintTextColor(muted)
+        inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        background = GradientDrawable().apply { setColor(Color.rgb(11, 16, 25)); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Color.rgb(65, 86, 113)) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = bg; window.navigationBarColor = bg
         val p = Brain.prefs(this)
-        val pad = (16 * resources.displayMetrics.density).toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(24)); setBackgroundColor(bg)
+        }
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(root) }
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(label("◆ JARVISS", 19f, silver, true), LinearLayout.LayoutParams(0, dp(40), 1f))
+        head.addView(label("DIAMOND EDITION", 10f, cyan, true))
+        add(root, head, 0)
 
-        val root = LinearLayout(this)
-        root.orientation = LinearLayout.VERTICAL
-        root.setPadding(pad, pad, pad, pad)
+        val hero = card()
+        val photo = ImageView(this).apply {
+            setImageResource(R.drawable.jarvis_hero); scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            background = GradientDrawable().apply { cornerRadius = dp(18).toFloat() }
+        }
+        hero.addView(photo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)))
+        add(hero, label("ДОБРО ПОЖАЛОВАТЬ", 11f, cyan, true), 14)
+        add(hero, label("Я Кумар. Твой личный помощник.", 21f, Color.WHITE, true), 6)
+        add(hero, label("Скажи «Кумар» и дай команду. Я на связи.", 13f, muted), 6)
+        add(root, hero, 12)
 
-        val title = TextView(this)
-        title.text = "Кумар — голосовой Джарвис"
-        title.textSize = 22f
-        root.addView(title)
-
-        url = EditText(this)
-        url.hint = "Адрес бота, например https://kumar-bot.ethiodeploy.app"
-        url.inputType = InputType.TYPE_TEXT_VARIATION_URI
-        url.setText(p.getString("url", ""))
-        root.addView(url)
-
-        token = EditText(this)
-        token.hint = "Токен (JARVIS_TOKEN)"
-        token.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        token.setText(p.getString("token", ""))
-        root.addView(token)
-
-        root.addView(btn("Сохранить адрес и токен") {
-            p.edit().putString("url", url.text.toString().trim())
-                .putString("token", token.text.toString().trim()).apply()
-            Bus.log("Сохранено")
-        })
-        root.addView(btn("1. Разрешения (микрофон, звонки, контакты)") {
-            val perms = mutableListOf(
-                Manifest.permission.RECORD_AUDIO,
-                Manifest.permission.CALL_PHONE,
-                Manifest.permission.READ_CONTACTS
-            )
-            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
-            requestPermissions(perms.toTypedArray(), 1)
-        })
-        root.addView(btn("2. Спец. возможности → включи «Кумар»") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        })
-        root.addView(btn("3. Поверх других окон → разреши") {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-        })
-        root.addView(btn("4. Не усыплять приложение (батарея)") {
-            val pm = getSystemService(PowerManager::class.java)
-            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-                startActivity(
-                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
-                )
-            } else Bus.log("Батарея уже не ограничивает Кумара")
-        })
-        root.addView(btn("▶ Запустить Кумара") {
-            p.edit().putString("url", url.text.toString().trim())
-                .putString("token", token.text.toString().trim()).apply()
+        val controls = card()
+        add(controls, label("УПРАВЛЕНИЕ ПОМОЩНИКОМ", 11f, cyan, true), 0)
+        add(controls, button("◆  ЗАПУСТИТЬ КУМАРА", true) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                Bus.log("Сначала нажми кнопку 1 и дай доступ к микрофону")
-            } else {
-                startForegroundService(Intent(this, JarvisService::class.java))
-            }
-        })
-        root.addView(btn("■ Остановить") {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
+            } else startForegroundService(Intent(this, JarvisService::class.java))
+        }, 10)
+        add(controls, button("■  ОСТАНОВИТЬ ПОМОЩНИКА") {
             startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
-        })
+        }, 8)
+        add(root, controls, 12)
 
-        logView = TextView(this)
-        logView.text = "Лог:\n"
-        root.addView(logView)
+        val setup = card()
+        add(setup, label("ПОДКЛЮЧЕНИЕ И ЗАЩИТА", 11f, cyan, true), 0)
+        url = edit("HTTPS адрес сервера", p.getString("url", "") ?: "")
+        token = edit("Токен сервера (зашифруется)", SecretStore.get(this), true)
+        add(setup, url, 10); add(setup, token, 8)
+        add(setup, button("СОХРАНИТЬ НАСТРОЙКИ", action = {
+            val endpoint = url.text.toString().trim().trimEnd('/')
+            if (!endpoint.startsWith("https://")) log("Настройки не сохранены: сервер должен использовать HTTPS.")
+            else {
+                p.edit().putString("url", endpoint).apply()
+                SecretStore.put(this, token.text.toString().trim())
+                log("Настройки сохранены. Токен защищён Android Keystore.")
+            }
+        }), 8)
+        add(setup, button("РАЗРЕШЕНИЯ МИКРОФОНА И УВЕДОМЛЕНИЙ", action = {
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            requestPermissions(perms.toTypedArray(), 11)
+        }), 8)
+        add(setup, button("СПЕЦИАЛЬНЫЕ ВОЗМОЖНОСТИ", action = {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }), 8)
+        add(setup, button("НАСТРОЙКИ БАТАРЕИ", action = {
+            val pm = getSystemService(PowerManager::class.java)
+            if (!pm.isIgnoringBatteryOptimizations(packageName))
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            else log("Ограничение батареи уже отключено.")
+        }), 8)
+        add(root, setup, 12)
 
-        val sv = ScrollView(this)
-        sv.addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        setContentView(sv)
-
-        Bus.listener = { line -> runOnUiThread { logView.append(line + "\n") } }
+        val logs = card()
+        add(logs, label("СИСТЕМНЫЙ ЖУРНАЛ", 11f, cyan, true), 0)
+        logView = label("💎 Кумар готов к настройке.", 12f, silver)
+        add(logs, logView, 8); add(root, logs, 12)
+        setContentView(scroll)
+        Bus.listener = { line -> runOnUiThread { log(line) } }
     }
-
-    override fun onDestroy() {
-        Bus.listener = null
-        super.onDestroy()
-    }
+    private fun log(s: String) { if (::logView.isInitialized) logView.append("\n$s") }
+    override fun onDestroy() { Bus.listener = null; super.onDestroy() }
 }
