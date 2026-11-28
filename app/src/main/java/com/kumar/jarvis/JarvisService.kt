@@ -180,7 +180,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             val a = acts.optJSONObject(k) ?: continue
                             val res = Actions.run(this, a)
                             Bus.log("→ ${a.optString("type")}: $res")
-                            history += "${a.optString("type")}:done; "
+                            history += "${a.optString("type")}: $res; "
                         }
                     }
                     if (!r.optBoolean("continue", false)) break
