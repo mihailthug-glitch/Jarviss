@@ -69,9 +69,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (running) return START_STICKY
         startInForeground()
         running = true
-        Bus.log("Кумар слушает. Скажи «Кумар, ...»")
+        Bus.log("Кумар запущен. Привет! Я на связи.")
+        Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
         main.post { listen() }
         return START_STICKY
     }
@@ -205,6 +207,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         tts?.shutdown()
         worker.shutdownNow()
         Bus.log("Кумар остановлен")
+        Toast.makeText(this, "Кумар остановлен", Toast.LENGTH_SHORT).show()
         super.onDestroy()
     }
 }
