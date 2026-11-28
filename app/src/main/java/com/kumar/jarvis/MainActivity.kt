@@ -3,6 +3,7 @@ package com.kumar.jarvis
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -88,11 +89,7 @@ class MainActivity : Activity() {
 
         val controls = card()
         add(controls, label("УПРАВЛЕНИЕ ПОМОЩНИКОМ", 11f, cyan, true), 0)
-        add(controls, button("◆  ЗАПУСТИТЬ КУМАРА", true) {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
-            } else startForegroundService(Intent(this, JarvisService::class.java))
-        }, 10)
+        add(controls, button("◆  ЗАПУСТИТЬ КУМАРА", true) { startKumarOrRequestPermission() }, 10)
         add(controls, button("■  ОСТАНОВИТЬ ПОМОЩНИКА") {
             startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
         }, 8)
@@ -142,6 +139,31 @@ class MainActivity : Activity() {
         setContentView(scroll)
         Bus.listener = { line -> runOnUiThread { log(line) } }
     }
+
+    private fun startKumarOrRequestPermission() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            log("Нужно разрешение на микрофон. После подтверждения Кумар запустится автоматически.")
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
+            return
+        }
+        startForegroundService(Intent(this, JarvisService::class.java))
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 10) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                log("Микрофон разрешён. Запускаю Кумара…")
+                startForegroundService(Intent(this, JarvisService::class.java))
+            } else {
+                log("Разрешение на микрофон не выдано. Без него голосовое управление не работает.")
+            }
+        } else if (requestCode == 11) {
+            val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            log(if (micGranted) "Разрешения проверены. Микрофон доступен." else "Микрофон не разрешён.")
+        }
+    }
+
     private fun log(s: String) { if (::logView.isInitialized) logView.append("\n$s") }
     override fun onDestroy() { Bus.listener = null; super.onDestroy() }
 }
