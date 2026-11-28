@@ -115,9 +115,6 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             requestPermissions(perms.toTypedArray(), 11)
         }), 8)
-        add(setup, button("СПЕЦИАЛЬНЫЕ ВОЗМОЖНОСТИ", action = {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }), 8)
         add(setup, button("НАСТРОЙКИ БАТАРЕИ", action = {
             val pm = getSystemService(PowerManager::class.java)
             if (!pm.isIgnoringBatteryOptimizations(packageName))
