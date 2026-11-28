@@ -56,9 +56,7 @@ object Actions {
                     val q = Uri.encode(a.optString("query"))
                     launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$q"))); "search ok"
                 }
-                "click" -> needA11y { it.click(a.optString("text")) }
-                "type" -> needA11y { it.typeText(a.optString("text")) }
-                "enter" -> needA11y { it.enter() }
+                "click", "type", "enter" -> "действие заблокировано в безопасном режиме: требуется отдельное подтверждение на телефоне"
                 "scroll" -> needA11y { it.scroll(a.optString("dir") != "up") }
                 "back" -> needA11y { it.global(AccessibilityService.GLOBAL_ACTION_BACK) }
                 "home" -> needA11y { it.global(AccessibilityService.GLOBAL_ACTION_HOME) }
