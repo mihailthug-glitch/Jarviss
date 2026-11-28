@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
@@ -36,7 +37,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var ttsReady = false
     private var speaking = false
     private var awaiting = false
+    private var listening = false
+    private var retryPending = false
     @Volatile private var busy = false
+
+    private val retryListening = Runnable {
+        retryPending = false
+        listen()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,6 +79,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             return START_NOT_STICKY
         }
         if (running) return START_STICKY
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Bus.log("Нет разрешения на микрофон. Открой Jarviss и выдай доступ.")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startInForeground()
         running = true
         Bus.log("Кумар запущен. Привет! Я на связи.")
@@ -100,53 +113,97 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun scheduleListen(delayMs: Long) {
+        if (!running || retryPending) return
+        retryPending = true
+        main.postDelayed(retryListening, delayMs)
+    }
+
+    private fun releaseRecognizer(instance: SpeechRecognizer) {
+        if (rec === instance) {
+            rec = null
+            listening = false
+        }
+        try { instance.destroy() } catch (_: Exception) { }
+    }
+
     private fun listen() {
-        if (!running || speaking || busy) return
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Bus.log("Нет сервиса распознавания речи (нужен Google)")
+        if (!running || speaking || busy || listening) return
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Bus.log("Доступ к микрофону отозван. Остановил голосовое управление.")
+            stopSelf()
             return
         }
-        rec?.destroy()
-        val r = SpeechRecognizer.createSpeechRecognizer(this)
-        rec = r
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-            override fun onError(error: Int) {
-                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                    Bus.log("Нет разрешения на микрофон")
-                    return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Bus.log("Не найден сервис распознавания речи. Повторю проверку через 5 секунд.")
+            scheduleListen(5000L)
+            return
+        }
+
+        main.removeCallbacks(retryListening)
+        retryPending = false
+        try {
+            rec?.let { old -> rec = null; try { old.destroy() } catch (_: Exception) { } }
+            val instance = SpeechRecognizer.createSpeechRecognizer(this)
+            rec = instance
+            instance.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) { listening = true }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() { listening = false }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+
+                override fun onError(error: Int) {
+                    releaseRecognizer(instance)
+                    if (!running) return
+                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        Bus.log("Нет разрешения на микрофон. Выдай его в настройках Android.")
+                        return
+                    }
+                    val delay = when (error) {
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1800L
+                        SpeechRecognizer.ERROR_SERVER -> 1200L
+                        SpeechRecognizer.ERROR_AUDIO -> 1000L
+                        SpeechRecognizer.ERROR_CLIENT -> 800L
+                        else -> 450L
+                    }
+                    scheduleListen(delay)
                 }
-                val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1500L else 400L
-                main.postDelayed({ listen() }, delay)
-            }
-            override fun onResults(results: Bundle?) {
-                val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
-                handle(list)
-            }
-        })
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-        r.startListening(i)
+
+                override fun onResults(results: Bundle?) {
+                    releaseRecognizer(instance)
+                    val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
+                    handle(list)
+                }
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            instance.startListening(intent)
+            listening = true
+        } catch (e: Exception) {
+            rec?.let { releaseRecognizer(it) }
+            listening = false
+            Bus.log("Не удалось запустить распознавание: ${e.message ?: "ошибка"}")
+            scheduleListen(1500L)
+        }
     }
 
     private fun handle(heard: List<String>) {
-        if (heard.isEmpty()) { listen(); return }
+        if (!running) return
+        if (heard.isEmpty()) { scheduleListen(250L); return }
         var command: String? = null
         if (awaiting) {
             command = heard[0]
             awaiting = false
         } else {
             for (h in heard) {
-                val m = WAKE.find(h) ?: continue
-                command = h.substring(m.range.last + 1).trim(' ', ',', '.', '!', '?')
+                val match = WAKE.find(h) ?: continue
+                command = h.substring(match.range.last + 1).trim(' ', ',', '.', '!', '?', ':')
                 if (command.isEmpty()) {
                     awaiting = true
                     Bus.log("Услышал «Кумар», жду команду")
@@ -156,7 +213,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 break
             }
         }
-        if (command.isNullOrBlank()) { listen(); return }
+        if (command.isNullOrBlank()) { scheduleListen(250L); return }
         Bus.log("Команда: $command")
         process(command)
     }
@@ -167,23 +224,22 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             var history = ""
             try {
                 for (step in 0 until 6) {
-                    // Privacy-first: never transmit screen contents to the remote model.
                     val screen = if (Brain.prefs(this).getBoolean("share_screen_context", false)) {
                         KumarAccessibility.instance?.dump().orEmpty().take(1800)
                     } else ""
-                    val r = Brain.ask(this, command, screen, step, history)
-                    val phrase = r.optString("say")
+                    val response = Brain.ask(this, command, screen, step, history)
+                    val phrase = response.optString("say")
                     if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); say(phrase) }
-                    val acts = r.optJSONArray("actions")
-                    if (acts != null) {
-                        for (k in 0 until acts.length()) {
-                            val a = acts.optJSONObject(k) ?: continue
-                            val res = Actions.run(this, a)
-                            Bus.log("→ ${a.optString("type")}: $res")
-                            history += "${a.optString("type")}: $res; "
+                    val actions = response.optJSONArray("actions")
+                    if (actions != null) {
+                        for (index in 0 until actions.length()) {
+                            val action = actions.optJSONObject(index) ?: continue
+                            val result = Actions.run(this, action)
+                            Bus.log("→ ${action.optString("type")}: $result")
+                            history += "${action.optString("type")}: $result; "
                         }
                     }
-                    if (!r.optBoolean("continue", false)) break
+                    if (!response.optBoolean("continue", false)) break
                     Thread.sleep(1200)
                 }
             } catch (e: Exception) {
@@ -198,16 +254,25 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun say(text: String) {
         main.post {
-            if (!ttsReady) return@post
+            if (!ttsReady || !running) return@post
             speaking = true
-            rec?.cancel()
-            tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "u" + System.nanoTime())
+            try {
+                rec?.cancel()
+                tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "u" + System.nanoTime())
+            } catch (e: Exception) {
+                speaking = false
+                Bus.log("Ошибка озвучки: ${e.message}")
+                if (!busy) listen()
+            }
         }
     }
 
     override fun onDestroy() {
         running = false
-        rec?.destroy()
+        main.removeCallbacks(retryListening)
+        retryPending = false
+        listening = false
+        rec?.let { old -> rec = null; try { old.destroy() } catch (_: Exception) { } }
         tts?.shutdown()
         worker.shutdownNow()
         Bus.log("Кумар остановлен")
