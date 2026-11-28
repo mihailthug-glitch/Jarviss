@@ -82,6 +82,7 @@ class MainActivity : Activity() {
         add(hero, label("ДОБРО ПОЖАЛОВАТЬ", 11f, cyan, true), 14)
         add(hero, label("Я Кумар. Твой личный помощник.", 21f, Color.WHITE, true), 6)
         add(hero, label("Скажи «Кумар» и дай команду. Я на связи.", 13f, muted), 6)
+        add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на указанный тобой HTTPS-сервер. Экран телефона не передаётся.", 11f, muted), 10)
         add(root, hero, 12)
 
         val controls = card()
