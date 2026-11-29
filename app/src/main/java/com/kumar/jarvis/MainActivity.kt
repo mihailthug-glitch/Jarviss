@@ -2,6 +2,7 @@ package com.kumar.jarvis
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -21,6 +22,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 
 class MainActivity : Activity() {
@@ -28,6 +30,10 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var url: EditText
     private lateinit var token: EditText
+    private val liveSwitches = mutableMapOf<String, Switch>()
+    private val switchHandlers = mutableMapOf<String, (Boolean) -> Unit>()
+    private var permissionWizardRunning = false
+    private var permissionWizardStep = 0
     private val bg = Color.rgb(8, 11, 18)
     private val panel = Color.rgb(20, 27, 40)
     private val cyan = Color.rgb(111, 226, 244)
@@ -89,11 +95,15 @@ class MainActivity : Activity() {
 
         val controls = card()
         add(controls, label("УПРАВЛЕНИЕ ПОМОЩНИКОМ", 11f, cyan, true), 0)
-        add(controls, button("🎙  ГОВОРИТЬ", true) { talkNow() }, 10)
-        add(controls, button("◆  ЗАПУСТИТЬ КУМАРА") { startKumarOrRequestPermission() }, 8)
+        add(controls, button("🎙  ГОВОРИТЬ", true) { log("⏳ Запускаю распознавание…"); talkNow() }, 10)
+        add(controls, button("◆  ЗАПУСТИТЬ КУМАРА") { log("⏳ Запускаю помощника…"); startKumarOrRequestPermission() }, 8)
         add(controls, button("■  ОСТАНОВИТЬ ПОМОЩНИКА") {
             startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
+            log("⏳ Команда остановки отправлена…")
+            window.decorView.postDelayed({ refreshDashboard() }, 500)
         }, 8)
+        val serviceState = label("Проверка состояния…", 12f, muted).apply { tag = "service_state" }
+        add(controls, serviceState, 8)
         add(root, controls, 12)
 
         val setup = card()
@@ -111,20 +121,25 @@ class MainActivity : Activity() {
                 log("Настройки сохранены. Токен защищён Android Keystore.")
             }
         }), 8)
-        add(setup, button("ВКЛЮЧИТЬ УПРАВЛЕНИЕ ПРИЛОЖЕНИЯМИ", action = {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            log("В настройках Android найди Кумар и включи специальные возможности. Это даст возможность нажимать кнопки и листать экран.")
-        }), 8)
-        add(setup, button("РАЗРЕШИТЬ ЧТЕНИЕ ТЕКСТА ЭКРАНА ДЛЯ ИИ", action = {
-            val enabled = !p.getBoolean("share_screen_context", false)
+        add(setup, button("ВКЛЮЧИТЬ УПРАВЛЕНИЕ ПРИЛОЖЕНИЯМИ", action = { openAccessibilitySettings() }), 8)
+        addSwitch(setup, "share_screen_context", "Чтение текста экрана для ИИ", "Передаёт видимые подписи и кнопки серверу только после включения.", p.getBoolean("share_screen_context", false)) { enabled ->
             p.edit().putBoolean("share_screen_context", enabled).apply()
-            log(if (enabled) "Передача видимого текста экрана включена. Не используй её в банковских и приватных приложениях." else "Передача текста экрана выключена.")
-        }), 8)
-        add(setup, button("РЕЖИМ: ВСЕГДА СЛУШАТЬ «КУМАР» / ТОЛЬКО ПО КНОПКЕ", action = {
-            val always = !p.getBoolean("always_listen", false)
-            p.edit().putBoolean("always_listen", always).apply()
-            log(if (always) "Режим: всегда слушаю слово «Кумар». Перезапусти помощника." else "Режим: слушаю только после кнопки «Говорить» в уведомлении (тишина, без писка). Перезапусти помощника.")
-        }), 8)
+            log(if (enabled) "✅ Передача текста экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача текста экрана ВЫКЛЮЧЕНА.")
+        }
+        addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Выкл.: микрофон включается только после нажатия «Говорить».", p.getBoolean("always_listen", false)) { enabled ->
+            if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                p.edit().putBoolean("always_listen", false).apply()
+                log("❌ Не включено: сначала разреши доступ к микрофону.")
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
+            } else {
+                p.edit().putBoolean("always_listen", enabled).apply()
+                log(if (enabled) "✅ Режим активации словом включён." else "⏸ Режим активации словом выключен.")
+                if (JarvisService.running) {
+                    startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
+                    if (enabled) window.decorView.postDelayed({ startKumarOrRequestPermission() }, 350)
+                }
+            }
+        }
         add(setup, button("РАЗРЕШЕНИЯ: МИКРОФОН, ЗВОНКИ, КОНТАКТЫ", action = {
             val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS)
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -135,22 +150,18 @@ class MainActivity : Activity() {
             if (Settings.canDrawOverlays(this)) log("Окна поверх экрана уже разрешены.")
             else startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }), 8)
-        add(setup, button("ВСПЛЫВАЮЩИЕ ОКНА: ВКЛ / ВЫКЛ", action = {
-            val on = !p.getBoolean("overlay_enabled", true)
-            p.edit().putBoolean("overlay_enabled", on).apply()
-            log(if (on) "Всплывающие окна включены (ответы, наушники)." else "Всплывающие окна выключены.")
-        }), 8)
-        add(setup, button("ПЛАВАЮЩАЯ КНОПКА 🎙: ВКЛ / ВЫКЛ", action = {
-            val on = !p.getBoolean("bubble_enabled", true)
-            p.edit().putBoolean("bubble_enabled", on).apply()
-            if (!on) Bubble.hide() else if (JarvisService.running) Bubble.show(this)
-            log(if (on) "Плавающая кнопка включена (нужно разрешение «поверх других окон»). Нажми на неё и говори." else "Плавающая кнопка выключена.")
-        }), 8)
-        add(setup, button("НЕЙРОГОЛОС (МУЖСКОЙ) / СИСТЕМНЫЙ", action = {
-            val on = !p.getBoolean("neural_voice", true)
-            p.edit().putBoolean("neural_voice", on).apply()
-            log(if (on) "Голос: нейросетевой мужской (Дмитрий) с сервера. Если сервер недоступен — системный." else "Голос: системный (быстрее, но звучит проще).")
-        }), 8)
+        addSwitch(setup, "overlay_enabled", "Всплывающие окна", "Ответы и карточки поверх других приложений.", p.getBoolean("overlay_enabled", true)) { enabled ->
+            if (enabled && !Settings.canDrawOverlays(this)) { p.edit().putBoolean("overlay_enabled", false).apply(); log("⚠️ Нужен доступ «Поверх других окон»."); openOverlaySettings() }
+            else { p.edit().putBoolean("overlay_enabled", enabled).apply(); log(if (enabled) "✅ Всплывающие окна включены." else "⏸ Всплывающие окна выключены.") }
+        }
+        addSwitch(setup, "bubble_enabled", "Плавающая кнопка микрофона", "Быстрый запуск голосовой команды поверх приложений.", p.getBoolean("bubble_enabled", true)) { enabled ->
+            if (enabled && !Settings.canDrawOverlays(this)) { p.edit().putBoolean("bubble_enabled", false).apply(); log("⚠️ Не включено: разреши показ поверх других окон."); openOverlaySettings() }
+            else { p.edit().putBoolean("bubble_enabled", enabled).apply(); if (enabled && JarvisService.running) Bubble.show(this) else Bubble.hide(); log(if (enabled) "✅ Плавающая кнопка включена." else "⏸ Плавающая кнопка выключена.") }
+        }
+        addSwitch(setup, "neural_voice", "Нейроголос", "Мужской голос с сервера; при сбое используется системный.", p.getBoolean("neural_voice", true)) { enabled ->
+            p.edit().putBoolean("neural_voice", enabled).apply()
+            log(if (enabled) "✅ Нейроголос включён (если сервер доступен)." else "⏸ Используется системный голос.")
+        }
         add(setup, button("ПРОВЕРКА ВСЕХ ФУНКЦИЙ", action = { runSelfTest() }), 8)
         add(setup, button("НАСТРОЙКИ БАТАРЕИ", action = {
             val pm = getSystemService(PowerManager::class.java)
@@ -160,12 +171,177 @@ class MainActivity : Activity() {
         }), 8)
         add(root, setup, 12)
 
+        val permissions = card()
+        add(permissions, label("СОСТОЯНИЕ РАЗРЕШЕНИЙ", 11f, cyan, true), 0)
+        addSwitch(permissions, "permission_mic", "Микрофон", "Нужен для голосовых команд.", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { requestRuntimePermission(Manifest.permission.RECORD_AUDIO, "микрофон") }
+        addSwitch(permissions, "permission_a11y", "Управление приложениями", "Нужно для нажатий, прокрутки и блокировки экрана.", isAccessibilityEnabled()) { openAccessibilitySettings() }
+        addSwitch(permissions, "permission_overlay", "Поверх других окон", "Нужно для плавающей кнопки и карточек.", Settings.canDrawOverlays(this)) { openOverlaySettings() }
+        addSwitch(permissions, "permission_notifications", "Уведомления", "Нужно для кнопок управления в шторке.", Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) { if (Build.VERSION.SDK_INT >= 33) requestRuntimePermission(Manifest.permission.POST_NOTIFICATIONS, "уведомления") }
+        addSwitch(permissions, "permission_battery", "Работа без ограничений батареи", "Помогает Android не останавливать помощника в фоне.", getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) { openBatterySettings() }
+        add(root, permissions, 12)
+
         val logs = card()
         add(logs, label("СИСТЕМНЫЙ ЖУРНАЛ", 11f, cyan, true), 0)
         logView = label("💎 Кумар готов к настройке.", 12f, silver)
         add(logs, logView, 8); add(root, logs, 12)
         setContentView(scroll)
-        Bus.listener = { line -> runOnUiThread { log(line) } }
+        Bus.listener = { line -> runOnUiThread { log(line); refreshDashboard() } }
+        refreshDashboard()
+        window.decorView.post { showPermissionWizardIfNeeded() }
+    }
+
+
+    private fun addSwitch(parent: LinearLayout, key: String, title: String, description: String, checked: Boolean, changed: (Boolean) -> Unit) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(6), dp(8))
+            background = GradientDrawable().apply { setColor(Color.rgb(13, 19, 30)); cornerRadius = dp(13).toFloat() }
+        }
+        val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textCol.addView(label(title, 14f, silver, true))
+        textCol.addView(label(description, 10f, muted))
+        row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val sw = Switch(this).apply { isChecked = checked }
+        liveSwitches[key] = sw
+        switchHandlers[key] = changed
+        sw.setOnCheckedChangeListener { _, value -> changed(value); refreshDashboard() }
+        row.addView(sw)
+        add(parent, row, 8)
+    }
+
+    private fun isAccessibilityEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        return enabled.split(':').any { it.contains(packageName, true) }
+    }
+
+    private fun refreshDashboard() {
+        if (!::logView.isInitialized) return
+        val p = Brain.prefs(this)
+        val states = mapOf(
+            "always_listen" to p.getBoolean("always_listen", false),
+            "share_screen_context" to p.getBoolean("share_screen_context", false),
+            "overlay_enabled" to (p.getBoolean("overlay_enabled", true) && Settings.canDrawOverlays(this)),
+            "bubble_enabled" to (p.getBoolean("bubble_enabled", true) && Settings.canDrawOverlays(this)),
+            "neural_voice" to p.getBoolean("neural_voice", true),
+            "permission_mic" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
+            "permission_a11y" to isAccessibilityEnabled(),
+            "permission_overlay" to Settings.canDrawOverlays(this),
+            "permission_notifications" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
+            "permission_battery" to getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        )
+        states.forEach { (key, value) ->
+            liveSwitches[key]?.let { sw ->
+                if (sw.isChecked != value) {
+                    sw.setOnCheckedChangeListener(null)
+                    sw.isChecked = value
+                    sw.setOnCheckedChangeListener { _, checked -> switchHandlers[key]?.invoke(checked); refreshDashboard() }
+                }
+            }
+        }
+        findViewByTag(window.decorView, "service_state")?.let { view ->
+            (view as? TextView)?.apply {
+                text = if (JarvisService.running) "● Кумар работает" else "○ Кумар остановлен"
+                setTextColor(if (JarvisService.running) Color.rgb(80, 220, 150) else muted)
+            }
+        }
+    }
+
+    private fun findViewByTag(view: View, value: String): View? {
+        if (view.tag == value) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) findViewByTag(view.getChildAt(i), value)?.let { return it }
+        return null
+    }
+
+    private fun requestRuntimePermission(permission: String, name: String) {
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) { log("✅ $name уже разрешён."); return }
+        log("⏳ Запрашиваю разрешение: $name…")
+        requestPermissions(arrayOf(permission), 12)
+    }
+
+    private fun openAccessibilitySettings() {
+        log("⏳ Открываю специальные возможности. Найди Jarviss / Кумар и включи переключатель.")
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+
+    private fun openOverlaySettings() {
+        if (Settings.canDrawOverlays(this)) { log("✅ Доступ «Поверх других окон» уже включён."); return }
+        log("⏳ Открываю системное разрешение «Поверх других окон».")
+        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+    }
+
+    private fun openBatterySettings() {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm.isIgnoringBatteryOptimizations(packageName)) { log("✅ Ограничение батареи уже снято."); return }
+        if (Build.VERSION.SDK_INT >= 23) startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        else startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+
+    private fun showPermissionWizardIfNeeded() {
+        val prefs = Brain.prefs(this)
+        if (prefs.getBoolean("permission_wizard_seen", false) || permissionWizardRunning) return
+        AlertDialog.Builder(this)
+            .setTitle("Настройка Jarviss")
+            .setMessage("Проверим разрешения, необходимые функциям Кумара. Для некоторых доступов Android откроет системные настройки. Ты можешь отказаться от любого разрешения.")
+            .setCancelable(true)
+            .setNegativeButton("Позже") { _, _ -> prefs.edit().putBoolean("permission_wizard_seen", true).apply(); log("Настройку разрешений можно пройти позже в разделе «Состояние разрешений».") }
+            .setPositiveButton("Проверить и настроить") { _, _ -> permissionWizardRunning = true; permissionWizardStep = 0; runPermissionWizardStep() }
+            .show()
+    }
+
+    private fun runPermissionWizardStep() {
+        when (permissionWizardStep++) {
+            0 -> {
+                val missing = mutableListOf<String>()
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.RECORD_AUDIO)
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.POST_NOTIFICATIONS)
+                if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.READ_CONTACTS)
+                if (checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.CALL_PHONE)
+                if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.BLUETOOTH_CONNECT)
+                if (missing.isNotEmpty()) {
+                    AlertDialog.Builder(this).setTitle("Разрешения Android")
+                        .setMessage("Запросим доступы для микрофона, уведомлений, контактов, звонков и Bluetooth. Разрешай только функции, которыми пользуешься.")
+                        .setNegativeButton("Пропустить") { _, _ -> runPermissionWizardStep() }
+                        .setPositiveButton("Запросить") { _, _ -> requestPermissions(missing.toTypedArray(), 13) }
+                        .show()
+                } else runPermissionWizardStep()
+            }
+            1 -> if (!isAccessibilityEnabled()) {
+                AlertDialog.Builder(this).setTitle("Управление приложениями")
+                    .setMessage("Чтобы Кумар мог нажимать кнопки, прокручивать экран, возвращаться назад и блокировать экран, включи службу специальных возможностей Jarviss. Android покажет системное предупреждение. Включай её только если доверяешь приложению.")
+                    .setNegativeButton("Пропустить") { _, _ -> runPermissionWizardStep() }
+                    .setPositiveButton("Открыть настройки") { _, _ -> openAccessibilitySettings() }
+                    .show()
+            } else runPermissionWizardStep()
+            2 -> if (!Settings.canDrawOverlays(this)) {
+                AlertDialog.Builder(this).setTitle("Плавающая кнопка и окна")
+                    .setMessage("Для плавающей кнопки и карточек поверх других приложений нужно разрешение «Показывать поверх других приложений». Найди Jarviss и включи доступ.")
+                    .setNegativeButton("Пропустить") { _, _ -> runPermissionWizardStep() }
+                    .setPositiveButton("Открыть настройки") { _, _ -> openOverlaySettings() }
+                    .show()
+            } else runPermissionWizardStep()
+            3 -> if (!getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) {
+                AlertDialog.Builder(this).setTitle("Работа в фоне")
+                    .setMessage("Некоторые телефоны останавливают помощника ради экономии батареи. Можно разрешить Jarviss работать без оптимизации. Это необязательно и немного увеличит расход батареи.")
+                    .setNegativeButton("Оставить как есть") { _, _ -> runPermissionWizardStep() }
+                    .setPositiveButton("Настроить") { _, _ -> openBatterySettings() }
+                    .show()
+            } else runPermissionWizardStep()
+            else -> {
+                permissionWizardRunning = false
+                Brain.prefs(this).edit().putBoolean("permission_wizard_seen", true).apply()
+                log("✅ Первичная проверка разрешений завершена.")
+                refreshDashboard()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::logView.isInitialized) {
+            refreshDashboard()
+            if (permissionWizardRunning) window.decorView.post { runPermissionWizardStep() }
+        }
     }
 
     /** Кнопка «Говорить»: запускает помощника, если он не работает, и сразу слушает одну команду. */
@@ -176,7 +352,10 @@ class MainActivity : Activity() {
             return
         }
         val intent = Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_LISTEN)
-        if (JarvisService.running) startService(intent) else startForegroundService(intent)
+        try {
+            if (JarvisService.running) startService(intent) else startForegroundService(intent)
+            log("✅ Команда прослушивания отправлена. Жду речь…")
+        } catch (e: Exception) { log("❌ Не удалось запустить микрофон: ${e.message ?: "ошибка Android"}") }
     }
 
     private fun startKumarOrRequestPermission() {
@@ -185,7 +364,11 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
             return
         }
-        startForegroundService(Intent(this, JarvisService::class.java))
+        try {
+            startForegroundService(Intent(this, JarvisService::class.java))
+            log("✅ Команда запуска отправлена. Проверяю состояние…")
+            window.decorView.postDelayed({ refreshDashboard() }, 700)
+        } catch (e: Exception) { log("❌ Не удалось запустить Кумара: ${e.message ?: "ошибка Android"}") }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -200,6 +383,12 @@ class MainActivity : Activity() {
         } else if (requestCode == 11) {
             val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             log(if (micGranted) "Разрешения проверены. Микрофон доступен." else "Микрофон не разрешён.")
+        } else if (requestCode == 12) {
+            log("Ответ Android получен. Обновляю состояние функций…")
+            refreshDashboard()
+        } else if (requestCode == 13) {
+            log("Ответ Android получен. Проверяю следующие разрешения…")
+            window.decorView.post { runPermissionWizardStep() }
         }
     }
 
@@ -245,5 +434,5 @@ class MainActivity : Activity() {
     }
 
     private fun log(s: String) { if (::logView.isInitialized) logView.append("\n$s") }
-    override fun onDestroy() { Bus.listener = null; super.onDestroy() }
+    override fun onDestroy() { Bus.listener = null; permissionWizardRunning = false; super.onDestroy() }
 }
