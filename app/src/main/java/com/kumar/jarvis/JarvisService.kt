@@ -29,6 +29,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     companion object {
         const val ACTION_STOP = "com.kumar.jarvis.STOP"
         const val ACTION_LISTEN = "com.kumar.jarvis.LISTEN"
+        const val ACTION_CANCEL = "com.kumar.jarvis.CANCEL"
         @Volatile var running = false
         private val WAKE = Regex("(кумар|кумер|кумор|kumar|kumaar)", RegexOption.IGNORE_CASE)
     }
@@ -47,6 +48,30 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var followUp = false
     private var awaitingUntil = 0L
     private var beepsMuted = false
+    private var retriedOnce = false
+
+    private fun idleState() = if (running) Bubble.State.ARMED else Bubble.State.IDLE
+
+    /** Закончить сессию диалога: убрать окно, вернуть кнопку в ожидание, вернуть звук. */
+    private fun endSession(delayMs: Long = 600L) {
+        awaiting = false
+        retriedOnce = false
+        unmuteBeeps()
+        Bubble.setState(idleState())
+        AssistantCard.done(this, delayMs)
+    }
+
+    private fun cancelAll() {
+        main.removeCallbacks(retryListening)
+        retryPending = false
+        awaiting = false
+        followUp = false
+        try { tts?.stop() } catch (_: Exception) { }
+        speaking = false
+        rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
+        listening = false
+        endSession(300L)
+    }
 
     private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", false)
     private fun keepListening(): Boolean =
@@ -62,7 +87,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             beepsMuted = true
         } catch (_: Exception) { }
         try {
-            getSystemService(AudioManager::class.java).adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+            val am = getSystemService(AudioManager::class.java)
+            am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+            am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
         } catch (_: Exception) { }
     }
 
@@ -71,6 +98,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             val am = getSystemService(AudioManager::class.java)
             if (beepsMuted) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
             am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
+            am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
         } catch (_: Exception) { }
         beepsMuted = false
     }
@@ -116,7 +144,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         speaking = false
         if (!busy) {
             armFollowUp()
-            listen()
+            if (keepListening()) listen() else endSession(2500L)
         }
     }
 
@@ -125,11 +153,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_CANCEL) {
+            cancelAll()
+            return START_STICKY
+        }
         if (intent?.action == ACTION_LISTEN) {
             if (!running && !startKumar()) return START_NOT_STICKY
             awaiting = true
+            retriedOnce = false
             awaitingUntil = SystemClock.elapsedRealtime() + 8000L
-            Overlay.show(this, "Кумар", "Слушаю…", 3000L)
+            AssistantCard.listening(this)
+            Bubble.setState(Bubble.State.LISTENING)
             main.post { if (!busy && !speaking) listen() }
             return START_STICKY
         }
@@ -147,9 +181,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         startInForeground()
         running = true
         Bus.log("Кумар запущен. Привет! Я на связи.")
-        Overlay.show(this, "Кумар", if (alwaysListen()) "Запущен. Скажи «Кумар» и команду." else "Запущен. Нажми «Говорить» и скажи команду.", 3000L)
         audioMon = AudioDeviceMonitor(this).also { it.start() }
         if (Brain.prefs(this).getBoolean("bubble_enabled", true)) Bubble.show(this)
+        Bubble.setState(Bubble.State.ARMED)
         Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
         main.post { listen() }
         return true
@@ -215,12 +249,23 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             val instance = SpeechRecognizer.createSpeechRecognizer(this)
             rec = instance
             instance.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { listening = true }
+                override fun onReadyForSpeech(params: Bundle?) {
+                    listening = true
+                    if (awaiting) { Bubble.setState(Bubble.State.LISTENING); AssistantCard.listening(this@JarvisService) }
+                }
                 override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (!awaiting) return
+                    val lvl = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                    Bubble.rms(lvl); AssistantCard.rms(lvl)
+                }
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() { listening = false }
-                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (!awaiting) return
+                    val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (!p.isNullOrBlank()) AssistantCard.user(this@JarvisService, p)
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
                 override fun onError(error: Int) {
@@ -228,6 +273,25 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (!running) return
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                         Bus.log("Нет разрешения на микрофон. Выдай его в настройках Android.")
+                        return
+                    }
+                    if (!alwaysListen()) {
+                        // Ручной режим: одна попытка (ещё одна только при BUSY/CLIENT), без бесконечных перезапусков и писков.
+                        val transient = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT
+                        if (transient && !retriedOnce && awaiting) {
+                            retriedOnce = true
+                            scheduleListen(900L)
+                        } else {
+                            val msg = when (error) {
+                                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Не расслышал. Нажми и скажи ещё раз."
+                                SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> "Нет связи с распознаванием речи."
+                                else -> "Не получилось слушать (код $error)."
+                            }
+                            awaiting = false
+                            unmuteBeeps()
+                            Bubble.setState(if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) idleState() else Bubble.State.ERROR)
+                            AssistantCard.error(this@JarvisService, msg)
+                        }
                         return
                     }
                     val delay = when (error) {
@@ -280,7 +344,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     awaiting = true
                     awaitingUntil = SystemClock.elapsedRealtime() + 8000L
                     Bus.log("Услышал «Кумар», жду команду")
-                    Overlay.show(this, "Кумар", "Слушаю…", 3000L)
+                    AssistantCard.listening(this)
+                    Bubble.setState(Bubble.State.LISTENING)
                     say("Слушаю")
                     return
                 }
@@ -289,7 +354,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
         if (command.isNullOrBlank()) { scheduleListen(250L); return }
         Bus.log("Команда: $command")
-        Overlay.show(this, "Команда", command, 2500L)
+        AssistantCard.user(this, command)
+        AssistantCard.thinking(this)
+        Bubble.setState(Bubble.State.THINKING)
         process(command)
     }
 
@@ -303,7 +370,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (local != null) {
                     if (local.isNotBlank()) { Bus.log("Кумар: $local"); say(local) }
                     val shown = if (local.isNotBlank()) local else LocalCommands.lastResult
-                    if (shown.isNotBlank()) Overlay.show(this, "Кумар", shown, 3500L)
+                    if (shown.isNotBlank()) AssistantCard.answer(this, shown)
                     return@execute
                 }
                 for (step in 0 until 6) {
@@ -314,7 +381,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     val phrase = response.optString("say")
                     var overlayText = phrase
                     if (phrase.trim().endsWith("?")) asked = true
-                    if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); say(phrase); Overlay.show(this, "Кумар", phrase, 5000L) }
+                    if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); say(phrase); AssistantCard.answer(this, phrase) }
                     val actions = response.optJSONArray("actions")
                     if (actions != null) {
                         for (index in 0 until actions.length()) {
@@ -323,20 +390,26 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             Bus.log("→ ${action.optString("type")}: $result")
                             history += "${action.optString("type")}: $result; "
                             overlayText = (overlayText + "\n→ " + result).trim()
+                            if (phrase.isBlank()) AssistantCard.answer(this, result)
                         }
                     }
-                    if (overlayText.isNotBlank()) Overlay.show(this, "Кумар", overlayText.lines().takeLast(4).joinToString("\n"), 5000L)
                     if (!response.optBoolean("continue", false)) break
                     // No artificial pause: continue immediately after each action step.
                 }
             } catch (e: Exception) {
                 Bus.log("Ошибка: ${e.message}")
-                Overlay.show(this, "Ошибка", e.message ?: "что-то сломалось", 4000L)
+                AssistantCard.error(this, e.message ?: "что-то сломалось")
+                Bubble.setState(Bubble.State.ERROR)
                 say("Сорян, братан, что-то сломалось")
             } finally {
                 busy = false
                 followUp = asked
-                main.post { if (!speaking) { armFollowUp(); listen() } }
+                main.post {
+                    if (!speaking) {
+                        armFollowUp()
+                        if (keepListening()) listen() else endSession(3500L)
+                    }
+                }
             }
         }
     }
@@ -346,6 +419,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             if (!ttsReady || !running) return@post
             speaking = true
             unmuteBeeps()
+            Bubble.setState(Bubble.State.SPEAKING)
+            AssistantCard.speaking(this)
             try {
                 rec?.cancel()
                 tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "u" + System.nanoTime())
@@ -361,8 +436,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         running = false
         audioMon?.stop()
         audioMon = null
-        Bubble.hide()
-        Overlay.show(this, "Кумар", "Остановлен", 2000L)
+        Bubble.setState(Bubble.State.IDLE)
+        AssistantCard.dismiss()
         unmuteBeeps()
         main.removeCallbacks(retryListening)
         retryPending = false

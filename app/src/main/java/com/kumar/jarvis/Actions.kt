@@ -44,8 +44,44 @@ object Actions {
         failure.get()?.let { throw it }
     }
 
+    /** Человеческое описание действия для окна диалога. */
+    fun describe(a: JSONObject): String = when (a.optString("type")) {
+        "open_app" -> "Открываю «${a.optString("name")}»"
+        "call" -> "Звоню: ${a.optString("contact").ifBlank { a.optString("number") }}"
+        "sms" -> "Готовлю SMS для ${a.optString("to")}"
+        "open_chat" -> "Открываю чат в ${a.optString("app")}"
+        "messenger_message" -> "Готовлю сообщение в ${a.optString("app")}"
+        "messenger_call" -> "Открываю чат для звонка в ${a.optString("app")}"
+        "alarm" -> "Ставлю будильник на %d:%02d".format(a.optInt("hour"), a.optInt("minute"))
+        "timer" -> "Запускаю таймер на ${a.optInt("seconds", 60)} сек"
+        "media" -> "Управляю музыкой: ${a.optString("command", "play_pause")}"
+        "volume" -> if (a.has("percent")) "Громкость: ${a.optInt("percent")}%" else if (a.has("delta")) "Меняю громкость на ${a.optInt("delta")}%" else "Меняю громкость"
+        "flashlight" -> if (a.optBoolean("on", true)) "Включаю фонарик" else "Выключаю фонарик"
+        "lock_screen" -> "Блокирую экран"
+        "power_menu" -> "Открываю меню питания"
+        "open_url" -> "Открываю ссылку"
+        "search" -> "Ищу: ${a.optString("query")}"
+        "click" -> "Нажимаю «${a.optString("text")}»"
+        "type" -> "Ввожу текст"
+        "enter" -> "Нажимаю Enter"
+        "scroll" -> if (a.optString("dir") == "up") "Листаю вверх" else "Листаю вниз"
+        "back" -> "Назад"
+        "home" -> "Домой"
+        "recents" -> "Недавние приложения"
+        "notifications" -> "Открываю шторку"
+        "wait" -> "Жду"
+        else -> "Выполняю команду"
+    }
+
     fun run(ctx: Context, a: JSONObject): String {
         val type = a.optString("type")
+        AssistantCard.action(ctx, describe(a))
+        val result = runInternal(ctx, a, type)
+        AssistantCard.action(ctx, describe(a) + " — " + result)
+        return result
+    }
+
+    private fun runInternal(ctx: Context, a: JSONObject, type: String): String {
         return try {
             when (type) {
                 "open_app" -> openApp(ctx, a.optString("name"))
