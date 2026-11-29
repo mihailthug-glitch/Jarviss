@@ -212,6 +212,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            // Remove the floating microphone immediately when the user stops Kumar.
+            Bubble.hide()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -500,7 +502,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         running = false
         audioMon?.stop()
         audioMon = null
-        Bubble.setState(Bubble.State.IDLE)
+        // The overlay must not remain visible after the foreground service is destroyed.
+        Bubble.hide()
         AssistantCard.dismiss()
         unmuteBeeps()
         main.removeCallbacks(retryListening)
