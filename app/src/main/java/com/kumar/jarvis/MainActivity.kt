@@ -95,8 +95,8 @@ class MainActivity : Activity() {
 
         val controls = card()
         add(controls, label("УПРАВЛЕНИЕ ПОМОЩНИКОМ", 11f, cyan, true), 0)
-        add(controls, button("🎙  ГОВОРИТЬ", true) { talkNow() }, 10)
-        add(controls, button("◆  ЗАПУСТИТЬ КУМАРА") { startKumarOrRequestPermission() }, 8)
+        add(controls, button("🎙  ГОВОРИТЬ", true) { log("⏳ Запускаю распознавание…"); talkNow() }, 10)
+        add(controls, button("◆  ЗАПУСТИТЬ КУМАРА") { log("⏳ Запускаю помощника…"); startKumarOrRequestPermission() }, 8)
         add(controls, button("■  ОСТАНОВИТЬ ПОМОЩНИКА") {
             startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
             log("⏳ Команда остановки отправлена…")
@@ -221,8 +221,8 @@ class MainActivity : Activity() {
         val states = mapOf(
             "always_listen" to p.getBoolean("always_listen", false),
             "share_screen_context" to p.getBoolean("share_screen_context", false),
-            "overlay_enabled" to p.getBoolean("overlay_enabled", true),
-            "bubble_enabled" to p.getBoolean("bubble_enabled", true),
+            "overlay_enabled" to (p.getBoolean("overlay_enabled", true) && Settings.canDrawOverlays(this)),
+            "bubble_enabled" to (p.getBoolean("bubble_enabled", true) && Settings.canDrawOverlays(this)),
             "neural_voice" to p.getBoolean("neural_voice", true),
             "permission_mic" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
             "permission_a11y" to isAccessibilityEnabled(),
@@ -352,7 +352,10 @@ class MainActivity : Activity() {
             return
         }
         val intent = Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_LISTEN)
-        if (JarvisService.running) startService(intent) else startForegroundService(intent)
+        try {
+            if (JarvisService.running) startService(intent) else startForegroundService(intent)
+            log("✅ Команда прослушивания отправлена. Жду речь…")
+        } catch (e: Exception) { log("❌ Не удалось запустить микрофон: ${e.message ?: "ошибка Android"}") }
     }
 
     private fun startKumarOrRequestPermission() {
@@ -361,7 +364,11 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
             return
         }
-        startForegroundService(Intent(this, JarvisService::class.java))
+        try {
+            startForegroundService(Intent(this, JarvisService::class.java))
+            log("✅ Команда запуска отправлена. Проверяю состояние…")
+            window.decorView.postDelayed({ refreshDashboard() }, 700)
+        } catch (e: Exception) { log("❌ Не удалось запустить Кумара: ${e.message ?: "ошибка Android"}") }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
