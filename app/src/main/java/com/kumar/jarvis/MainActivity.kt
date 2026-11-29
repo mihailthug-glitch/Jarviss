@@ -140,6 +140,13 @@ class MainActivity : Activity() {
             p.edit().putBoolean("overlay_enabled", on).apply()
             log(if (on) "Всплывающие окна включены (ответы, наушники)." else "Всплывающие окна выключены.")
         }), 8)
+        add(setup, button("ПЛАВАЮЩАЯ КНОПКА 🎙: ВКЛ / ВЫКЛ", action = {
+            val on = !p.getBoolean("bubble_enabled", true)
+            p.edit().putBoolean("bubble_enabled", on).apply()
+            if (!on) Bubble.hide() else if (JarvisService.running) Bubble.show(this)
+            log(if (on) "Плавающая кнопка включена (нужно разрешение «поверх других окон»). Нажми на неё и говори." else "Плавающая кнопка выключена.")
+        }), 8)
+        add(setup, button("ПРОВЕРКА ВСЕХ ФУНКЦИЙ", action = { runSelfTest() }), 8)
         add(setup, button("НАСТРОЙКИ БАТАРЕИ", action = {
             val pm = getSystemService(PowerManager::class.java)
             if (!pm.isIgnoringBatteryOptimizations(packageName))
@@ -189,6 +196,47 @@ class MainActivity : Activity() {
             val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             log(if (micGranted) "Разрешения проверены. Микрофон доступен." else "Микрофон не разрешён.")
         }
+    }
+
+    private fun mark(ok: Boolean, okText: String, badText: String) = (if (ok) "✅ " else "❌ ") + (if (ok) okText else badText)
+
+    /** Показывает в журнале, какие функции готовы, а что мешает им работать. */
+    private fun runSelfTest() {
+        log("— ПРОВЕРКА —")
+        fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+        log(mark(granted(Manifest.permission.RECORD_AUDIO), "Микрофон разрешён", "Микрофон: нажми «Разрешения»"))
+        log(mark(android.speech.SpeechRecognizer.isRecognitionAvailable(this), "Распознавание речи доступно", "Нет службы распознавания речи (нужно приложение Google)"))
+        val enabledList = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+        val a11yOn = enabledList.contains(packageName)
+        log(mark(KumarAccessibility.instance != null, "Спец. возможности работают (нажатия, прокрутка, назад/домой, блокировка)",
+            if (a11yOn) "Спец. возможности включены, но не подключились: выключи и включи заново" else "Спец. возможности ВЫКЛЮЧЕНЫ: без них не работают нажатия, прокрутка, назад, домой, блокировка. Если Android не даёт включить: Настройки → Приложения → Jarviss → ⋮ → «Разрешить ограниченные настройки»"))
+        log(mark(Settings.canDrawOverlays(this), "Окна поверх экрана разрешены", "Нет разрешения «поверх других окон»: не будет всплывающих окон и плавающей кнопки"))
+        if (Build.VERSION.SDK_INT >= 33) log(mark(granted(Manifest.permission.POST_NOTIFICATIONS), "Уведомления разрешены", "Уведомления запрещены: не будет кнопки в шторке"))
+        log(mark(granted(Manifest.permission.READ_CONTACTS), "Контакты доступны", "Контакты не разрешены: «позвони маме» не найдёт номер"))
+        log(mark(granted(Manifest.permission.CALL_PHONE), "Звонки разрешены (звоню сразу)", "Звонки не разрешены: откроется набор номера"))
+        if (Build.VERSION.SDK_INT >= 31) log(mark(granted(Manifest.permission.BLUETOOTH_CONNECT), "Bluetooth: окно наушников доступно", "Bluetooth не разрешён: не будет окна с наушниками"))
+        val pm = getSystemService(PowerManager::class.java)
+        log(mark(pm.isIgnoringBatteryOptimizations(packageName), "Батарея не ограничивает Кумара", "Батарея может усыплять Кумара: нажми «Настройки батареи»"))
+        log(mark(packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH), "Фонарик есть", "Фонарика нет"))
+        log(mark(JarvisService.running, "Помощник запущен", "Помощник не запущен: нажми «Говорить»"))
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val appsCount = packageManager.queryIntentActivities(launcher, PackageManager.MATCH_ALL).size
+        log(mark(appsCount > 0, "Список приложений виден ($appsCount)", "Список приложений пуст: «открой …» не заработает"))
+        log(mark(SecretStore.get(this).isNotBlank(), "Токен сохранён", "Токен не задан: вставь персональный токен и нажми «Сохранить»"))
+        val base = (Brain.prefs(this).getString("url", "") ?: "").trim().trimEnd('/')
+        Thread {
+            val line = try {
+                val c = java.net.URL(base).openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 6000
+                c.readTimeout = 6000
+                val code = c.responseCode
+                c.disconnect()
+                mark(code < 500, "Бот отвечает (HTTP $code)", "Бот недоступен (HTTP $code)")
+            } catch (e: Exception) {
+                "❌ Бот недоступен: ${e.message ?: "нет связи"}"
+            }
+            runOnUiThread { log(line); log("— КОНЕЦ ПРОВЕРКИ —") }
+        }.start()
     }
 
     private fun log(s: String) { if (::logView.isInitialized) logView.append("\n$s") }

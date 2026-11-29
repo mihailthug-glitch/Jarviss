@@ -44,6 +44,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var retryPending = false
     @Volatile private var busy = false
     private var audioMon: AudioDeviceMonitor? = null
+    private var followUp = false
     private var awaitingUntil = 0L
     private var beepsMuted = false
 
@@ -102,9 +103,21 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         ttsReady = true
     }
 
+    /** Если Кумар задал вопрос, слушаем ответ ещё 6 секунд без слова «Кумар». */
+    private fun armFollowUp() {
+        if (followUp) {
+            followUp = false
+            awaiting = true
+            awaitingUntil = SystemClock.elapsedRealtime() + 6000L
+        }
+    }
+
     private fun afterSpeech() = main.post {
         speaking = false
-        if (!busy) listen()
+        if (!busy) {
+            armFollowUp()
+            listen()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -116,6 +129,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             if (!running && !startKumar()) return START_NOT_STICKY
             awaiting = true
             awaitingUntil = SystemClock.elapsedRealtime() + 8000L
+            Overlay.show(this, "Кумар", "Слушаю…", 3000L)
             main.post { if (!busy && !speaking) listen() }
             return START_STICKY
         }
@@ -135,6 +149,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         Bus.log("Кумар запущен. Привет! Я на связи.")
         Overlay.show(this, "Кумар", if (alwaysListen()) "Запущен. Скажи «Кумар» и команду." else "Запущен. Нажми «Говорить» и скажи команду.", 3000L)
         audioMon = AudioDeviceMonitor(this).also { it.start() }
+        if (Brain.prefs(this).getBoolean("bubble_enabled", true)) Bubble.show(this)
         Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
         main.post { listen() }
         return true
@@ -282,6 +297,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         busy = true
         worker.execute {
             var history = ""
+            var asked = false
             try {
                 val local = try { LocalCommands.tryHandle(this, command) } catch (e: Exception) { Bus.log("Локальная команда: ${e.message}"); null }
                 if (local != null) {
@@ -297,6 +313,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     val response = Brain.ask(this, command, screen, step, history)
                     val phrase = response.optString("say")
                     var overlayText = phrase
+                    if (phrase.trim().endsWith("?")) asked = true
                     if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); say(phrase); Overlay.show(this, "Кумар", phrase, 5000L) }
                     val actions = response.optJSONArray("actions")
                     if (actions != null) {
@@ -318,7 +335,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 say("Сорян, братан, что-то сломалось")
             } finally {
                 busy = false
-                main.post { if (!speaking) listen() }
+                followUp = asked
+                main.post { if (!speaking) { armFollowUp(); listen() } }
             }
         }
     }
@@ -343,6 +361,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         running = false
         audioMon?.stop()
         audioMon = null
+        Bubble.hide()
         Overlay.show(this, "Кумар", "Остановлен", 2000L)
         unmuteBeeps()
         main.removeCallbacks(retryListening)
