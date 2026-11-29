@@ -83,13 +83,14 @@ class MainActivity : Activity() {
         hero.addView(photo, LinearLayout.LayoutParams(dp(180), dp(180)).apply { gravity = Gravity.CENTER })
         add(hero, label("ДОБРО ПОЖАЛОВАТЬ", 11f, cyan, true), 14)
         add(hero, label("Я Кумар. Твой личный помощник.", 21f, Color.WHITE, true), 6)
-        add(hero, label("Скажи «Кумар» и дай команду. Я на связи.", 13f, muted), 6)
+        add(hero, label("Нажми «ГОВОРИТЬ» и дай команду. Я слушаю только после нажатия.", 13f, muted), 6)
         add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на HTTPS-сервер. Текст экрана передаётся только после отдельного включения этой функции.", 11f, muted), 10)
         add(root, hero, 12)
 
         val controls = card()
         add(controls, label("УПРАВЛЕНИЕ ПОМОЩНИКОМ", 11f, cyan, true), 0)
-        add(controls, button("◆  ЗАПУСТИТЬ КУМАРА", true) { startKumarOrRequestPermission() }, 10)
+        add(controls, button("🎙  ГОВОРИТЬ", true) { talkNow() }, 10)
+        add(controls, button("◆  ЗАПУСТИТЬ КУМАРА") { startKumarOrRequestPermission() }, 8)
         add(controls, button("■  ОСТАНОВИТЬ ПОМОЩНИКА") {
             startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
         }, 8)
@@ -120,7 +121,7 @@ class MainActivity : Activity() {
             log(if (enabled) "Передача видимого текста экрана включена. Не используй её в банковских и приватных приложениях." else "Передача текста экрана выключена.")
         }), 8)
         add(setup, button("РЕЖИМ: ВСЕГДА СЛУШАТЬ «КУМАР» / ТОЛЬКО ПО КНОПКЕ", action = {
-            val always = !p.getBoolean("always_listen", true)
+            val always = !p.getBoolean("always_listen", false)
             p.edit().putBoolean("always_listen", always).apply()
             log(if (always) "Режим: всегда слушаю слово «Кумар». Перезапусти помощника." else "Режим: слушаю только после кнопки «Говорить» в уведомлении (тишина, без писка). Перезапусти помощника.")
         }), 8)
@@ -153,6 +154,17 @@ class MainActivity : Activity() {
         add(logs, logView, 8); add(root, logs, 12)
         setContentView(scroll)
         Bus.listener = { line -> runOnUiThread { log(line) } }
+    }
+
+    /** Кнопка «Говорить»: запускает помощника, если он не работает, и сразу слушает одну команду. */
+    private fun talkNow() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            log("Нужно разрешение на микрофон.")
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
+            return
+        }
+        val intent = Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_LISTEN)
+        if (JarvisService.running) startService(intent) else startForegroundService(intent)
     }
 
     private fun startKumarOrRequestPermission() {

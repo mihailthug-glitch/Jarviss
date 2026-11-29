@@ -47,7 +47,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var awaitingUntil = 0L
     private var beepsMuted = false
 
-    private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", true)
+    private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", false)
     private fun keepListening(): Boolean =
         alwaysListen() || (awaiting && SystemClock.elapsedRealtime() < awaitingUntil)
 
@@ -113,27 +113,31 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_LISTEN) {
-            if (running) {
-                awaiting = true
-                awaitingUntil = SystemClock.elapsedRealtime() + 8000L
-                main.post { if (!busy && !speaking) listen() }
-            }
+            if (!running && !startKumar()) return START_NOT_STICKY
+            awaiting = true
+            awaitingUntil = SystemClock.elapsedRealtime() + 8000L
+            main.post { if (!busy && !speaking) listen() }
             return START_STICKY
         }
         if (running) return START_STICKY
+        return if (startKumar()) START_STICKY else START_NOT_STICKY
+    }
+
+    /** Запускает сервис в фореграунде. false — нет доступа к микрофону. */
+    private fun startKumar(): Boolean {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Bus.log("Нет разрешения на микрофон. Открой Jarviss и выдай доступ.")
             stopSelf()
-            return START_NOT_STICKY
+            return false
         }
         startInForeground()
         running = true
         Bus.log("Кумар запущен. Привет! Я на связи.")
-        Overlay.show(this, "Кумар", if (alwaysListen()) "Запущен. Скажи «Кумар» и команду." else "Запущен. Нажми «Говорить» в уведомлении.", 3000L)
+        Overlay.show(this, "Кумар", if (alwaysListen()) "Запущен. Скажи «Кумар» и команду." else "Запущен. Нажми «Говорить» и скажи команду.", 3000L)
         audioMon = AudioDeviceMonitor(this).also { it.start() }
         Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
         main.post { listen() }
-        return START_STICKY
+        return true
     }
 
     private fun startInForeground() {
