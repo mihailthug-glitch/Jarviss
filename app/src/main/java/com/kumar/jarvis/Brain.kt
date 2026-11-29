@@ -53,4 +53,67 @@ object Brain {
             return try { JSONObject(response) } catch (_: Exception) { JSONObject().put("say", "Ошибка ответа сервера: $code") }
         } finally { c.disconnect() }
     }
+
+    /** Нейроголос с сервера (MP3). null — недоступно, тогда говорит системный голос. */
+    fun tts(ctx: Context, text: String): java.io.File? {
+        val base = (prefs(ctx).getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
+        val token = SecretStore.get(ctx)
+        if (token.isBlank() || !base.startsWith("https://")) return null
+        val c = URL("$base/jarvis_tts").openConnection() as HttpURLConnection
+        try {
+            c.instanceFollowRedirects = false
+            c.requestMethod = "POST"
+            c.connectTimeout = 4000
+            c.readTimeout = 12000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            c.setRequestProperty("Authorization", "Bearer $token")
+            c.outputStream.use { it.write(JSONObject().put("text", text.take(900)).toString().toByteArray(Charsets.UTF_8)) }
+            if (c.responseCode != 200) return null
+            val f = java.io.File.createTempFile("tts", ".mp3", ctx.cacheDir)
+            var total = 0
+            f.outputStream().use { o ->
+                c.inputStream.use { i ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = i.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > 3_000_000) { f.delete(); return null }
+                        o.write(buf, 0, n)
+                    }
+                }
+            }
+            if (total < 500) { f.delete(); return null }
+            return f
+        } finally { c.disconnect() }
+    }
+
+    private fun httpGet(u: String): String? {
+        val c = URL(u).openConnection() as HttpURLConnection
+        return try {
+            c.connectTimeout = 5000
+            c.readTimeout = 7000
+            c.setRequestProperty("User-Agent", "KumarJarviss/1.0")
+            if (c.responseCode != 200) null else c.inputStream.use { String(it.readBytes().take(200000).toByteArray(), Charsets.UTF_8) }
+        } catch (_: Exception) { null } finally { c.disconnect() }
+    }
+
+    /** Запасной ответ без ИИ сервера: короткая выдержка из Википедии. null — не нашли. */
+    fun wikiAnswer(question: String): String? {
+        val q = question.lowercase()
+            .replace(Regex("^(кумар[, ]*)?(скажи|расскажи|объясни|подскажи)?[, ]*(мне)?[, ]*(пожалуйста)?[, ]*(кто такой|кто такая|кто такие|что такое|что такой|что значит|что за|про|о|об)?\\s*"), "")
+            .trim(' ', '?', '.', '!')
+        if (q.length < 2) return null
+        val enc = java.net.URLEncoder.encode(q, "UTF-8")
+        val search = httpGet("https://ru.wikipedia.org/w/api.php?action=query&list=search&srlimit=1&format=json&srsearch=$enc") ?: return null
+        val title = try {
+            JSONObject(search).getJSONObject("query").getJSONArray("search").getJSONObject(0).getString("title")
+        } catch (_: Exception) { return null }
+        val sum = httpGet("https://ru.wikipedia.org/api/rest_v1/page/summary/" + java.net.URLEncoder.encode(title.replace(' ', '_'), "UTF-8").replace("+", "%20")) ?: return null
+        val extract = try { JSONObject(sum).optString("extract") } catch (_: Exception) { "" }
+        if (extract.isBlank()) return null
+        val sentences = extract.split(Regex("(?<=[.!?])\\s+")).take(2).joinToString(" ")
+        return sentences.take(420)
+    }
 }

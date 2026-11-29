@@ -146,6 +146,11 @@ class MainActivity : Activity() {
             if (!on) Bubble.hide() else if (JarvisService.running) Bubble.show(this)
             log(if (on) "Плавающая кнопка включена (нужно разрешение «поверх других окон»). Нажми на неё и говори." else "Плавающая кнопка выключена.")
         }), 8)
+        add(setup, button("НЕЙРОГОЛОС (МУЖСКОЙ) / СИСТЕМНЫЙ", action = {
+            val on = !p.getBoolean("neural_voice", true)
+            p.edit().putBoolean("neural_voice", on).apply()
+            log(if (on) "Голос: нейросетевой мужской (Дмитрий) с сервера. Если сервер недоступен — системный." else "Голос: системный (быстрее, но звучит проще).")
+        }), 8)
         add(setup, button("ПРОВЕРКА ВСЕХ ФУНКЦИЙ", action = { runSelfTest() }), 8)
         add(setup, button("НАСТРОЙКИ БАТАРЕИ", action = {
             val pm = getSystemService(PowerManager::class.java)

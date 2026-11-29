@@ -20,6 +20,10 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.widget.Toast
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -49,6 +53,61 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var awaitingUntil = 0L
     private var beepsMuted = false
     private var retriedOnce = false
+    private val voiceExec = Executors.newSingleThreadExecutor()
+    @Volatile private var player: MediaPlayer? = null
+    private var latch: CountDownLatch? = null
+
+    private fun neuralOn() = Brain.prefs(this).getBoolean("neural_voice", true)
+
+    /** Озвучка нейроголосом с сервера; при любой проблеме — системный голос. */
+    private fun sayNeural(text: String) {
+        if (!neuralOn()) { say(text); return }
+        main.post {
+            if (!running) return@post
+            speaking = true
+            unmuteBeeps()
+            Bubble.setState(Bubble.State.SPEAKING)
+            AssistantCard.speaking(this)
+            try { rec?.cancel() } catch (_: Exception) { }
+        }
+        voiceExec.execute {
+            val f = try { Brain.tts(this, text) } catch (e: Exception) { Bus.log("Нейроголос: ${e.message}"); null }
+            if (f == null) { say(text); return@execute }
+            val done = CountDownLatch(1)
+            latch = done
+            main.post {
+                try {
+                    val mp = MediaPlayer()
+                    mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    mp.setDataSource(f.absolutePath)
+                    mp.setOnCompletionListener { it.release(); player = null; done.countDown() }
+                    mp.setOnErrorListener { m, _, _ -> m.release(); player = null; done.countDown(); true }
+                    mp.setOnPreparedListener { it.start() }
+                    player = mp
+                    mp.prepareAsync()
+                } catch (e: Exception) { Bus.log("Плеер: ${e.message}"); done.countDown() }
+            }
+            try { done.await(90, TimeUnit.SECONDS) } catch (_: Exception) { }
+            f.delete()
+            afterSpeech()
+        }
+    }
+
+    /** ИИ сервера недоступен: Википедия, иначе поиск в Google. */
+    private fun aiFallback(command: String) {
+        val wiki = try { Brain.wikiAnswer(command) } catch (_: Exception) { null }
+        if (!wiki.isNullOrBlank()) {
+            val text = "ИИ сейчас недоступен, вот что нашёл в Википедии. $wiki"
+            Bus.log("Кумар (Википедия): $wiki")
+            AssistantCard.answer(this, text)
+            sayNeural(text)
+            return
+        }
+        val text = "ИИ сейчас недоступен, открываю поиск в Google."
+        AssistantCard.answer(this, text)
+        sayNeural(text)
+        Actions.run(this, org.json.JSONObject().put("type", "search").put("query", command))
+    }
 
     private fun idleState() = if (running) Bubble.State.ARMED else Bubble.State.IDLE
 
@@ -67,6 +126,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         awaiting = false
         followUp = false
         try { tts?.stop() } catch (_: Exception) { }
+        try { player?.stop(); player?.release() } catch (_: Exception) { }
+        player = null
+        latch?.countDown()
         speaking = false
         rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
         listening = false
@@ -377,11 +439,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     val screen = if (Brain.prefs(this).getBoolean("share_screen_context", false)) {
                         KumarAccessibility.instance?.dump().orEmpty().take(1800)
                     } else ""
-                    val response = Brain.ask(this, command, screen, step, history)
+                    val response = try { Brain.ask(this, command, screen, step, history) }
+                    catch (e: Exception) { Bus.log("Сервер недоступен: ${e.message}"); aiFallback(command); return@execute }
+                    if (response.optBoolean("ai_failed", false)) { aiFallback(command); return@execute }
                     val phrase = response.optString("say")
                     var overlayText = phrase
                     if (phrase.trim().endsWith("?")) asked = true
-                    if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); say(phrase); AssistantCard.answer(this, phrase) }
+                    if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); sayNeural(phrase); AssistantCard.answer(this, phrase) }
                     val actions = response.optJSONArray("actions")
                     if (actions != null) {
                         for (index in 0 until actions.length()) {
@@ -445,6 +509,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         rec?.let { old -> rec = null; try { old.destroy() } catch (_: Exception) { } }
         tts?.shutdown()
         worker.shutdownNow()
+        voiceExec.shutdownNow()
+        try { player?.release() } catch (_: Exception) { }
         Bus.log("Кумар остановлен")
         Toast.makeText(this, "Кумар остановлен", Toast.LENGTH_SHORT).show()
         super.onDestroy()
