@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.DataSpec
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import okhttp3.OkHttpClient
@@ -17,6 +18,7 @@ import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 /** OkHttp POST source that exposes the server's chunked MP3 response to Media3 as a live stream. */
+@OptIn(UnstableApi::class)
 class StreamingTtsDataSourceFactory(
     private val context: Context,
     private val text: String
@@ -24,6 +26,7 @@ class StreamingTtsDataSourceFactory(
     override fun createDataSource(): DataSource = StreamingTtsDataSource(context, text)
 }
 
+@OptIn(UnstableApi::class)
 private class StreamingTtsDataSource(
     private val context: Context,
     private val text: String
