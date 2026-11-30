@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -238,7 +239,57 @@ class MainActivity : Activity() {
         add(logs, label("СИСТЕМНЫЙ ЖУРНАЛ", 11f, cyan, true), 0)
         logView = label("💎 Кумар готов к настройке.", 12f, silver)
         add(logs, logView, 8); add(root, logs, 12)
-        setContentView(scroll)
+        // --- Нижняя навигация: ИИ Kumar / Messenger. Обе вкладки живут постоянно, сервис помощника не затрагивается. ---
+        val messenger = MessengerView(this)
+        val content = FrameLayout(this)
+        content.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        content.addView(messenger, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val bar = LinearLayout(this).apply { setPadding(dp(10), dp(6), dp(10), dp(8)) }
+        fun tab(symbol: String, name: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(6))
+            addView(TextView(this@MainActivity).apply { text = symbol; textSize = 20f; gravity = Gravity.CENTER; tag = "icon" })
+            addView(TextView(this@MainActivity).apply { text = name; textSize = 11f; gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD); tag = "name" })
+        }
+        val tabAi = tab("✦", "ИИ Kumar")
+        val tabMsg = tab("💬", "Messenger")
+        bar.addView(tabAi, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        bar.addView(tabMsg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        frame.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        frame.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        var current = if (p.getString("nav_tab", "ai") == "msg") 1 else 0
+        fun paint() {
+            val mp = messenger.palette()
+            val barBg = if (current == 1) mp.panel else panel
+            val accent = if (current == 1) mp.accent else cyan
+            val dim = if (current == 1) mp.muted else muted
+            val onAcc = if (current == 1) mp.onAccent else Color.BLACK
+            bar.setBackgroundColor(barBg)
+            window.navigationBarColor = barBg
+            for ((i, t) in listOf(tabAi, tabMsg).withIndex()) {
+                val on = i == current
+                t.background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(if (on) accent else Color.TRANSPARENT) }
+                for (j in 0 until t.childCount) (t.getChildAt(j) as TextView).setTextColor(if (on) onAcc else dim)
+            }
+        }
+        fun select(idx: Int, animate: Boolean) {
+            val show = if (idx == 1) messenger as View else scroll as View
+            val hide = if (idx == 1) scroll as View else messenger as View
+            current = idx
+            p.edit().putString("nav_tab", if (idx == 1) "msg" else "ai").apply()
+            if (animate) {
+                show.alpha = 0f; show.translationX = dp(if (idx == 1) 24 else -24).toFloat(); show.visibility = View.VISIBLE
+                show.animate().alpha(1f).translationX(0f).setDuration(180).start()
+                hide.animate().alpha(0f).setDuration(120).withEndAction { hide.visibility = View.GONE; hide.alpha = 1f }.start()
+            } else { show.visibility = View.VISIBLE; hide.visibility = View.GONE }
+            paint()
+            window.statusBarColor = if (idx == 1) messenger.palette().bg else bg
+        }
+        messenger.onPalette = { paint(); if (current == 1) window.statusBarColor = it.bg }
+        tabAi.setOnClickListener { if (current != 0) select(0, true) }
+        tabMsg.setOnClickListener { if (current != 1) select(1, true) }
+        setContentView(frame)
+        select(current, false)
         Bus.listener = { line -> runOnUiThread { log(line); refreshDashboard() } }
         refreshDashboard()
         window.decorView.post { showPermissionWizardIfNeeded() }
