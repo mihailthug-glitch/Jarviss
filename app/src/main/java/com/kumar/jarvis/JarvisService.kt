@@ -24,6 +24,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -36,6 +37,7 @@ import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
 
+@OptIn(UnstableApi::class)
 class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
@@ -160,7 +162,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun neuralOn() = Brain.prefs(this).getBoolean("neural_voice", true)
 
-    /** Озвучка нейроголосом с сервера; при любой проблеме — системный голос. */
     /** Настоящая потоковая нейроозвучка: ExoPlayer декодирует MP3 прямо из HTTP-ответа. */
     private fun sayNeural(text: String) {
         if (!neuralOn()) { say(text); return }
