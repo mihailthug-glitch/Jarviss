@@ -126,7 +126,7 @@ class MainActivity : Activity() {
             p.edit().putBoolean("share_screen_context", enabled).apply()
             log(if (enabled) "✅ Передача текста экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача текста экрана ВЫКЛЮЧЕНА.")
         }
-        addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Выкл.: микрофон включается только после нажатия «Говорить».", p.getBoolean("always_listen", false)) { enabled ->
+        addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Локальное распознавание, если Android поддерживает русский офлайн-пакет; иначе системный режим.", p.getBoolean("always_listen", false)) { enabled ->
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 p.edit().putBoolean("always_listen", false).apply()
                 log("❌ Не включено: сначала разреши доступ к микрофону.")
@@ -400,6 +400,7 @@ class MainActivity : Activity() {
         fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
         log(mark(granted(Manifest.permission.RECORD_AUDIO), "Микрофон разрешён", "Микрофон: нажми «Разрешения»"))
         log(mark(android.speech.SpeechRecognizer.isRecognitionAvailable(this), "Распознавание речи доступно", "Нет службы распознавания речи (нужно приложение Google)"))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) log(mark(android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this), "Локальное распознавание поддерживается Android", "Локальный распознаватель недоступен: будет использован системный режим"))
         val enabledList = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
         val a11yOn = enabledList.contains(packageName)
         log(mark(KumarAccessibility.instance != null, "Спец. возможности работают (нажатия, прокрутка, назад/домой, блокировка)",
