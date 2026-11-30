@@ -53,6 +53,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var awaitingUntil = 0L
     private var beepsMuted = false
     private var retriedOnce = false
+    private var useNetworkRecognizerFallback = false
+    private var recognizerModeLogged = false
     private val voiceExec = Executors.newSingleThreadExecutor()
     @Volatile private var player: MediaPlayer? = null
     private var latch: CountDownLatch? = null
@@ -293,6 +295,25 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         try { instance.destroy() } catch (_: Exception) { }
     }
 
+    /** Prefer Android's on-device recognizer; fall back when the Russian offline model is unavailable. */
+    private fun createKumarRecognizer(): SpeechRecognizer {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !useNetworkRecognizerFallback) {
+            val available = try { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) } catch (_: Exception) { false }
+            if (available) {
+                if (!recognizerModeLogged) {
+                    Bus.log("Использую локальное распознавание Android (если установлен русский офлайн-пакет).")
+                    recognizerModeLogged = true
+                }
+                return SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            }
+        }
+        if (!recognizerModeLogged) {
+            Bus.log("Локальный распознаватель недоступен. Использую системный сервис распознавания.")
+            recognizerModeLogged = true
+        }
+        return SpeechRecognizer.createSpeechRecognizer(this)
+    }
+
     private fun listen() {
         if (!running || speaking || busy || listening || !keepListening()) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -310,7 +331,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         retryPending = false
         try {
             rec?.let { old -> rec = null; try { old.destroy() } catch (_: Exception) { } }
-            val instance = SpeechRecognizer.createSpeechRecognizer(this)
+            val instance = createKumarRecognizer()
             rec = instance
             instance.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
@@ -337,6 +358,15 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (!running) return
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                         Bus.log("Нет разрешения на микрофон. Выдай его в настройках Android.")
+                        return
+                    }
+                    if (!useNetworkRecognizerFallback &&
+                        (error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                         error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED)) {
+                        useNetworkRecognizerFallback = true
+                        recognizerModeLogged = false
+                        Bus.log("Русский офлайн-пакет недоступен. Переключаюсь на системное распознавание.")
+                        scheduleListen(350L)
                         return
                     }
                     if (!alwaysListen()) {
