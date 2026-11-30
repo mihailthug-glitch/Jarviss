@@ -11,7 +11,7 @@ object Brain {
         if (!contains("url")) edit().putString("url", DEFAULT_SERVER_URL).apply()
     }
 
-    fun ask(ctx: Context, text: String, screen: String, step: Int, history: String): JSONObject {
+    fun ask(ctx: Context, text: String, screen: String, step: Int, history: String, memory: String = ""): JSONObject {
         val p = prefs(ctx)
         val base = (p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
         if (base.isBlank()) return JSONObject().put("say", "Не задан адрес сервера.")
@@ -35,6 +35,7 @@ object Brain {
                 .put("screen", screen.take(1800))
                 .put("step", step.coerceIn(0, 5))
                 .put("history", history.take(1000))
+                .put("memory", memory.take(2400))
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
             if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")

@@ -56,6 +56,91 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private val voiceExec = Executors.newSingleThreadExecutor()
     @Volatile private var player: MediaPlayer? = null
     private var latch: CountDownLatch? = null
+    private var bargeRec: SpeechRecognizer? = null
+    private var bargeRestarts = 0
+    private var lastPartial = ""
+    private var lastPartialAt = 0L
+    private val BARGE = Regex("(кумар|кумер|кумор|kumar).{0,14}(стоп|хватит|замолчи|тихо|отмена|заткнись|хорош)|^\\s*(стоп|хватит|замолчи|тихо)\\s*[.!]?\\s*$", RegexOption.IGNORE_CASE)
+
+    private fun whisper() = Brain.prefs(this).getBoolean("whisper", false)
+    private fun voiceVol() = if (whisper()) 0.3f else 1f
+    private fun bargeEnabled() = Brain.prefs(this).getBoolean("barge_in", true)
+    private fun convoOn() = Brain.prefs(this).getBoolean("conversation", true)
+
+    /** Свой детектор конца фразы: если текст не меняется ~1.1 с — завершаем запись, кнопку жать не нужно. */
+    private val silenceCheck = object : Runnable {
+        override fun run() {
+            val r = rec ?: return
+            if (lastPartial.isNotBlank()) {
+                val gap = SystemClock.elapsedRealtime() - lastPartialAt
+                if (gap > (if (whisper()) 1500L else 1100L)) {
+                    try { r.stopListening() } catch (_: Exception) { }
+                    return
+                }
+            }
+            main.postDelayed(this, 200)
+        }
+    }
+
+    /** Заглушаем только системные писки, музыку/голос не трогаем (нужно для «Кумар, стоп» во время ответа). */
+    private fun muteSoft() {
+        try {
+            val am = getSystemService(AudioManager::class.java)
+            am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+            am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+        } catch (_: Exception) { }
+    }
+
+    private fun stopBarge() {
+        val b = bargeRec ?: return
+        bargeRec = null
+        try { b.cancel() } catch (_: Exception) { }
+        try { b.destroy() } catch (_: Exception) { }
+    }
+
+    /** Пока Кумар говорит, слушаем «Кумар, стоп». */
+    private fun startBarge() {
+        if (!running || !speaking || !bargeEnabled() || bargeRec != null) return
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        if (bargeRestarts > 60) return
+        try {
+            muteSoft()
+            val inst = SpeechRecognizer.createSpeechRecognizer(this)
+            bargeRec = inst
+            fun check(b: Bundle?): Boolean {
+                val list = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return false
+                if (list.any { BARGE.containsMatchIn(it) }) {
+                    Bus.log("Перебил: «Кумар, стоп»")
+                    stopBarge(); cancelAll(); return true
+                }
+                return false
+            }
+            fun again() {
+                if (bargeRec === inst) { bargeRec = null; try { inst.destroy() } catch (_: Exception) { } }
+                bargeRestarts++
+                main.postDelayed({ startBarge() }, 350)
+            }
+            inst.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) { check(partialResults) }
+                override fun onResults(results: Bundle?) { if (!check(results)) again() }
+                override fun onError(error: Int) { again() }
+            })
+            inst.startListening(
+                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            )
+        } catch (e: Exception) { bargeRec = null; Bus.log("Перебивание: ${e.message}") }
+    }
 
     private fun neuralOn() = Brain.prefs(this).getBoolean("neural_voice", true)
 
@@ -82,7 +167,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     mp.setDataSource(f.absolutePath)
                     mp.setOnCompletionListener { it.release(); player = null; done.countDown() }
                     mp.setOnErrorListener { m, _, _ -> m.release(); player = null; done.countDown(); true }
-                    mp.setOnPreparedListener { it.start() }
+                    mp.setVolume(voiceVol(), voiceVol())
+                    mp.setOnPreparedListener { it.start(); startBarge() }
                     player = mp
                     mp.prepareAsync()
                 } catch (e: Exception) { Bus.log("Плеер: ${e.message}"); done.countDown() }
@@ -125,6 +211,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         retryPending = false
         awaiting = false
         followUp = false
+        stopBarge()
         try { tts?.stop() } catch (_: Exception) { }
         try { player?.stop(); player?.release() } catch (_: Exception) { }
         player = null
@@ -204,6 +291,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun afterSpeech() = main.post {
         speaking = false
+        stopBarge(); bargeRestarts = 0
         if (!busy) {
             armFollowUp()
             if (keepListening()) listen() else endSession(2500L)
@@ -246,6 +334,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         audioMon = AudioDeviceMonitor(this).also { it.start() }
         if (Brain.prefs(this).getBoolean("bubble_enabled", true)) Bubble.show(this)
         Bubble.setState(Bubble.State.ARMED)
+        Hud.show(this)
         Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
         main.post { listen() }
         return true
@@ -313,6 +402,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             instance.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     listening = true
+                    lastPartial = ""; lastPartialAt = SystemClock.elapsedRealtime()
+                    main.removeCallbacks(silenceCheck); main.postDelayed(silenceCheck, 400)
                     if (awaiting) { Bubble.setState(Bubble.State.LISTENING); AssistantCard.listening(this@JarvisService) }
                 }
                 override fun onBeginningOfSpeech() {}
@@ -326,11 +417,15 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 override fun onPartialResults(partialResults: Bundle?) {
                     if (!awaiting) return
                     val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    if (!p.isNullOrBlank()) AssistantCard.user(this@JarvisService, p)
+                    if (!p.isNullOrBlank()) {
+                        if (p != lastPartial) { lastPartial = p; lastPartialAt = SystemClock.elapsedRealtime() }
+                        AssistantCard.user(this@JarvisService, p)
+                    }
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
                 override fun onError(error: Int) {
+                    main.removeCallbacks(silenceCheck)
                     releaseRecognizer(instance)
                     if (!running) return
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
@@ -367,6 +462,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 }
 
                 override fun onResults(results: Bundle?) {
+                    main.removeCallbacks(silenceCheck)
                     releaseRecognizer(instance)
                     unmuteBeeps()
                     val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
@@ -379,6 +475,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                .putExtra("android.speech.extra.SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS", 1200L)
+                .putExtra("android.speech.extra.SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS", 900L)
             muteBeeps()
             instance.startListening(intent)
             listening = true
@@ -439,11 +537,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     val screen = if (Brain.prefs(this).getBoolean("share_screen_context", false)) {
                         KumarAccessibility.instance?.dump().orEmpty().take(1800)
                     } else ""
-                    val response = try { Brain.ask(this, command, screen, step, history) }
+                    val response = try { Brain.ask(this, command, screen, step, history, Memory.context(this)) }
                     catch (e: Exception) { Bus.log("Сервер недоступен: ${e.message}"); aiFallback(command); return@execute }
                     if (response.optBoolean("ai_failed", false)) { aiFallback(command); return@execute }
                     val phrase = response.optString("say")
                     var overlayText = phrase
+                    response.optJSONArray("remember")?.let { arr ->
+                        for (i in 0 until arr.length()) Memory.addFact(this, arr.optString(i))
+                    }
+                    if (phrase.isNotBlank()) Memory.addTurn(this, command, phrase)
+                    val noActions = (response.optJSONArray("actions")?.length() ?: 0) == 0
+                    if (convoOn() && noActions && phrase.isNotBlank() && !response.optBoolean("continue", false)) asked = true
                     if (phrase.trim().endsWith("?")) asked = true
                     if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); sayNeural(phrase); AssistantCard.answer(this, phrase) }
                     val actions = response.optJSONArray("actions")
@@ -487,7 +591,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             AssistantCard.speaking(this)
             try {
                 rec?.cancel()
-                tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "u" + System.nanoTime())
+                val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, voiceVol()) }
+                tts?.speak(text, TextToSpeech.QUEUE_ADD, params, "u" + System.nanoTime())
+                muteSoft()
+                main.postDelayed({ startBarge() }, 300)
             } catch (e: Exception) {
                 speaking = false
                 Bus.log("Ошибка озвучки: ${e.message}")
@@ -500,6 +607,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         running = false
         audioMon?.stop()
         audioMon = null
+        stopBarge()
+        Hud.hide()
         Bubble.setState(Bubble.State.IDLE)
         AssistantCard.dismiss()
         unmuteBeeps()

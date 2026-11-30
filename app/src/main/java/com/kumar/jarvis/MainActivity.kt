@@ -146,6 +146,35 @@ class MainActivity : Activity() {
             if (!on) Bubble.hide() else if (JarvisService.running) Bubble.show(this)
             log(if (on) "Плавающая кнопка включена (нужно разрешение «поверх других окон»). Нажми на неё и говори." else "Плавающая кнопка выключена.")
         }), 8)
+        add(setup, button("HUD-ПАНЕЛЬ ПОВЕРХ ПРИЛОЖЕНИЙ: ВКЛ / ВЫКЛ", action = {
+            val on = !p.getBoolean("hud_enabled", false)
+            p.edit().putBoolean("hud_enabled", on).apply()
+            if (!on) Hud.hide() else if (JarvisService.running) Hud.show(this)
+            log(if (on) "HUD включён: статус, время, заряд, последняя фраза и ответ. Касания проходят сквозь панель." else "HUD выключен.")
+        }), 8)
+        add(setup, button("РЕЖИМ ШЁПОТА: ВКЛ / ВЫКЛ", action = {
+            val on = !p.getBoolean("whisper", false)
+            p.edit().putBoolean("whisper", on).apply()
+            log(if (on) "Шёпот: Кумар говорит тихо, пауза до конца фразы дольше. Голосом: «Кумар, говори нормально»." else "Шёпот выключен.")
+        }), 8)
+        add(setup, button("ПЕРЕБИВАНИЕ «КУМАР, СТОП»: ВКЛ / ВЫКЛ", action = {
+            val on = !p.getBoolean("barge_in", true)
+            p.edit().putBoolean("barge_in", on).apply()
+            log(if (on) "Пока Кумар говорит, он слушает «Кумар, стоп». Если у тебя мешают писки или эхо — выключи." else "Перебивание выключено (останавливать можно нажатием на плавающую кнопку).")
+        }), 8)
+        add(setup, button("РАЗГОВОР БЕЗ СЛОВА «КУМАР» ПОСЛЕ ОТВЕТА: ВКЛ / ВЫКЛ", action = {
+            val on = !p.getBoolean("conversation", true)
+            p.edit().putBoolean("conversation", on).apply()
+            log(if (on) "После ответа ИИ Кумар ещё 6 секунд слушает продолжение без кнопки." else "После ответа Кумар сразу замолкает.")
+        }), 8)
+        add(setup, button("ПАМЯТЬ КУМАРА: ПОКАЗАТЬ", action = {
+            val f = Memory.facts(this)
+            log(if (f.isEmpty()) "Память пуста. Скажи: «Кумар, запомни, что меня зовут …»" else "Память (${f.size}):\n" + f.joinToString("\n") { "• $it" })
+        }), 8)
+        add(setup, button("ПАМЯТЬ КУМАРА: ОЧИСТИТЬ ВСЁ", action = {
+            val n = Memory.forget(this, "")
+            log("Память очищена ($n фактов и история разговоров).")
+        }), 8)
         add(setup, button("НЕЙРОГОЛОС (МУЖСКОЙ) / СИСТЕМНЫЙ", action = {
             val on = !p.getBoolean("neural_voice", true)
             p.edit().putBoolean("neural_voice", on).apply()

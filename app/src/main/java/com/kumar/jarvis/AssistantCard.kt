@@ -196,17 +196,21 @@ object AssistantCard {
     }
 
     /** Новая сессия: чистим окно и показываем «Слушаю». */
-    fun listening(ctx: Context) = show(ctx, Mode.LISTENING) { setText(userV, ""); setText(actionV, ""); setText(answerV, "") }
+    fun listening(ctx: Context) { Hud.state("СЛУШАЮ", Color.rgb(111, 226, 244)); Hud.heard(""); Hud.answer(""); listeningCard(ctx) }
+    private fun listeningCard(ctx: Context) = show(ctx, Mode.LISTENING) { setText(userV, ""); setText(actionV, ""); setText(answerV, "") }
 
     fun user(ctx: Context, text: String) = main.post {
+        Hud.heard(text)
         if (root != null) setText(userV, "«" + text.take(200) + "»")
     }
 
-    fun thinking(ctx: Context) = show(ctx, Mode.THINKING)
+    fun thinking(ctx: Context) { Hud.state("ДУМАЮ", Color.rgb(255, 190, 70)); show(ctx, Mode.THINKING) }
 
-    fun action(ctx: Context, text: String) = show(ctx, Mode.WORKING) { setText(actionV, "⚙ " + text.take(300)) }
+    fun action(ctx: Context, text: String) { Hud.state("ВЫПОЛНЯЮ", Color.rgb(255, 190, 70)); Hud.answer(text); actionCard(ctx, text) }
+    private fun actionCard(ctx: Context, text: String) = show(ctx, Mode.WORKING) { setText(actionV, "⚙ " + text.take(300)) }
 
     fun answer(ctx: Context, text: String) {
+        Hud.answer(text)
         val app = ctx.applicationContext
         main.post {
             if (!ensure(app)) {
@@ -218,9 +222,10 @@ object AssistantCard {
         }
     }
 
-    fun speaking(ctx: Context) = show(ctx, Mode.SPEAKING)
+    fun speaking(ctx: Context) { Hud.state("ГОВОРЮ", Color.rgb(90, 225, 150)); show(ctx, Mode.SPEAKING) }
 
     fun done(ctx: Context, delayMs: Long = 3500L) = main.post {
+        Hud.state(if (Brain.prefs(ctx).getBoolean("always_listen", false)) "ЖДУ «КУМАР»" else "ГОТОВ")
         if (root == null) return@post
         setMode(Mode.DONE)
         main.removeCallbacks(hide)
@@ -228,6 +233,7 @@ object AssistantCard {
     }
 
     fun error(ctx: Context, text: String) {
+        Hud.state("ОШИБКА", Color.rgb(255, 100, 100)); Hud.answer(text)
         val app = ctx.applicationContext
         main.post {
             if (!ensure(app)) {

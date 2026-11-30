@@ -58,6 +58,31 @@ object LocalCommands {
         val t = normalize(raw)
         if (t.isBlank()) return null
 
+        // --- память ---
+        val rawT = raw.trim()
+        Regex("^(кумар[, ]+)?(запомни|запиши|запомни пожалуйста)[, ]+(что )?(.+)$", RegexOption.IGNORE_CASE).find(rawT)?.let { m ->
+            val fact = m.groupValues[4].trim()
+            return if (Memory.addFact(ctx, fact)) "Запомнил" else "Это я запоминать не буду"
+        }
+        Regex("^(кумар[, ]+)?забудь[, ]*(всё|все|что )?(.*)$", RegexOption.IGNORE_CASE).find(rawT)?.let { m ->
+            val q = (m.groupValues[2] + m.groupValues[3]).trim().removePrefix("что").trim()
+            val all = q.isEmpty() || m.groupValues[2].lowercase().startsWith("вс")
+            val n = Memory.forget(ctx, if (all) "" else q)
+            return if (n > 0) "Забыл" else "Такого я и не помнил"
+        }
+        if (Regex("(что ты (помнишь|знаешь) (обо мне|про меня)|что ты обо мне знаешь|покажи память)").containsMatchIn(t)) {
+            val f = Memory.facts(ctx)
+            return if (f.isEmpty()) "Пока ничего не запомнил. Скажи «запомни, что…»" else "Помню: " + f.takeLast(6).joinToString("; ")
+        }
+        // --- режим шёпота ---
+        if (Regex("(выключи|отключи|убери) (режим )?шепот|говори (нормально|громко|обычно)|шепот (выключи|отключи)").containsMatchIn(t)) {
+            Brain.prefs(ctx).edit().putBoolean("whisper", false).apply(); return "Говорю как обычно"
+        }
+        if (Regex("(включи )?(режим )?шепота|шепчи|говори шепотом|говори тише|тихий режим").containsMatchIn(t)) {
+            Brain.prefs(ctx).edit().putBoolean("whisper", true).apply(); return "Окей, тише"
+        }
+        if (Regex("^(стоп|хватит|замолчи|тихо|отмена)$").matches(t)) return ""
+
         // --- время ---
         if (Regex("(который час|сколько времени|сколько сейчас времени|скажи время|сколько время)").containsMatchIn(t)) {
             val c = Calendar.getInstance()
