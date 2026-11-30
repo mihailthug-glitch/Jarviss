@@ -64,8 +64,8 @@ object Brain {
         try {
             c.instanceFollowRedirects = false
             c.requestMethod = "POST"
-            c.connectTimeout = 4000
-            c.readTimeout = 12000
+            c.connectTimeout = 2500
+            c.readTimeout = 8000
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             c.setRequestProperty("Authorization", "Bearer $token")

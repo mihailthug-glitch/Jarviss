@@ -64,6 +64,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var bargeRestarts = 0
     private var lastPartial = ""
     private var lastPartialAt = 0L
+    private var lastVoiceAt = 0L
+    private var speechEndedAt = 0L
     private val BARGE = Regex("(кумар|кумер|кумор|kumar).{0,14}(стоп|хватит|замолчи|тихо|отмена|заткнись|хорош)|^\\s*(стоп|хватит|замолчи|тихо)\\s*[.!]?\\s*$", RegexOption.IGNORE_CASE)
 
     private fun whisper() = Brain.prefs(this).getBoolean("whisper", false)
@@ -76,8 +78,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         override fun run() {
             val r = rec ?: return
             if (lastPartial.isNotBlank()) {
-                val gap = SystemClock.elapsedRealtime() - lastPartialAt
-                if (gap > (if (whisper()) 1500L else 1100L)) {
+                val lastActivity = maxOf(lastPartialAt, lastVoiceAt)
+                val gap = SystemClock.elapsedRealtime() - lastActivity
+                if (gap > (if (whisper()) 1100L else 850L)) {
                     try { r.stopListening() } catch (_: Exception) { }
                     return
                 }
@@ -160,6 +163,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             try { rec?.cancel() } catch (_: Exception) { }
         }
         val gen = ++speakGen
+        val speechRequestedAt = SystemClock.elapsedRealtime()
         voiceExec.execute {
             val chunks = splitForTts(text)
             val futures = chunks.map { c ->
@@ -169,8 +173,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             }
             for ((i, fu) in futures.withIndex()) {
                 if (gen != speakGen) return@execute
-                val got = try { fu.get(if (i == 0) 4L else 12L, TimeUnit.SECONDS) } catch (_: Exception) { null }
-                if (got == null) { say(chunks.drop(i).joinToString(" ")); return@execute }
+                val got = try { fu.get(if (i == 0) 1800L else 12L, TimeUnit.SECONDS) } catch (_: Exception) { null }
+                if (got == null) {
+                    Bus.log("⏱ нейроголос не успел подготовить первую часть за 1,8 с, переключаюсь на быстрый системный TTS")
+                    say(chunks.drop(i).joinToString(" "))
+                    return@execute
+                }
                 val done = CountDownLatch(1)
                 latch = done
                 main.post {
@@ -181,7 +189,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         mp.setOnCompletionListener { it.release(); player = null; done.countDown() }
                         mp.setOnErrorListener { m, _, _ -> m.release(); player = null; done.countDown(); true }
                         mp.setVolume(voiceVol(), voiceVol())
-                        mp.setOnPreparedListener { it.start(); startBarge() }
+                        mp.setOnPreparedListener {
+                            it.start()
+                            if (i == 0) Bus.log("⏱ первая озвучка: ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
+                            startBarge()
+                        }
                         player = mp
                         mp.prepareAsync()
                     } catch (e: Exception) { Bus.log("Плеер: ${e.message}"); done.countDown() }
@@ -449,18 +461,27 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             instance.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     listening = true
-                    lastPartial = ""; lastPartialAt = SystemClock.elapsedRealtime()
+                    lastPartial = ""
+                    lastPartialAt = SystemClock.elapsedRealtime()
+                    lastVoiceAt = lastPartialAt
+                    speechEndedAt = 0L
                     main.removeCallbacks(silenceCheck); main.postDelayed(silenceCheck, 400)
                     if (awaiting) { Bubble.setState(Bubble.State.LISTENING); AssistantCard.listening(this@JarvisService) }
                 }
-                override fun onBeginningOfSpeech() {}
+                override fun onBeginningOfSpeech() { lastVoiceAt = SystemClock.elapsedRealtime() }
                 override fun onRmsChanged(rmsdB: Float) {
+                    // Interim text can stay unchanged while the user is still speaking.
+                    // Track actual audio activity as well, so the silence timer won't cut the sentence short.
+                    if (rmsdB > -3.0f) lastVoiceAt = SystemClock.elapsedRealtime()
                     if (!awaiting) return
                     val lvl = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                     Bubble.rms(lvl); AssistantCard.rms(lvl)
                 }
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() { listening = false }
+                override fun onEndOfSpeech() {
+                    listening = false
+                    speechEndedAt = SystemClock.elapsedRealtime()
+                }
                 override fun onPartialResults(partialResults: Bundle?) {
                     if (!awaiting) return
                     val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
@@ -521,6 +542,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     main.removeCallbacks(silenceCheck)
                     releaseRecognizer(instance)
                     unmuteBeeps()
+                    if (speechEndedAt > 0L) {
+                        Bus.log("⏱ распознавание после конца речи: ${SystemClock.elapsedRealtime() - speechEndedAt} мс")
+                        speechEndedAt = 0L
+                    }
                     val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
                     handle(list)
                 }
