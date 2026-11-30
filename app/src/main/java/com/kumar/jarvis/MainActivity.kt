@@ -283,6 +283,7 @@ class MainActivity : Activity() {
                 hide.animate().alpha(0f).setDuration(120).withEndAction { hide.visibility = View.GONE; hide.alpha = 1f }.start()
             } else { show.visibility = View.VISIBLE; hide.visibility = View.GONE }
             paint()
+            messenger.setScreenVisible(idx == 1)
             window.statusBarColor = if (idx == 1) messenger.palette().bg else bg
         }
         messenger.onPalette = { paint(); if (current == 1) window.statusBarColor = it.bg }
