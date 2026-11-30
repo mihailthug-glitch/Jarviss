@@ -20,6 +20,15 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.widget.Toast
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import java.util.concurrent.CountDownLatch
@@ -28,6 +37,7 @@ import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
 
+@OptIn(UnstableApi::class)
 class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
@@ -59,6 +69,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private val fetchExec = Executors.newFixedThreadPool(2)
     @Volatile private var speakGen = 0
     @Volatile private var player: MediaPlayer? = null
+    @Volatile private var streamPlayer: ExoPlayer? = null
     private var latch: CountDownLatch? = null
     private var bargeRec: SpeechRecognizer? = null
     private var bargeRestarts = 0
@@ -151,57 +162,86 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun neuralOn() = Brain.prefs(this).getBoolean("neural_voice", true)
 
-    /** Озвучка нейроголосом с сервера; при любой проблеме — системный голос. */
+    /** Настоящая потоковая нейроозвучка: ExoPlayer декодирует MP3 прямо из HTTP-ответа. */
     private fun sayNeural(text: String) {
         if (!neuralOn()) { say(text); return }
+        val gen = ++speakGen
+        val speechRequestedAt = SystemClock.elapsedRealtime()
         main.post {
-            if (!running) return@post
+            if (!running || gen != speakGen) return@post
             speaking = true
             unmuteBeeps()
             Bubble.setState(Bubble.State.SPEAKING)
             AssistantCard.speaking(this)
             try { rec?.cancel() } catch (_: Exception) { }
         }
-        val gen = ++speakGen
-        val speechRequestedAt = SystemClock.elapsedRealtime()
-        voiceExec.execute {
-            val chunks = splitForTts(text)
-            val futures = chunks.map { c ->
-                fetchExec.submit<Pair<java.io.File, Boolean>?> {
-                    try { Brain.ttsCached(this, c) } catch (e: Exception) { Bus.log("Нейроголос: ${e.message}"); null }
-                }
-            }
-            for ((i, fu) in futures.withIndex()) {
-                if (gen != speakGen) return@execute
-                val got = try { fu.get(if (i == 0) 1800L else 12L, TimeUnit.SECONDS) } catch (_: Exception) { null }
-                if (got == null) {
-                    Bus.log("⏱ нейроголос не успел подготовить первую часть за 1,8 с, переключаюсь на быстрый системный TTS")
-                    say(chunks.drop(i).joinToString(" "))
-                    return@execute
-                }
-                val done = CountDownLatch(1)
-                latch = done
-                main.post {
-                    try {
-                        val mp = MediaPlayer()
-                        mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                        mp.setDataSource(got.first.absolutePath)
-                        mp.setOnCompletionListener { it.release(); player = null; done.countDown() }
-                        mp.setOnErrorListener { m, _, _ -> m.release(); player = null; done.countDown(); true }
-                        mp.setVolume(voiceVol(), voiceVol())
-                        mp.setOnPreparedListener {
-                            it.start()
-                            if (i == 0) Bus.log("⏱ первая озвучка: ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
+        val base = (Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
+            ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
+        if (!base.startsWith("https://") || SecretStore.get(this).isBlank()) {
+            say(text)
+            return
+        }
+        val mediaSource = ProgressiveMediaSource.Factory(
+            StreamingTtsDataSourceFactory(this, text)
+        ).createMediaSource(MediaItem.fromUri("$base/jarvis_tts_stream"))
+        main.post {
+            if (!running || gen != speakGen) return@post
+            try {
+                streamPlayer?.release()
+                val loadControl = DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(300, 1800, 100, 250)
+                    .build()
+                val exo = ExoPlayer.Builder(this)
+                    .setLoadControl(loadControl)
+                    .build()
+                streamPlayer = exo
+                var started = false
+                exo.volume = voiceVol()
+                exo.setAudioAttributes(
+                    Media3AudioAttributes.Builder()
+                        .setUsage(C.USAGE_ASSISTANT)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                        .build(),
+                    true
+                )
+                exo.addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        if (isPlaying && !started && gen == speakGen) {
+                            started = true
+                            Bus.log("⏱ потоковая озвучка началась за ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
                             startBarge()
                         }
-                        player = mp
-                        mp.prepareAsync()
-                    } catch (e: Exception) { Bus.log("Плеер: ${e.message}"); done.countDown() }
-                }
-                try { done.await(90, TimeUnit.SECONDS) } catch (_: Exception) { }
-                if (!got.second) got.first.delete()
+                    }
+
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_ENDED && gen == speakGen) {
+                            streamPlayer = null
+                            exo.release()
+                            afterSpeech()
+                        }
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (gen != speakGen) return
+                        Bus.log("Потоковый нейроголос недоступен: ${error.errorCodeName}")
+                        streamPlayer = null
+                        exo.release()
+                        if (!started) {
+                            Bus.log("Переключаюсь на системную озвучку")
+                            say(text)
+                        } else {
+                            afterSpeech()
+                        }
+                    }
+                })
+                exo.setMediaSource(mediaSource)
+                exo.playWhenReady = true
+                exo.prepare()
+            } catch (e: Exception) {
+                Bus.log("Потоковый плеер: ${e.message}")
+                streamPlayer = null
+                if (gen == speakGen) say(text)
             }
-            if (gen == speakGen) afterSpeech()
         }
     }
 
@@ -251,6 +291,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         try { tts?.stop() } catch (_: Exception) { }
         try { player?.stop(); player?.release() } catch (_: Exception) { }
         player = null
+        try { streamPlayer?.stop(); streamPlayer?.release() } catch (_: Exception) { }
+        streamPlayer = null
         speakGen++
         latch?.countDown()
         speaking = false
@@ -705,6 +747,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         voiceExec.shutdownNow()
         fetchExec.shutdownNow()
         try { player?.release() } catch (_: Exception) { }
+        try { streamPlayer?.release() } catch (_: Exception) { }
+        streamPlayer = null
         Bus.log("Кумар остановлен")
         Toast.makeText(this, "Кумар остановлен", Toast.LENGTH_SHORT).show()
         super.onDestroy()
