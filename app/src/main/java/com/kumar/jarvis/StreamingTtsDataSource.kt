@@ -3,7 +3,7 @@ package com.kumar.jarvis
 import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
-import androidx.media3.common.DataSpec
+import androidx.media3.datasource.DataSpec
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
@@ -34,7 +34,9 @@ private class StreamingTtsDataSource(
     companion object {
         private val client = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .writeTimeout(5, TimeUnit.SECONDS)
             .build()
         private val jsonType = "application/json; charset=utf-8".toMediaType()
