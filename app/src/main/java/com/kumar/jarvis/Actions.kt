@@ -88,7 +88,7 @@ object Actions {
                 "call" -> call(ctx, a.optString("number"), a.optString("contact"))
                 "sms" -> sms(ctx, a.optString("to"), a.optString("text"))
                 "open_chat" -> openChat(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"))
-                "messenger_message" -> messengerMessage(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"), a.optString("text"))
+                "messenger_message" -> messengerMessage(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"), a.optString("text"), a.optBoolean("send", false))
                 "messenger_call" -> messengerCall(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"))
                 "alarm" -> {
                     val i = Intent(AlarmClock.ACTION_SET_ALARM)
@@ -195,61 +195,107 @@ object Actions {
 
     private fun digits(phone: String) = phone.filter { it.isDigit() }
 
-    private fun openChat(ctx: Context, app: String, contact: String, phone: String, username: String): String {
-        val target = normalize(app)
-        val p = messengerPackage(target) ?: return "укажи мессенджер: WhatsApp, Telegram или Viber"
-        val number = digits(phone)
-        val user = username.trim().removePrefix("@")
-        val uri = when (p) {
-            "com.whatsapp" -> if (number.isNotBlank()) Uri.parse("https://wa.me/$number") else null
+    /** Номер в международном формате (только цифры). Берём из контактов по имени, если модель номер не знает. */
+    private fun e164(ctx: Context, raw: String): String {
+        val d = raw.filter { it.isDigit() || it == '+' }
+        if (d.startsWith("+")) return d.filter { it.isDigit() }
+        val iso = try {
+            val tm = ctx.getSystemService(android.telephony.TelephonyManager::class.java)
+            (tm.simCountryIso.takeIf { it.isNotBlank() } ?: tm.networkCountryIso).uppercase()
+        } catch (_: Exception) { "" }.ifBlank { java.util.Locale.getDefault().country }
+        val f = try { android.telephony.PhoneNumberUtils.formatNumberToE164(d, iso) } catch (_: Exception) { null }
+        return (f ?: d).filter { it.isDigit() }
+    }
+
+    private fun resolveNumber(ctx: Context, contact: String, phone: String): String {
+        val given = digits(phone)
+        if (given.isNotBlank()) return given
+        if (contact.isBlank()) return ""
+        return findNumber(ctx, contact)?.let { e164(ctx, it) } ?: ""
+    }
+
+    private fun chatUri(p: String, number: String, user: String, text: String?): Uri? {
+        val t = if (text.isNullOrBlank()) "" else text
+        return when (p) {
+            "com.whatsapp" -> if (number.isNotBlank()) Uri.parse("https://wa.me/$number" + if (t.isNotEmpty()) "?text=${Uri.encode(t)}" else "") else null
             "org.telegram.messenger" -> when {
                 user.isNotBlank() -> Uri.parse("tg://resolve?domain=${Uri.encode(user)}")
-                number.isNotBlank() -> Uri.parse("tg://msg?to=${Uri.encode(number)}")
+                number.isNotBlank() -> Uri.parse("tg://resolve?phone=$number")
                 else -> null
             }
-            else -> if (number.isNotBlank()) Uri.parse("viber://chat?number=${Uri.encode("+" + number)}") else null
-        }
-        if (uri == null) return "для этого чата нужен номер с кодом страны или username. Имя контакта: $contact"
-        return try {
-            launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(p))
-            "открываю чат в $app. Если ссылка не поддерживается, открою приложение вручную."
-        } catch (_: Exception) {
-            val i = ctx.packageManager.getLaunchIntentForPackage(p) ?: return "$app не установлен"
-            launch(ctx, i); "открыл $app. Для поиска контакта нужен номер или username."
+            else -> if (number.isNotBlank()) Uri.parse("viber://chat?number=${Uri.encode("+$number")}") else null
         }
     }
 
-    private fun messengerMessage(ctx: Context, app: String, contact: String, phone: String, username: String, text: String): String {
-        if (text.isBlank()) return "не услышал текст сообщения"
-        val target = normalize(app)
-        val p = messengerPackage(target) ?: return "укажи WhatsApp, Telegram или Viber"
-        if (target.contains("whats") && digits(phone).isNotBlank()) {
-            val uri = Uri.parse("https://wa.me/${digits(phone)}?text=${Uri.encode(text)}")
+    private fun openChat(ctx: Context, app: String, contact: String, phone: String, username: String): String {
+        val p = messengerPackage(normalize(app)) ?: return "укажи мессенджер: WhatsApp, Telegram или Viber"
+        val number = resolveNumber(ctx, contact, phone)
+        val user = username.trim().removePrefix("@")
+        val uri = chatUri(p, number, user, null)
+            ?: return "не нашёл номер контакта «$contact»: проверь имя в контактах и доступ к контактам"
+        return try {
             launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(p))
-            return "сообщение подготовлено в WhatsApp для $contact. Проверь и нажми отправить."
+            "открываю чат в $app"
+        } catch (_: Exception) {
+            val i = ctx.packageManager.getLaunchIntentForPackage(p) ?: return "$app не установлен"
+            launch(ctx, i); "открыл $app, но чат с $contact не открылся"
         }
-        if (target.contains("telegram")) {
-            val user = username.trim().removePrefix("@")
-            val uri = if (user.isNotBlank()) Uri.parse("tg://resolve?domain=${Uri.encode(user)}&text=${Uri.encode(text)}")
-                else if (digits(phone).isNotBlank()) Uri.parse("tg://msg?to=${Uri.encode(digits(phone))}&text=${Uri.encode(text)}") else null
-            if (uri != null) {
-                launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(p))
-                return "сообщение подготовлено в Telegram. Проверь чат и отправь вручную."
+    }
+
+    /** Ждём открытия чата и жмём «Отправить» (нужны специальные возможности). */
+    private fun autoSend(text: String, needType: Boolean): Boolean {
+        val acc = KumarAccessibility.instance ?: return false
+        Thread.sleep(2300)
+        if (needType) {
+            var typed = false
+            for (k in 0 until 5) { if (acc.typeText(text)) { typed = true; break }; Thread.sleep(500) }
+            if (!typed) return false
+            Thread.sleep(400)
+        }
+        for (k in 0 until 6) {
+            for (l in listOf("Отправить", "Send")) if (acc.click(l)) return true
+            Thread.sleep(450)
+        }
+        return false
+    }
+
+    private fun autoCall(): Boolean {
+        val acc = KumarAccessibility.instance ?: return false
+        Thread.sleep(2300)
+        val direct = listOf("Голосовой вызов", "Голосовой звонок", "Аудиозвонок", "Бесплатный звонок", "Voice call", "Позвонить", "Call")
+        for (k in 0 until 4) {
+            for (l in direct) if (acc.click(l)) { Thread.sleep(900); acc.click("Позвонить"); return true }
+            Thread.sleep(450)
+        }
+        for (menu in listOf("Ещё", "More options", "Ещё параметры")) {
+            if (acc.click(menu)) {
+                Thread.sleep(600)
+                for (l in listOf("Позвонить", "Call", "Голосовой вызов")) if (acc.click(l)) return true
             }
         }
-        if (target.contains("viber") && digits(phone).isNotBlank()) {
-            launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("viber://chat?number=${Uri.encode("+" + digits(phone))}")).setPackage(p))
-            return "открыл чат Viber. Вставь текст и подтверди отправку: $text"
-        }
-        val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).setPackage(p)
-        launch(ctx, share)
-        return "открыл $app с подготовленным текстом. Выбери получателя $contact и подтверди отправку."
+        return false
+    }
+
+    private fun messengerMessage(ctx: Context, app: String, contact: String, phone: String, username: String, text: String, send: Boolean = false): String {
+        if (text.isBlank()) return "не услышал текст сообщения"
+        val p = messengerPackage(normalize(app)) ?: return "укажи WhatsApp, Telegram или Viber"
+        val number = resolveNumber(ctx, contact, phone)
+        val user = username.trim().removePrefix("@")
+        val uri = chatUri(p, number, user, text)
+            ?: return "не нашёл номер контакта «$contact»: проверь имя в контактах и доступ к контактам"
+        try { launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(p)) }
+        catch (_: Exception) { return "не смог открыть $app: приложение не установлено или не поддерживает ссылку" }
+        val prefilled = p == "com.whatsapp"
+        if (!send) return if (prefilled) "сообщение подготовлено в $app для $contact. Проверь и нажми отправить." else "открыл чат $app. Введи текст и отправь сам."
+        if (KumarAccessibility.instance == null) return "сообщение подготовлено, но для автоотправки включи специальные возможности. Нажми отправить сам."
+        return if (autoSend(text, !prefilled)) "отправил в $app: $contact" else "чат открыт, но кнопку отправки не нашёл. Нажми отправить сам."
     }
 
     private fun messengerCall(ctx: Context, app: String, contact: String, phone: String, username: String): String {
         val opened = openChat(ctx, app, contact, phone, username)
-        if (opened.startsWith("ошибка") || opened.contains("не установлен") || opened.startsWith("укажи")) return opened
-        return "$opened Для звонка нажми кнопку вызова в приложении и подтверди его."
+        if (!opened.startsWith("открываю")) return opened
+        if (KumarAccessibility.instance == null) return "$opened. Для автозвонка включи специальные возможности, пока нажми кнопку вызова сам."
+        return if (autoCall()) "звоню $contact в $app" else "чат открыт, но кнопку звонка не нашёл. Нажми её сам."
     }
 
     private fun media(ctx: Context, command: String): String {

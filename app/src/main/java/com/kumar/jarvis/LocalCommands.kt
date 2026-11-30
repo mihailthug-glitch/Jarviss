@@ -40,6 +40,9 @@ object LocalCommands {
 
     @Volatile var lastResult: String = ""
 
+    private class Pending(val until: Long, val run: () -> String)
+    @Volatile private var pending: Pending? = null
+
     private fun act(ctx: Context, type: String, vararg kv: Pair<String, Any>): String {
         val o = JSONObject().put("type", type)
         for ((k, v) in kv) o.put(k, v)
@@ -82,6 +85,56 @@ object LocalCommands {
             Brain.prefs(ctx).edit().putBoolean("whisper", true).apply(); return "Окей, тише"
         }
         if (Regex("^(стоп|хватит|замолчи|тихо|отмена)$").matches(t)) return ""
+
+        // --- сообщения и звонки в мессенджерах ---
+        pending?.let { pd ->
+            val fresh = System.currentTimeMillis() < pd.until
+            pending = null
+            if (fresh) {
+                if (Regex("^(да|давай|отправляй|отправь|ага|угу|ок|окей|конечно|шли|подтверждаю)$").matches(t)) return result(pd.run(), "Готово")
+                if (Regex("^(нет|не надо|не отправляй|отмена|отставить|стоп)$").matches(t)) return "Отменил"
+            }
+        }
+        val appRe = "(ватсап|вацап|вотсап|whatsapp|телеграм|телеграмм|телеге|телегу|телега|telegram|вайбер|вайбере|viber)"
+        fun appName(w: String) = when {
+            w.startsWith("ват") || w.startsWith("вац") || w.startsWith("вот") || w.startsWith("whats") -> "WhatsApp"
+            w.startsWith("теле") || w.startsWith("tele") -> "Telegram"
+            else -> "Viber"
+        }
+        val cleaned = rawT.replace(Regex("[,!?]"), " ").replace(Regex("\\s+"), " ").trim()
+        val msgA = Regex("^(?:кумар )?(?:напиши|отправь|пошли|скажи)(?: сообщение)? (?:в |во |через |по )?$appRe (\\S+) (.+)$", RegexOption.IGNORE_CASE).find(cleaned)
+        val msgB = Regex("^(?:кумар )?(?:напиши|отправь|пошли|скажи)(?: сообщение)? (\\S+) (?:в |во |через |по )$appRe (?:что |текст )?(.+)$", RegexOption.IGNORE_CASE).find(cleaned)
+        val (mApp, mWho, mText) = when {
+            msgA != null -> Triple(msgA.groupValues[1], msgA.groupValues[2], msgA.groupValues[3])
+            msgB != null -> Triple(msgB.groupValues[2], msgB.groupValues[1], msgB.groupValues[3])
+            else -> Triple("", "", "")
+        }
+        if (mApp.isNotEmpty()) {
+            val app = appName(mApp.lowercase())
+            val who = mWho.trim()
+            val text = mText.trim().replaceFirstChar { it.uppercase() }
+            pending = Pending(System.currentTimeMillis() + 25000L) {
+                act(ctx, "messenger_message", "app" to app, "contact" to who, "text" to text, "send" to true)
+            }
+            return "Отправить $who в $app: «$text»? Скажи «да» или «нет»?"
+        }
+        val callA = Regex("^(?:кумар )?(?:позвони|набери|вызови|звони)(?: в| через| по)? $appRe (\\S+)$", RegexOption.IGNORE_CASE).find(cleaned)
+        val callB = Regex("^(?:кумар )?(?:позвони|набери|вызови|звони) (\\S+) (?:в |во |через |по )$appRe$", RegexOption.IGNORE_CASE).find(cleaned)
+        val callPair = when {
+            callA != null -> callA.groupValues[1] to callA.groupValues[2]
+            callB != null -> callB.groupValues[2] to callB.groupValues[1]
+            else -> null
+        }
+        if (callPair != null) {
+            val app = appName(callPair.first.lowercase())
+            val who = callPair.second.trim()
+            return result(act(ctx, "messenger_call", "app" to app, "contact" to who), "Звоню $who в $app")
+        }
+        val chatM = Regex("^(?:кумар )?(?:открой|покажи) чат (?:с |со )?(\\S+) (?:в |во )$appRe$", RegexOption.IGNORE_CASE).find(cleaned)
+        if (chatM != null) {
+            val app = appName(chatM.groupValues[2].lowercase()); val who = chatM.groupValues[1]
+            return result(act(ctx, "open_chat", "app" to app, "contact" to who), "Открываю чат с $who")
+        }
 
         // --- время ---
         if (Regex("(который час|сколько времени|сколько сейчас времени|скажи время|сколько время)").containsMatchIn(t)) {

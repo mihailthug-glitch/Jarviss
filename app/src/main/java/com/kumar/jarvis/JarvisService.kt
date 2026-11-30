@@ -68,7 +68,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun whisper() = Brain.prefs(this).getBoolean("whisper", false)
     private fun voiceVol() = if (whisper()) 0.3f else 1f
-    private fun bargeEnabled() = Brain.prefs(this).getBoolean("barge_in", true)
+    private fun bargeEnabled() = Brain.prefs(this).getBoolean("barge_in", false)
     private fun convoOn() = Brain.prefs(this).getBoolean("conversation", true)
 
     /** Свой детектор конца фразы: если текст не меняется ~1.1 с — завершаем запись, кнопку жать не нужно. */
@@ -169,7 +169,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             }
             for ((i, fu) in futures.withIndex()) {
                 if (gen != speakGen) return@execute
-                val got = try { fu.get(25, TimeUnit.SECONDS) } catch (_: Exception) { null }
+                val got = try { fu.get(if (i == 0) 4L else 12L, TimeUnit.SECONDS) } catch (_: Exception) { null }
                 if (got == null) { say(chunks.drop(i).joinToString(" ")); return@execute }
                 val done = CountDownLatch(1)
                 latch = done
@@ -584,7 +584,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             try {
                 val local = try { LocalCommands.tryHandle(this, command) } catch (e: Exception) { Bus.log("Локальная команда: ${e.message}"); null }
                 if (local != null) {
-                    if (local.isNotBlank()) { Bus.log("Кумар: $local"); say(local) }
+                    if (local.isNotBlank()) { Bus.log("Кумар: $local"); say(local); if (local.trim().endsWith("?")) asked = true }
                     val shown = if (local.isNotBlank()) local else LocalCommands.lastResult
                     if (shown.isNotBlank()) AssistantCard.answer(this, shown)
                     return@execute
@@ -593,8 +593,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     val screen = if (Brain.prefs(this).getBoolean("share_screen_context", false)) {
                         KumarAccessibility.instance?.dump().orEmpty().take(1800)
                     } else ""
+                    val t0 = SystemClock.elapsedRealtime()
                     val response = try { Brain.ask(this, command, screen, step, history, Memory.context(this)) }
                     catch (e: Exception) { Bus.log("Сервер недоступен: ${e.message}"); aiFallback(command); return@execute }
+                    Bus.log("⏱ сервер ответил за ${SystemClock.elapsedRealtime() - t0} мс")
                     if (response.optBoolean("ai_failed", false)) { aiFallback(command); return@execute }
                     val phrase = response.optString("say")
                     var overlayText = phrase

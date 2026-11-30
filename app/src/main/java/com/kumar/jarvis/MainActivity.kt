@@ -195,7 +195,7 @@ class MainActivity : Activity() {
         addSwitch(setup, "whisper", "Режим шёпота", "Кумар говорит тихо и дольше ждёт конец фразы. Голосом: «Кумар, говори нормально».", p.getBoolean("whisper", false)) { enabled ->
             p.edit().putBoolean("whisper", enabled).apply(); log(if (enabled) "🤫 Шёпот включён." else "⏸ Шёпот выключен.")
         }
-        addSwitch(setup, "barge_in", "Перебивание «Кумар, стоп»", "Пока Кумар говорит, он слушает команду «Кумар, стоп». Выключи, если мешают писки или эхо.", p.getBoolean("barge_in", true)) { enabled ->
+        addSwitch(setup, "barge_in", "Перебивание «Кумар, стоп» (экспериментально)", "Пока Кумар говорит, микрофон включён и слушает «Кумар, стоп». Может мигать микрофон и пищать — по умолчанию выключено; остановить можно нажатием на плавающую кнопку.", p.getBoolean("barge_in", false)) { enabled ->
             p.edit().putBoolean("barge_in", enabled).apply(); log(if (enabled) "✅ Перебивание включено." else "⏸ Перебивание выключено.")
         }
         addSwitch(setup, "conversation", "Разговор без слова «Кумар»", "После ответа ИИ Кумар ещё 6 секунд слушает продолжение без кнопки.", p.getBoolean("conversation", true)) { enabled ->
