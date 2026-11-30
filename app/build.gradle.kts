@@ -16,8 +16,9 @@ android {
         applicationId = "com.kumar.jarvis"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        versionCode = runNumber ?: 1
+        versionName = if (runNumber != null) "build-$runNumber" else "dev"
     }
     signingConfigs {
         if (hasReleaseSigning) {

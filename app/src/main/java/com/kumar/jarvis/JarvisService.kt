@@ -56,6 +56,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var useNetworkRecognizerFallback = false
     private var recognizerModeLogged = false
     private val voiceExec = Executors.newSingleThreadExecutor()
+    private val fetchExec = Executors.newFixedThreadPool(2)
+    @Volatile private var speakGen = 0
     @Volatile private var player: MediaPlayer? = null
     private var latch: CountDownLatch? = null
     private var bargeRec: SpeechRecognizer? = null
@@ -157,28 +159,48 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             AssistantCard.speaking(this)
             try { rec?.cancel() } catch (_: Exception) { }
         }
+        val gen = ++speakGen
         voiceExec.execute {
-            val f = try { Brain.tts(this, text) } catch (e: Exception) { Bus.log("Нейроголос: ${e.message}"); null }
-            if (f == null) { say(text); return@execute }
-            val done = CountDownLatch(1)
-            latch = done
-            main.post {
-                try {
-                    val mp = MediaPlayer()
-                    mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                    mp.setDataSource(f.absolutePath)
-                    mp.setOnCompletionListener { it.release(); player = null; done.countDown() }
-                    mp.setOnErrorListener { m, _, _ -> m.release(); player = null; done.countDown(); true }
-                    mp.setVolume(voiceVol(), voiceVol())
-                    mp.setOnPreparedListener { it.start(); startBarge() }
-                    player = mp
-                    mp.prepareAsync()
-                } catch (e: Exception) { Bus.log("Плеер: ${e.message}"); done.countDown() }
+            val chunks = splitForTts(text)
+            val futures = chunks.map { c ->
+                fetchExec.submit<Pair<java.io.File, Boolean>?> {
+                    try { Brain.ttsCached(this, c) } catch (e: Exception) { Bus.log("Нейроголос: ${e.message}"); null }
+                }
             }
-            try { done.await(90, TimeUnit.SECONDS) } catch (_: Exception) { }
-            f.delete()
-            afterSpeech()
+            for ((i, fu) in futures.withIndex()) {
+                if (gen != speakGen) return@execute
+                val got = try { fu.get(25, TimeUnit.SECONDS) } catch (_: Exception) { null }
+                if (got == null) { say(chunks.drop(i).joinToString(" ")); return@execute }
+                val done = CountDownLatch(1)
+                latch = done
+                main.post {
+                    try {
+                        val mp = MediaPlayer()
+                        mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                        mp.setDataSource(got.first.absolutePath)
+                        mp.setOnCompletionListener { it.release(); player = null; done.countDown() }
+                        mp.setOnErrorListener { m, _, _ -> m.release(); player = null; done.countDown(); true }
+                        mp.setVolume(voiceVol(), voiceVol())
+                        mp.setOnPreparedListener { it.start(); startBarge() }
+                        player = mp
+                        mp.prepareAsync()
+                    } catch (e: Exception) { Bus.log("Плеер: ${e.message}"); done.countDown() }
+                }
+                try { done.await(90, TimeUnit.SECONDS) } catch (_: Exception) { }
+                if (!got.second) got.first.delete()
+            }
+            if (gen == speakGen) afterSpeech()
         }
+    }
+
+    /** Режем длинный ответ на 2 части: первая предложение грузится и играет, пока качается остальное. */
+    private fun splitForTts(text: String): List<String> {
+        val t = text.trim()
+        if (t.length < 90) return listOf(t)
+        val m = Regex("[.!?…]\\s").find(t, 25) ?: return listOf(t)
+        val first = t.substring(0, m.range.first + 1).trim()
+        val rest = t.substring(m.range.last + 1).trim()
+        return if (rest.length < 3) listOf(t) else listOf(first, rest)
     }
 
     /** ИИ сервера недоступен: Википедия, иначе поиск в Google. */
@@ -217,6 +239,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         try { tts?.stop() } catch (_: Exception) { }
         try { player?.stop(); player?.release() } catch (_: Exception) { }
         player = null
+        speakGen++
         latch?.countDown()
         speaking = false
         rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
@@ -339,6 +362,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (Brain.prefs(this).getBoolean("bubble_enabled", true)) Bubble.show(this)
         Bubble.setState(Bubble.State.ARMED)
         Hud.show(this)
+        Brain.warmUp(this)
         Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
         main.post { listen() }
         return true
@@ -652,6 +676,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         tts?.shutdown()
         worker.shutdownNow()
         voiceExec.shutdownNow()
+        fetchExec.shutdownNow()
         try { player?.release() } catch (_: Exception) { }
         Bus.log("Кумар остановлен")
         Toast.makeText(this, "Кумар остановлен", Toast.LENGTH_SHORT).show()

@@ -25,7 +25,7 @@ object Brain {
             c.instanceFollowRedirects = false
             c.requestMethod = "POST"
             c.connectTimeout = 6000
-            c.readTimeout = 25000
+            c.readTimeout = 20000
             c.doOutput = true
             c.setRequestProperty("Accept", "application/json")
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -116,5 +116,37 @@ object Brain {
         if (extract.isBlank()) return null
         val sentences = extract.split(Regex("(?<=[.!?])\\s+")).take(2).joinToString(" ")
         return sentences.take(420)
+    }
+
+    /** Прогрев DNS/TLS до первого запроса — первая команда уходит быстрее. */
+    fun warmUp(ctx: Context) {
+        Thread {
+            try {
+                val base = (prefs(ctx).getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
+                if (!base.startsWith("https://")) return@Thread
+                val c = URL("$base/").openConnection() as HttpURLConnection
+                c.connectTimeout = 4000; c.readTimeout = 4000; c.requestMethod = "HEAD"
+                c.responseCode
+                c.disconnect()
+            } catch (_: Exception) { }
+        }.start()
+    }
+
+    /** Озвучка с кэшем: короткие фразы («Слушаю», «Готово») берутся с диска без сети. Возвращает (файл, постоянный ли). */
+    fun ttsCached(ctx: Context, text: String): Pair<java.io.File, Boolean>? {
+        val cacheable = text.length <= 90
+        if (cacheable) {
+            val key = java.security.MessageDigest.getInstance("SHA-1").digest(text.lowercase().toByteArray()).joinToString("") { "%02x".format(it) }.take(16)
+            val dir = java.io.File(ctx.cacheDir, "tts").apply { mkdirs() }
+            val f = java.io.File(dir, "c_$key.mp3")
+            if (f.exists() && f.length() > 500) return f to true
+            val t = tts(ctx, text) ?: return null
+            return try {
+                dir.listFiles()?.sortedBy { it.lastModified() }?.let { l -> if (l.size > 80) l.take(l.size - 80).forEach { it.delete() } }
+                if (t.renameTo(f)) f to true else t to false
+            } catch (_: Exception) { t to false }
+        }
+        val t = tts(ctx, text) ?: return null
+        return t to false
     }
 }

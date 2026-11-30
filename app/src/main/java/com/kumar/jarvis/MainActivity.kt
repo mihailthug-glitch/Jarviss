@@ -80,6 +80,32 @@ class MainActivity : Activity() {
         head.addView(label("DIAMOND EDITION", 10f, cyan, true))
         add(root, head, 0)
 
+        val updateBox = card().apply { visibility = View.GONE }
+        val updateTitle = label("", 15f, Color.WHITE, true)
+        val updateNotes = label("", 12f, muted)
+        updateBox.addView(updateTitle)
+        add(updateBox, updateNotes, 4)
+        var updateInfo: Updater.Info? = null
+        add(updateBox, button("⬇  СКАЧАТЬ ОБНОВЛЕНИЕ", true) {
+            val u = updateInfo ?: return@button
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.apkUrl))) }
+            catch (_: Exception) { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.pageUrl))) } catch (_: Exception) { log("Не удалось открыть ссылку: ${u.apkUrl}") } }
+            log("Открыл загрузку. После скачивания открой файл из «Загрузок» и нажми «Обновить».")
+        }, 10)
+        add(updateBox, button("ПОЗЖЕ") {
+            p.edit().putInt("update_dismissed", updateInfo?.build ?: 0).apply(); updateBox.visibility = View.GONE
+        }, 6)
+        add(root, updateBox, 12)
+        fun showUpdate(info: Updater.Info?, force: Boolean) {
+            if (info == null) return
+            if (!force && p.getInt("update_dismissed", 0) >= info.build) return
+            updateInfo = info
+            updateTitle.text = "🆕 Доступна новая версия: build ${info.build}"
+            updateNotes.text = "У тебя build ${Updater.currentBuild(this)}." + (if (info.notes.isNotBlank()) "\n" + info.notes.lines().take(4).joinToString("\n") else "")
+            updateBox.visibility = View.VISIBLE
+        }
+        Updater.check(this, false) { info, _ -> showUpdate(info, false) }
+
         val hero = card()
         val photo = ImageView(this).apply {
             setImageResource(R.drawable.jarvis_avatar); scaleType = ImageView.ScaleType.CENTER_CROP
@@ -182,6 +208,13 @@ class MainActivity : Activity() {
         add(setup, button("ПАМЯТЬ КУМАРА: ОЧИСТИТЬ ВСЁ", action = {
             val n = Memory.forget(this, "")
             log("Память очищена ($n фактов и история разговоров).")
+        }), 8)
+        add(setup, button("ПРОВЕРИТЬ ОБНОВЛЕНИЯ (сейчас build ${Updater.currentBuild(this)})", action = {
+            log("⏳ Проверяю обновления…")
+            Updater.check(this, true) { info, err ->
+                if (info != null) { showUpdate(info, true); log("🆕 Есть build ${info.build}. Кнопка «Скачать обновление» вверху экрана.") }
+                else log(if (err != null) "⚠️ Не удалось проверить: $err" else "✅ У тебя последняя версия.")
+            }
         }), 8)
         add(setup, button("ПРОВЕРКА ВСЕХ ФУНКЦИЙ", action = { runSelfTest() }), 8)
         add(setup, button("НАСТРОЙКИ БАТАРЕИ", action = {
