@@ -1,0 +1,178 @@
+package com.kumar.jarvis
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.webrtc.EglBase
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
+
+/** Full-screen Blood Glass call surface. All media/session work is injected by the call controller. */
+class KumarCallScreen(
+    context: Context,
+    private val eglContext: EglBase.Context,
+    private val onMic: (Boolean) -> Unit,
+    private val onCamera: (Boolean) -> Unit,
+    private val onSwitchCamera: () -> Unit,
+    private val onAddParticipant: () -> Unit,
+    private val onHangup: () -> Unit
+) : FrameLayout(context) {
+    private val red = Color.rgb(224, 18, 49)
+    private val glass = Color.argb(226, 37, 7, 16)
+    private val textColor = Color.rgb(255, 235, 239)
+    private val muted = Color.rgb(191, 145, 155)
+    private val remoteRenderer = SurfaceViewRenderer(context)
+    private val localRenderer = SurfaceViewRenderer(context)
+    private val micButton: TextView
+    private val cameraButton: TextView
+    private val status: TextView
+    private var micOn = true
+    private var cameraOn = false
+    private var remoteTrack: VideoTrack? = null
+    private var localTrack: VideoTrack? = null
+
+    init {
+        setBackgroundColor(Color.rgb(10, 2, 6))
+        remoteRenderer.init(eglContext, null)
+        remoteRenderer.setEnableHardwareScaler(true)
+        remoteRenderer.setMirror(false)
+        addView(remoteRenderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        val scrim = View(context).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.argb(190, 8, 1, 5), Color.TRANSPARENT, Color.argb(210, 8, 1, 5))
+            )
+        }
+        addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        val top = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(18), dp(18), dp(12))
+            background = shape(glass, dp(22), Color.rgb(105, 18, 39))
+        }
+        top.addView(label("KUMAR // SECURE CALL", 11f, red, true))
+        status = label("СОЕДИНЕНИЕ...", 13f, textColor, true)
+        top.addView(status)
+        val topLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+            setMargins(dp(16), dp(20), dp(16), 0)
+        }
+        addView(top, topLp)
+
+        localRenderer.init(eglContext, null)
+        localRenderer.setEnableHardwareScaler(true)
+        localRenderer.setMirror(true)
+        val localLp = LayoutParams(dp(112), dp(156), Gravity.END or Gravity.TOP).apply {
+            setMargins(0, dp(112), dp(18), 0)
+        }
+        localRenderer.background = shape(Color.rgb(25, 7, 13), dp(16), red)
+        addView(localRenderer, localLp)
+
+        val bottom = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(18), dp(16), dp(24))
+            background = shape(glass, dp(26), Color.rgb(105, 18, 39))
+        }
+        val row = LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            orientation = LinearLayout.HORIZONTAL
+        }
+        micButton = control("🎙", "МИКРОФОН", true) {
+            micOn = !micOn
+            onMic(micOn)
+            micButton.text = if (micOn) "🎙\nМИКРОФОН ВКЛ" else "🔇\nМИКРОФОН ВЫКЛ"
+            micButton.background = shape(if (micOn) glass else red, dp(18), red)
+        }
+        cameraButton = control("▣\nКАМЕРА ВЫКЛ", "КАМЕРА", false) {
+            cameraOn = !cameraOn
+            onCamera(cameraOn)
+            cameraButton.text = if (cameraOn) "▣\nКАМЕРА ВКЛ" else "▣\nКАМЕРА ВЫКЛ"
+            cameraButton.background = shape(if (cameraOn) glass else Color.rgb(65, 12, 24), dp(18), red)
+        }
+        row.addView(micButton, weightLp())
+        row.addView(cameraButton, weightLp())
+        row.addView(control("⇄\nКАМЕРЫ", "Сменить камеру", false, onSwitchCamera), weightLp())
+        row.addView(control("＋\nУЧАСТНИК", "Добавить участника", false, onAddParticipant), weightLp())
+        bottom.addView(row)
+        val hang = TextView(context).apply {
+            text = "✕   ЗАВЕРШИТЬ ЗВОНОК"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            background = shape(Color.rgb(220, 12, 43), dp(22), Color.rgb(255, 80, 105))
+            setOnClickListener { onHangup() }
+        }
+        bottom.addView(hang, LayoutParams(LayoutParams.MATCH_PARENT, dp(58)).apply { topMargin = dp(14) })
+        addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+            setMargins(dp(12), 0, dp(12), dp(14))
+        })
+    }
+
+    fun setCallStatus(value: String) { status.text = value.uppercase() }
+    fun setMicrophoneEnabled(enabled: Boolean) {
+        micOn = enabled
+        micButton.text = if (enabled) "🎙\nМИКРОФОН ВКЛ" else "🔇\nМИКРОФОН ВЫКЛ"
+        micButton.background = shape(if (enabled) glass else red, dp(18), red)
+    }
+    fun setCameraEnabled(enabled: Boolean) {
+        cameraOn = enabled
+        cameraButton.text = if (enabled) "▣\nКАМЕРА ВКЛ" else "▣\nКАМЕРА ВЫКЛ"
+        cameraButton.background = shape(if (enabled) glass else Color.rgb(65, 12, 24), dp(18), red)
+    }
+    fun attachRemote(track: VideoTrack?) {
+        remoteTrack?.removeSink(remoteRenderer)
+        remoteTrack = track
+        track?.addSink(remoteRenderer)
+    }
+    fun attachLocal(track: VideoTrack?) {
+        localTrack?.removeSink(localRenderer)
+        localTrack = track
+        track?.addSink(localRenderer)
+    }
+    fun release() {
+        remoteTrack?.removeSink(remoteRenderer)
+        localTrack?.removeSink(localRenderer)
+        remoteTrack = null
+        localTrack = null
+        remoteRenderer.release()
+        localRenderer.release()
+    }
+
+    private fun control(symbol: String, description: String, active: Boolean, action: () -> Unit) =
+        TextView(context).apply {
+            text = symbol
+            contentDescription = description
+            gravity = Gravity.CENTER
+            textSize = 10f
+            setTextColor(textColor)
+            typeface = Typeface.DEFAULT_BOLD
+            background = shape(if (active) red else glass, dp(18), red)
+            setOnClickListener { action() }
+        }
+    private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(context).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        gravity = Gravity.CENTER
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(4), dp(5), dp(4), dp(5))
+    }
+    private fun weightLp() = LinearLayout.LayoutParams(0, dp(76), 1f).apply {
+        setMargins(dp(3), 0, dp(3), 0)
+    }
+    private fun shape(color: Int, radius: Int, stroke: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = radius.toFloat()
+        setStroke(dp(1), stroke)
+    }
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+}
