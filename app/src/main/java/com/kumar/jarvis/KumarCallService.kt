@@ -9,9 +9,19 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.Binder
 
 /** Foreground-process protection and a persistent return-to-call notification. */
 class KumarCallService : Service() {
+    private var callSession: KumarCallSession? = null
+
+    inner class LocalBinder : Binder() {
+        fun adoptSession(session: KumarCallSession) { this@KumarCallService.adoptSession(session) }
+        fun clearSession(session: KumarCallSession?) { this@KumarCallService.clearSession(session) }
+        fun endCall() { this@KumarCallService.endCall() }
+    }
+    private val binder = LocalBinder()
+
     companion object {
         const val ACTION_START_VOICE = "com.kumar.jarvis.call.START_VOICE"
         const val ACTION_START_VIDEO = "com.kumar.jarvis.call.START_VIDEO"
@@ -86,5 +96,28 @@ class KumarCallService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private fun adoptSession(session: KumarCallSession) {
+        if (callSession !== session) callSession?.close()
+        callSession = session
+    }
+
+    private fun clearSession(session: KumarCallSession?) {
+        if (session == null || callSession === session) {
+            callSession?.close()
+            callSession = null
+        }
+    }
+
+    private fun endCall() {
+        clearSession(null)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        clearSession(null)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
 }
