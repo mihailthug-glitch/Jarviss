@@ -112,12 +112,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val callServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             callService = service as? KumarCallService.LocalBinder
-            callSession?.let {
-                callService?.adoptSession(it)
-                callAudioRouter?.close()
-                callAudioRouter = null
+            val binder = callService
+            if (binder != null) {
+                val serviceSession = binder.activeSession()
+                if (callSession != null && serviceSession !== callSession) {
+                    callService?.adoptSession(callSession!!)
+                    callAudioRouter?.close()
+                    callAudioRouter = null
+                } else if (callSession == null && binder.activeCallId() != null && serviceSession != null) {
+                    restoreActiveCallFromService(binder, serviceSession)
+                }
+                callUiListener?.let { callService?.setCallUiListener(it) }
             }
-            callUiListener?.let { callService?.setCallUiListener(it) }
             syncActiveCallWithService()
         }
         override fun onServiceDisconnected(name: ComponentName?) { callService = null }
@@ -196,6 +202,51 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         callService?.setCallInitiator(callInitiator)
         callService?.setActiveCall(id, base, token)
+    }
+
+    /** Rebuild only the call surface after Activity/View recreation; keep the service PeerConnection. */
+    private fun restoreActiveCallFromService(
+        binder: KumarCallService.LocalBinder,
+        session: KumarCallSession
+    ) {
+        val id = binder.activeCallId() ?: return
+        activeCallId = id
+        callInitiator = binder.activeCallInitiator()
+        callSession = session
+        callConnected = binder.activePeerState() == PeerConnection.PeerConnectionState.CONNECTED
+        val listener = object : KumarCallUiListener {
+            override fun onRemoteVideo(track: org.webrtc.VideoTrack) {
+                handler.post { callScreen?.attachRemote(track) }
+            }
+            override fun onPeerState(state: PeerConnection.PeerConnectionState) {
+                handler.post { handleCallPeerState(state) }
+            }
+            override fun onCallError(message: String) { handler.post { toast(message) } }
+            override fun onMicrophoneChanged(enabled: Boolean) {
+                handler.post { callScreen?.setMicrophoneEnabled(enabled) }
+            }
+        }
+        callUiListener = listener
+        binder.setCallUiListener(listener)
+        val video = binder.activeCallVideo()
+        callScreen = KumarCallScreen(ctx, session.eglContext,
+            onMic = { session.setMicrophoneEnabled(it) },
+            onCamera = { session.setCameraEnabled(it) },
+            onSwitchCamera = { session.switchCamera() },
+            onAddParticipant = { toast("Групповые WebRTC-звонки пока не поддерживаются.") },
+            onAudioRoute = { binder.nextAudioRoute() },
+            onVideoQuality = { session.cycleVideoQuality() },
+            onAdaptiveVideo = { session.setAdaptiveVideoEnabled(!session.isAdaptiveVideoEnabled) },
+            onHangup = { finishCall(true) }
+        ).also {
+            it.attachLocal(session.localVideoTrack)
+            it.setMicrophoneEnabled(session.isMicrophoneEnabled)
+            it.setCameraEnabled(session.isCameraEnabled)
+            it.setCallStatus(binder.activePeerState().name)
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        if (video && !session.isCameraEnabled) session.setCameraEnabled(true)
+        armCallSetupTimeout()
     }
 
     private fun registerCallActionReceiver() {
