@@ -1,0 +1,85 @@
+package com.kumar.jarvis
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+
+/**
+ * Keeps the app process at foreground-service priority while a user-started
+ * WebRTC call is active. The actual PeerConnection remains owned by MessengerView.
+ */
+class KumarCallService : Service() {
+
+    companion object {
+        const val ACTION_START_VOICE = "com.kumar.jarvis.call.START_VOICE"
+        const val ACTION_START_VIDEO = "com.kumar.jarvis.call.START_VIDEO"
+        const val ACTION_STOP = "com.kumar.jarvis.call.STOP"
+        private const val CHANNEL_ID = "kumar_calls"
+        private const val NOTIFICATION_ID = 42
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            ACTION_START_VOICE, ACTION_START_VIDEO -> {
+                val video = intent.action == ACTION_START_VIDEO
+                startCallNotification(video)
+                return START_NOT_STICKY
+            }
+            else -> {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+        }
+    }
+
+    private fun startCallNotification(video: Boolean) {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Звонки Kumar", NotificationManager.IMPORTANCE_LOW)
+        )
+        val openApp = PendingIntent.getActivity(
+            this,
+            42,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle(if (video) "Видеозвонок Kumar активен" else "Звонок Kumar активен")
+            .setContentText("Нажми, чтобы вернуться к управлению звонком")
+            .setCategory(Notification.CATEGORY_CALL)
+            .setContentIntent(openApp)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (video) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            startForeground(NOTIFICATION_ID, notification, types)
+        } else if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}

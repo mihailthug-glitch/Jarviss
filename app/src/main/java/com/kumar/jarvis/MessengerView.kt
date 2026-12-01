@@ -728,14 +728,41 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             return
         }
         val convId = activeConvId ?: run { toast("Сначала открой чат."); return }
+        if (!startCallForeground(video)) return
         callRequest(JSONObject().put("action", "start").put("conv_id", convId).put("video", video)) { data, error ->
-            if (error != null) { toast(error); return@callRequest }
-            val call = data?.optJSONObject("call") ?: return@callRequest
+            if (error != null) {
+                stopCallForeground()
+                toast(error)
+                return@callRequest
+            }
+            val call = data?.optJSONObject("call") ?: run {
+                stopCallForeground()
+                toast("Сервер не вернул данные звонка.")
+                return@callRequest
+            }
             activeCallId = call.optString("id")
             callInitiator = true
             armCallSetupTimeout()
             createCallMedia(call.optJSONArray("ice_servers"), video)
         }
+    }
+
+    private fun startCallForeground(video: Boolean): Boolean {
+        return try {
+            val action = if (video) KumarCallService.ACTION_START_VIDEO else KumarCallService.ACTION_START_VOICE
+            val intent = Intent(ctx, KumarCallService::class.java).setAction(action)
+            if (android.os.Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
+            true
+        } catch (e: Exception) {
+            toast("Не удалось включить режим активного звонка: ${e.message ?: "ошибка Android"}")
+            false
+        }
+    }
+
+    private fun stopCallForeground() {
+        try {
+            ctx.startService(Intent(ctx, KumarCallService::class.java).setAction(KumarCallService.ACTION_STOP))
+        } catch (_: Exception) { }
     }
 
     private fun callRequest(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
@@ -921,6 +948,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun finishCall(notify: Boolean) {
         val id = activeCallId
+        stopCallForeground()
         activeCallId = null
         callConnected = false
         cancelCallSetupTimeout()
@@ -1050,12 +1078,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     dialog().setTitle(if (video) "Входящий видеозвонок" else "Входящий звонок")
                         .setMessage("Принять вызов?")
                         .setPositiveButton("Принять") { _, _ ->
-                            callRequest(JSONObject().put("action", "join").put("call_id", id)) { data, error ->
-                                if (error != null) { toast(error); return@callRequest }
-                                activeCallId = id
-                                callInitiator = false
-                                armCallSetupTimeout()
-                                createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
+                            if (startCallForeground(video)) {
+                                callRequest(JSONObject().put("action", "join").put("call_id", id)) { data, error ->
+                                    if (error != null) {
+                                        stopCallForeground()
+                                        toast(error)
+                                        return@callRequest
+                                    }
+                                    activeCallId = id
+                                    callInitiator = false
+                                    armCallSetupTimeout()
+                                    createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
+                                }
                             }
                         }.setNegativeButton("Отклонить") { _, _ ->
                             callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
