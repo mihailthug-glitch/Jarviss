@@ -47,7 +47,17 @@ class KumarCallScreen(
     private val diagnosticsTask = object : Runnable {
         override fun run() {
             if (!isAttachedToWindow) return
-            diagnostics.text = onDiagnostics()
+            val snapshot = onDiagnostics()
+            diagnostics.text = snapshot
+            diagnostics.contentDescription = snapshot
+            diagnostics.setTextColor(
+                when {
+                    snapshot.contains("ХОРОШАЯ") -> Color.rgb(115, 235, 166)
+                    snapshot.contains("СРЕДНЯЯ") -> Color.rgb(255, 194, 92)
+                    snapshot.contains("СЛАБАЯ") -> Color.rgb(255, 92, 112)
+                    else -> muted
+                }
+            )
             timerHandler.postDelayed(this, 2000L)
         }
     }
