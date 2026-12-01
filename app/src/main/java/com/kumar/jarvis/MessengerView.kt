@@ -903,20 +903,24 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 ice.add(builder.createIceServer())
             }
         }
-        var restoreMicAfterFocus = false
-        callAudioRouter = KumarAudioRouter(ctx) { hasFocus ->
-            handler.post {
-                if (!hasFocus) {
-                    restoreMicAfterFocus = callSession?.isMicrophoneEnabled == true
-                    callSession?.setMicrophoneEnabled(false)
-                    callScreen?.setMicrophoneEnabled(false)
-                } else if (restoreMicAfterFocus) {
-                    callSession?.setMicrophoneEnabled(true)
-                    callScreen?.setMicrophoneEnabled(true)
-                    restoreMicAfterFocus = false
+        // Normally the foreground service owns audio focus and routing.
+        // Keep a local fallback only if Android has not bound the service yet.
+        if (callService == null) {
+            var restoreMicAfterFocus = false
+            callAudioRouter = KumarAudioRouter(ctx) { hasFocus ->
+                handler.post {
+                    if (!hasFocus) {
+                        restoreMicAfterFocus = callSession?.isMicrophoneEnabled == true
+                        callSession?.setMicrophoneEnabled(false)
+                        callScreen?.setMicrophoneEnabled(false)
+                    } else if (restoreMicAfterFocus) {
+                        callSession?.setMicrophoneEnabled(true)
+                        callScreen?.setMicrophoneEnabled(true)
+                        restoreMicAfterFocus = false
+                    }
                 }
-            }
-        }.also { it.start() }
+            }.also { it.start() }
+        }
         val uiListener = object : KumarCallUiListener {
             override fun onRemoteVideo(track: org.webrtc.VideoTrack) {
                 handler.post { callScreen?.attachRemote(track) }
@@ -926,6 +930,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             override fun onCallError(message: String) {
                 handler.post { toast(message) }
+            }
+            override fun onMicrophoneChanged(enabled: Boolean) {
+                handler.post { callScreen?.setMicrophoneEnabled(enabled) }
             }
         }
         callUiListener = uiListener
@@ -950,7 +957,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             onCamera = { session.setCameraEnabled(it) },
             onSwitchCamera = { session.switchCamera() },
             onAddParticipant = { toast("Групповые WebRTC-звонки ещё подключаются. Пока доступен звонок один на один.") },
-            onAudioRoute = { callAudioRouter?.nextRoute().orEmpty() },
+            onAudioRoute = { callService?.nextAudioRoute()?.takeIf { it.isNotBlank() } ?: callAudioRouter?.nextRoute().orEmpty() },
             onVideoQuality = { callSession?.cycleVideoQuality().orEmpty() },
             onAdaptiveVideo = { callSession?.setAdaptiveVideoEnabled(!(callSession?.isAdaptiveVideoEnabled ?: false)) ?: false },
             onHangup = { finishCall(true) }
