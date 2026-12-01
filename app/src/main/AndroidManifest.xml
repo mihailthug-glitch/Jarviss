@@ -35,6 +35,13 @@
             </intent-filter>
         </activity>
         <service
+            android:name=".KumarFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT"/>
+            </intent-filter>
+        </service>
+        <service
             android:name=".JarvisService"
             android:exported="false"
             android:foregroundServiceType="microphone"/>
