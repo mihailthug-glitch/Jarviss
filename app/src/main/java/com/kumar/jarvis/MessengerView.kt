@@ -246,7 +246,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
         if (video && !session.isCameraEnabled) session.setCameraEnabled(true)
-        armCallSetupTimeout()
+        if (callConnected) cancelCallSetupTimeout() else armCallSetupTimeout()
     }
 
     private fun registerCallActionReceiver() {
