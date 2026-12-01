@@ -22,6 +22,7 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
             .putString(KEY_TOKEN, token)
             .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
             .apply()
+        KumarPushRegistration.sync(this)
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
