@@ -10,15 +10,23 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.Binder
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 
 /** Foreground-process protection and a persistent return-to-call notification. */
 class KumarCallService : Service() {
     private var callSession: KumarCallSession? = null
+    private var activeCallId: String? = null
+    private var apiBaseUrl: String? = null
+    private var accessToken: String? = null
+    private val network = Executors.newSingleThreadExecutor()
 
     inner class LocalBinder : Binder() {
         fun adoptSession(session: KumarCallSession) { this@KumarCallService.adoptSession(session) }
         fun clearSession(session: KumarCallSession?) { this@KumarCallService.clearSession(session) }
-        fun endCall() { this@KumarCallService.endCall() }
+        fun setActiveCall(callId: String, baseUrl: String, token: String) { this@KumarCallService.setActiveCall(callId, baseUrl, token) }
+        fun endCall(notifyServer: Boolean = false) { this@KumarCallService.endCall(notifyServer) }
     }
     private val binder = LocalBinder()
 
@@ -38,7 +46,7 @@ class KumarCallService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_HANGUP -> {
-                endCall()
+                endCall(notifyServer = true)
                 sendBroadcast(Intent(ACTION_HANGUP_EVENT).setPackage(packageName))
                 return START_NOT_STICKY
             }
@@ -109,14 +117,55 @@ class KumarCallService : Service() {
         }
     }
 
-    private fun endCall() {
+    private fun setActiveCall(callId: String, baseUrl: String, token: String) {
+        activeCallId = callId
+        apiBaseUrl = baseUrl.trimEnd('/')
+        accessToken = token
+    }
+
+    private fun endCall(notifyServer: Boolean) {
+        if (notifyServer) sendLeaveRequest()
+        activeCallId = null
+        apiBaseUrl = null
+        accessToken = null
         clearSession(null)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
+    /** Notification hangup also releases the server-side call when the UI is gone. */
+    private fun sendLeaveRequest() {
+        val id = activeCallId ?: return
+        val base = apiBaseUrl ?: return
+        val token = accessToken ?: return
+        network.execute {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(base + "/jarvis/messenger/call").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer " + token)
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                val body = org.json.JSONObject().put("action", "leave").put("call_id", id).toString()
+                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                connection.responseCode
+            } catch (_: Exception) {
+                // Peer-side timeout remains the fallback if the network is unavailable.
+            } finally {
+                connection?.disconnect()
+            }
+        }
+    }
+
     override fun onDestroy() {
+        activeCallId = null
+        apiBaseUrl = null
+        accessToken = null
         clearSession(null)
+        network.shutdown()
         super.onDestroy()
     }
 
