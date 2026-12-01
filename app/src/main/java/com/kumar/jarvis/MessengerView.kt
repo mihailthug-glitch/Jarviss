@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.content.Context
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
+import android.content.ServiceConnection
+import android.content.ComponentName
+import android.os.IBinder
 import android.content.Intent
 import android.media.AudioManager
 import android.content.res.Configuration
@@ -104,6 +107,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var callInitiator = false
     private var remoteSdpReady = false
     private var callSession: KumarCallSession? = null
+    private var callService: KumarCallService.LocalBinder? = null
+    private val callServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            callService = service as? KumarCallService.LocalBinder
+            callSession?.let { callService?.adoptSession(it) }
+        }
+        override fun onServiceDisconnected(name: ComponentName?) { callService = null }
+    }
+    private var callServiceBindingRequested = false
     private var callScreen: KumarCallScreen? = null
     private var callAudioRouter: KumarAudioRouter? = null
     private var iceRecoveryRunnable: Runnable? = null
@@ -149,7 +161,19 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     init {
         build()
         registerCallActionReceiver()
+        bindCallService()
         checkServer()
+    }
+
+    private fun bindCallService() {
+        if (callServiceBindingRequested) return
+        try {
+            callServiceBindingRequested = ctx.bindService(
+                Intent(ctx, KumarCallService::class.java),
+                callServiceConnection,
+                Context.BIND_AUTO_CREATE
+            )
+        } catch (_: Exception) { callServiceBindingRequested = false }
     }
 
     private fun registerCallActionReceiver() {
@@ -814,6 +838,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun stopCallForeground() {
         try {
+            callService?.endCall()
             ctx.stopService(Intent(ctx, KumarCallService::class.java))
         } catch (_: Exception) { }
     }
@@ -901,6 +926,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             return
         }
         callSession = session
+        callService?.adoptSession(session)
         callScreen = KumarCallScreen(ctx, session.eglContext,
             onMic = { session.setMicrophoneEnabled(it) },
             onCamera = { session.setCameraEnabled(it) },
@@ -1010,7 +1036,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callScreen?.release()
         callScreen?.let { removeView(it) }
         callScreen = null
-        callSession?.close()
+        val endingSession = callSession
+        callService?.clearSession(endingSession)
+        endingSession?.close()
         callSession = null
         callAudioRouter?.close()
         callAudioRouter = null
