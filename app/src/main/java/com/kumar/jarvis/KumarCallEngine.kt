@@ -3,6 +3,7 @@ package com.kumar.jarvis
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
@@ -54,6 +55,7 @@ class KumarCallEngine(
     private var goodNetworkSamples = 0
     private var measuredAvailableBps = 0.0
     @Volatile private var statsRequestInFlight = false
+    private var lastDiagnosticsLogAt = 0L
     private val statsTask = object : Runnable {
         override fun run() {
             if (closed) return
@@ -157,7 +159,7 @@ class KumarCallEngine(
     }
 
     private fun collectNetworkStats() {
-        if (closed || !adaptiveEnabled || !cameraEnabled || statsRequestInFlight) return
+        if (closed || statsRequestInFlight) return
         statsRequestInFlight = true
         try {
             peer.getStats(object : RTCStatsCollectorCallback {
@@ -168,14 +170,26 @@ class KumarCallEngine(
                     var loss = 0.0
                     var hasLossSample = false
                     var hasSucceededPair = false
-                    report.statsMap.values.forEach { stat ->
+                    var jitter = 0.0
+                    var localCandidateId = ""
+                    var remoteCandidateId = ""
+                    val stats = report.statsMap.values
+                    stats.forEach { stat ->
                         val values = stat.members
                         if (stat.type == "candidate-pair" && values["state"]?.toString() == "succeeded") {
                             hasSucceededPair = true
+                            if (values["nominated"]?.toString() == "true" || localCandidateId.isBlank()) {
+                                localCandidateId = values["localCandidateId"]?.toString().orEmpty()
+                                remoteCandidateId = values["remoteCandidateId"]?.toString().orEmpty()
+                            }
                             val outgoing = values["availableOutgoingBitrate"]?.toString()?.toDoubleOrNull() ?: 0.0
                             if (outgoing > available) available = outgoing
                             val sampleRtt = values["currentRoundTripTime"]?.toString()?.toDoubleOrNull() ?: 0.0
                             if (sampleRtt > 0.0 && (rtt == 0.0 || sampleRtt < rtt)) rtt = sampleRtt
+                        }
+                        if (stat.type == "inbound-rtp") {
+                            val sampleJitter = values["jitter"]?.toString()?.toDoubleOrNull() ?: 0.0
+                            if (sampleJitter > jitter) jitter = sampleJitter
                         }
                         if (stat.type == "remote-inbound-rtp") {
                             val sampleLoss = values["fractionLost"]?.toString()?.toDoubleOrNull()
@@ -185,8 +199,20 @@ class KumarCallEngine(
                             }
                         }
                     }
+                    val candidateTypes = stats.filter { it.type == "local-candidate" || it.type == "remote-candidate" }
+                        .associate { it.id to it.members["candidateType"]?.toString().orEmpty() }
+                    val localType = candidateTypes[localCandidateId].orEmpty()
+                    val remoteType = candidateTypes[remoteCandidateId].orEmpty()
                     statsHandler.post {
-                        if (closed || !adaptiveEnabled) return@post
+                        if (closed) return@post
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastDiagnosticsLogAt >= 15000L) {
+                            lastDiagnosticsLogAt = now
+                            val path = localType.ifBlank { "unknown" } + ">" + remoteType.ifBlank { "unknown" }
+                            val line = "ice=" + (if (hasSucceededPair) "connected" else "checking") + " path=" + path + " rttMs=" + (rtt * 1000).toInt() + " lossPct=" + String.format(java.util.Locale.US, "%.1f", loss * 100) + " jitterMs=" + (jitter * 1000).toInt() + " bitrateKbps=" + (available / 1000).toInt()
+                            Log.i("KumarCallNet", line)
+                        }
+                        if (!adaptiveEnabled || !cameraEnabled) return@post
                         measuredAvailableBps = available
                         val poor = (available > 0.0 && available < 650000.0) ||
                             (rtt > 0.35) || loss > 0.08
