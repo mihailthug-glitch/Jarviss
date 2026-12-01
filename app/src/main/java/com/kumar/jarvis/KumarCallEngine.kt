@@ -1,6 +1,8 @@
 package com.kumar.jarvis
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
@@ -13,6 +15,8 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
+import org.webrtc.StatsObserver
+import org.webrtc.StatsReport
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
@@ -45,6 +49,18 @@ class KumarCallEngine(
     private var frontCamera = true
     private var videoQuality = VideoQuality.BALANCED
     private var videoSender: org.webrtc.RtpSender? = null
+    private val statsHandler = Handler(Looper.getMainLooper())
+    private var adaptiveEnabled = true
+    private var lowNetworkSamples = 0
+    private var goodNetworkSamples = 0
+    private var measuredAvailableBps = 0.0
+    private val statsTask = object : Runnable {
+        override fun run() {
+            if (closed) return
+            collectNetworkStats()
+            statsHandler.postDelayed(this, 3000L)
+        }
+    }
     private var closed = false
 
     val eglContext get() = egl.eglBaseContext
@@ -106,6 +122,7 @@ class KumarCallEngine(
         peer.addTrack(audioTrack, listOf("kumar-media"))
         videoSender = peer.addTrack(videoTrack, listOf("kumar-media"))
         applyVideoQuality()
+        statsHandler.post(statsTask)
     }
 
     private fun createCamera(): CameraVideoCapturer? {
@@ -123,6 +140,61 @@ class KumarCallEngine(
         HIGH("ВЫСОКОЕ", 1800000, 30, 1.0)
     }
 
+    val isAdaptiveVideoEnabled get() = adaptiveEnabled
+
+    fun setAdaptiveVideoEnabled(enabled: Boolean): Boolean {
+        adaptiveEnabled = enabled
+        lowNetworkSamples = 0
+        goodNetworkSamples = 0
+        return adaptiveEnabled
+    }
+
+    private fun collectNetworkStats() {
+        if (closed || !adaptiveEnabled || !cameraEnabled) return
+        peer.getStats(object : StatsObserver {
+            override fun onComplete(reports: Array<StatsReport>) {
+                var available = 0.0
+                var rtt = 0.0
+                var loss = 0.0
+                reports.forEach { report ->
+                    val values = report.values.associate { it.name to it.value }
+                    if (report.type == "candidate-pair" && values["state"] == "succeeded") {
+                        available = values["availableOutgoingBitrate"]?.toDoubleOrNull() ?: available
+                        rtt = values["currentRoundTripTime"]?.toDoubleOrNull() ?: rtt
+                    }
+                    if (report.type == "remote-inbound-rtp") {
+                        loss = values["fractionLost"]?.toDoubleOrNull() ?: loss
+                    }
+                }
+                statsHandler.post {
+                    if (closed || !adaptiveEnabled) return@post
+                    measuredAvailableBps = available
+                    val poor = (available > 0 && available < 650000.0) || rtt > 0.35 || loss > 0.08
+                    val healthy = (available > 1500000.0 || available == 0.0) && (rtt == 0.0 || rtt < 0.18) && loss < 0.025
+                    if (poor) {
+                        lowNetworkSamples++
+                        goodNetworkSamples = 0
+                    } else if (healthy) {
+                        goodNetworkSamples++
+                        lowNetworkSamples = 0
+                    } else {
+                        lowNetworkSamples = 0
+                        goodNetworkSamples = 0
+                    }
+                    if (lowNetworkSamples >= 2 && videoQuality != VideoQuality.DATA_SAVER) {
+                        videoQuality = VideoQuality.DATA_SAVER
+                        applyVideoQuality()
+                        lowNetworkSamples = 0
+                    } else if (goodNetworkSamples >= 3 && videoQuality != VideoQuality.HIGH) {
+                        videoQuality = if (videoQuality == VideoQuality.DATA_SAVER) VideoQuality.BALANCED else VideoQuality.HIGH
+                        applyVideoQuality()
+                        goodNetworkSamples = 0
+                    }
+                }
+            }
+        })
+    }
+
     fun cycleVideoQuality(): String {
         videoQuality = when (videoQuality) {
             VideoQuality.DATA_SAVER -> VideoQuality.BALANCED
@@ -138,7 +210,8 @@ class KumarCallEngine(
         try {
             val parameters = sender.parameters
             parameters.encodings.forEach { encoding ->
-                encoding.maxBitrateBps = videoQuality.bitrate
+                val networkCap = if (adaptiveEnabled && measuredAvailableBps > 0) (measuredAvailableBps * 0.75).toInt() else videoQuality.bitrate
+                encoding.maxBitrateBps = minOf(videoQuality.bitrate, networkCap.coerceAtLeast(150000))
                 encoding.maxFramerate = videoQuality.fps
                 encoding.scaleResolutionDownBy = videoQuality.scale
             }
@@ -256,6 +329,7 @@ class KumarCallEngine(
     fun close() {
         if (closed) return
         closed = true
+        statsHandler.removeCallbacks(statsTask)
         try { camera?.stopCapture() } catch (_: Exception) {}
         camera?.dispose()
         videoSender = null

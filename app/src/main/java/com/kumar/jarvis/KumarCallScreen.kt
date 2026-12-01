@@ -23,6 +23,7 @@ class KumarCallScreen(
     private val onAddParticipant: () -> Unit,
     private val onAudioRoute: () -> String,
     private val onVideoQuality: () -> String,
+    private val onAdaptiveVideo: () -> Boolean,
     private val onHangup: () -> Unit
 ) : FrameLayout(context) {
     private val red = Color.rgb(224, 18, 49)
@@ -35,6 +36,7 @@ class KumarCallScreen(
     private val cameraButton: TextView
     private lateinit var audioButton: TextView
     private lateinit var qualityButton: TextView
+    private lateinit var adaptiveButton: TextView
     private val status: TextView
     private var micOn = true
     private var cameraOn = false
@@ -113,6 +115,12 @@ class KumarCallScreen(
             qualityButton.text = "HD\n" + onVideoQuality()
         }
         row.addView(qualityButton, weightLp())
+        adaptiveButton = control("AUTO\nСЕТЬ", "Автоадаптация качества", true) {
+            val enabled = onAdaptiveVideo()
+            adaptiveButton.text = if (enabled) "AUTO\nСЕТЬ ВКЛ" else "AUTO\nСЕТЬ ВЫКЛ"
+            adaptiveButton.background = shape(if (enabled) glass else Color.rgb(65, 12, 24), dp(18), red)
+        }
+        row.addView(adaptiveButton, weightLp())
         bottom.addView(row)
         val hang = TextView(context).apply {
             text = "✕   ЗАВЕРШИТЬ ЗВОНОК"
