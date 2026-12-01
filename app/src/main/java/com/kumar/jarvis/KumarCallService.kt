@@ -47,6 +47,7 @@ class KumarCallService : Service() {
     private var audioRouter: KumarAudioRouter? = null
     private var restoreMicAfterFocus = false
     private var activeCallId: String? = null
+    private var activeCallVideo = false
     private var apiBaseUrl: String? = null
     private var accessToken: String? = null
     private val network = Executors.newSingleThreadExecutor()
@@ -88,6 +89,11 @@ class KumarCallService : Service() {
         fun restartIce() { this@KumarCallService.restartIceNegotiation() }
         fun sendCallSignal(kind: String, data: JSONObject) { this@KumarCallService.sendCallSignal(kind, data) }
         fun endCall(notifyServer: Boolean = false) { this@KumarCallService.endCall(notifyServer) }
+        fun activeCallId(): String? = this@KumarCallService.activeCallId
+        fun activeCallVideo(): Boolean = this@KumarCallService.activeCallVideo
+        fun activeCallInitiator(): Boolean = this@KumarCallService.callInitiator
+        fun activeSession(): KumarCallSession? = this@KumarCallService.callSession
+        fun activePeerState(): PeerConnection.PeerConnectionState = this@KumarCallService.lastPeerState
     }
     private val binder = LocalBinder()
 
@@ -103,7 +109,8 @@ class KumarCallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_VOICE, ACTION_START_VIDEO -> {
-                startCallNotification(intent.action == ACTION_START_VIDEO)
+                activeCallVideo = intent.action == ACTION_START_VIDEO
+                startCallNotification(activeCallVideo)
                 return START_NOT_STICKY
             }
             ACTION_HANGUP -> {
@@ -300,6 +307,7 @@ class KumarCallService : Service() {
             restoreMicAfterFocus = false
             lastRemoteVideo = null
             lastPeerState = PeerConnection.PeerConnectionState.CLOSED
+            activeCallVideo = false
         }
     }
 
