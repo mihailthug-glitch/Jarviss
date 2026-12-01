@@ -136,12 +136,14 @@ class KumarCallScreen(
             micOn = !micOn
             onMic(micOn)
             micButton.text = if (micOn) "🎙\nМИКРОФОН ВКЛ" else "🔇\nМИКРОФОН ВЫКЛ"
+            micButton.contentDescription = if (micOn) "Выключить микрофон" else "Включить микрофон"
             micButton.background = shape(if (micOn) glass else red, dp(18), red)
         }
         cameraButton = control("▣\nКАМЕРА ВЫКЛ", "КАМЕРА", false) {
             cameraOn = !cameraOn
             onCamera(cameraOn)
             cameraButton.text = if (cameraOn) "▣\nКАМЕРА ВКЛ" else "▣\nКАМЕРА ВЫКЛ"
+            cameraButton.contentDescription = if (cameraOn) "Выключить камеру" else "Включить камеру"
             cameraButton.background = shape(if (cameraOn) glass else Color.rgb(65, 12, 24), dp(18), red)
         }
         primaryRow.addView(micButton, weightLp())
@@ -234,11 +236,13 @@ class KumarCallScreen(
     fun setMicrophoneEnabled(enabled: Boolean) {
         micOn = enabled
         micButton.text = if (enabled) "🎙\nМИКРОФОН ВКЛ" else "🔇\nМИКРОФОН ВЫКЛ"
+        micButton.contentDescription = if (enabled) "Выключить микрофон" else "Включить микрофон"
         micButton.background = shape(if (enabled) glass else red, dp(18), red)
     }
     fun setCameraEnabled(enabled: Boolean) {
         cameraOn = enabled
         cameraButton.text = if (enabled) "▣\nКАМЕРА ВКЛ" else "▣\nКАМЕРА ВЫКЛ"
+        cameraButton.contentDescription = if (enabled) "Выключить камеру" else "Включить камеру"
         cameraButton.background = shape(if (enabled) glass else Color.rgb(65, 12, 24), dp(18), red)
     }
     fun attachRemote(track: VideoTrack?) {
