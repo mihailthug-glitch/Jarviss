@@ -737,8 +737,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                                     while (true) {
                                         val current = speechBuffer.toString()
                                         val boundary = Regex("[.!?][\"»)]*\\s*|\\n").find(current)
-                                        val cut = if (boundary != null) boundary.range.last + 1
-                                            else if (speechBuffer.length >= 120) current.lastIndexOf(' ', 119).takeIf { it > 40 }
+                                        val cut: Int = if (boundary != null) boundary.range.last + 1
+                                            else if (speechBuffer.length >= 120) (current.lastIndexOf(' ', 119).takeIf { it > 40 } ?: -1)
                                             else -1
                                         if (cut <= 0) break
                                         val ready = speechBuffer.substring(0, cut).trim()
