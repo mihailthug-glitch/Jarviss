@@ -45,6 +45,7 @@ class KumarCallEngine(
     private var closed = false
 
     val eglContext get() = egl.eglBaseContext
+    val localVideoTrack get() = videoTrack
     val isMicrophoneEnabled get() = audioTrack.enabled()
     val isCameraEnabled get() = cameraEnabled
 
