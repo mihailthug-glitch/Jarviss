@@ -196,6 +196,7 @@ class KumarCallService : Service() {
         if (listener != null) {
             lastRemoteVideo?.let(listener::onRemoteVideo)
             listener.onPeerState(lastPeerState)
+            listener.onMicrophoneChanged(callSession?.isMicrophoneEnabled == true)
         }
     }
 
