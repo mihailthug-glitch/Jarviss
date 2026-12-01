@@ -180,6 +180,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         streamPlayer = null
         speaking = false
         stopBarge()
+        bargeRestarts = 0
         unmuteBeeps()
     }
 
