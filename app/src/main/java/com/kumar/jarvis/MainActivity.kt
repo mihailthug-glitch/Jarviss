@@ -183,8 +183,8 @@ class MainActivity : Activity() {
                 }
             }
         }
-        add(setup, button("РАЗРЕШЕНИЯ: МИКРОФОН, ЗВОНКИ, КОНТАКТЫ", action = {
-            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS)
+        add(setup, button("РАЗРЕШЕНИЯ: МИКРОФОН И УВЕДОМЛЕНИЯ", action = {
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             if (Build.VERSION.SDK_INT >= 31) perms.add(Manifest.permission.BLUETOOTH_CONNECT)
             requestPermissions(perms.toTypedArray(), 11)
@@ -417,12 +417,9 @@ class MainActivity : Activity() {
                 val missing = mutableListOf<String>()
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.RECORD_AUDIO)
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.POST_NOTIFICATIONS)
-                if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.READ_CONTACTS)
-                if (checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.CALL_PHONE)
-                if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.BLUETOOTH_CONNECT)
                 if (missing.isNotEmpty()) {
                     AlertDialog.Builder(this).setTitle("Разрешения Android")
-                        .setMessage("Запросим доступы для микрофона, уведомлений, контактов, звонков и Bluetooth. Разрешай только функции, которыми пользуешься.")
+                        .setMessage("Запросим доступ к микрофону и уведомлениям. Контакты и дополнительные доступы можно включить отдельно, когда они понадобятся.")
                         .setNegativeButton("Пропустить") { _, _ -> runPermissionWizardStep() }
                         .setPositiveButton("Запросить") { _, _ -> requestPermissions(missing.toTypedArray(), 13) }
                         .show()
@@ -530,7 +527,7 @@ class MainActivity : Activity() {
         log(mark(Settings.canDrawOverlays(this), "Окна поверх экрана разрешены", "Нет разрешения «поверх других окон»: не будет всплывающих окон и плавающей кнопки"))
         if (Build.VERSION.SDK_INT >= 33) log(mark(granted(Manifest.permission.POST_NOTIFICATIONS), "Уведомления разрешены", "Уведомления запрещены: не будет кнопки в шторке"))
         log(mark(granted(Manifest.permission.READ_CONTACTS), "Контакты доступны", "Контакты не разрешены: «позвони маме» не найдёт номер"))
-        log(mark(granted(Manifest.permission.CALL_PHONE), "Звонки разрешены (звоню сразу)", "Звонки не разрешены: откроется набор номера"))
+        log("Звонки всегда открываются в системной звонилке: вызов подтверждаешь ты.")
         if (Build.VERSION.SDK_INT >= 31) log(mark(granted(Manifest.permission.BLUETOOTH_CONNECT), "Bluetooth: окно наушников доступно", "Bluetooth не разрешён: не будет окна с наушниками"))
         val pm = getSystemService(PowerManager::class.java)
         log(mark(pm.isIgnoringBatteryOptimizations(packageName), "Батарея не ограничивает Кумара", "Батарея может усыплять Кумара: нажми «Настройки батареи»"))
