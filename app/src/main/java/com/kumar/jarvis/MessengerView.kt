@@ -216,9 +216,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun build() {
+        // Rebuilding the Messenger surface (for example after a palette/settings change)
+        // must never detach an active call UI from its live WebRTC session.
         removeAllViews()
         setBackgroundColor(pal.bg)
         if (activeConvId == null) buildHomeScreen() else buildChatScreen()
+        callScreen?.let { screen ->
+            if (activeCallId != null && screen.parent == null) {
+                addView(screen, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            }
+        }
     }
 
     private fun buildHomeScreen() {
