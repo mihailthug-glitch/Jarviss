@@ -959,7 +959,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val missing = permissions.filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) {
             (ctx as? Activity)?.requestPermissions(missing.toTypedArray(), 7421)
-            toast("Разреши доступ к микрофону и повтори вызов.")
+            toast(if (video) "Разреши доступ к микрофону и камере и повтори вызов." else "Разреши доступ к микрофону и повтори вызов.")
             return
         }
         val convId = activeConvId ?: run { toast("Сначала открой чат."); return }
