@@ -38,6 +38,7 @@ class KumarCallService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_HANGUP -> {
+                endCall()
                 sendBroadcast(Intent(ACTION_HANGUP_EVENT).setPackage(packageName))
                 return START_NOT_STICKY
             }
