@@ -482,6 +482,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        KumarPushRegistration.sync(this)
         if (::logView.isInitialized) {
             refreshDashboard()
             if (permissionWizardRunning) window.decorView.post { runPermissionWizardStep() }
