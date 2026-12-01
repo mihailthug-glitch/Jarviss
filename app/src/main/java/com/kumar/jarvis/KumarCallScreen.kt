@@ -27,6 +27,7 @@ class KumarCallScreen(
     private val onAudioRoute: () -> String,
     private val onVideoQuality: () -> String,
     private val onAdaptiveVideo: () -> Boolean,
+    private val onDiagnostics: () -> String,
     private val onHangup: () -> Unit
 ) : FrameLayout(context) {
     private val red = Color.rgb(224, 18, 49)
@@ -41,6 +42,14 @@ class KumarCallScreen(
     private lateinit var qualityButton: TextView
     private lateinit var adaptiveButton: TextView
     private val status: TextView
+    private val diagnostics: TextView
+    private val diagnosticsTask = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow) return
+            diagnostics.text = onDiagnostics()
+            timerHandler.postDelayed(this, 2000L)
+        }
+    }
     private val timerHandler = Handler(Looper.getMainLooper())
     private var connectedAt = 0L
     private val callTimer = object : Runnable {
@@ -82,6 +91,8 @@ class KumarCallScreen(
         top.addView(label("KUMAR // SECURE CALL", 11f, red, true))
         status = label("СОЕДИНЕНИЕ...", 13f, textColor, true)
         top.addView(status)
+        diagnostics = label("СЕТЬ • СБОР ДАННЫХ", 10f, muted, false)
+        top.addView(diagnostics)
         val topLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
             setMargins(dp(16), dp(20), dp(16), 0)
         }
@@ -157,6 +168,7 @@ class KumarCallScreen(
         addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
             setMargins(dp(12), 0, dp(12), dp(14))
         })
+        timerHandler.post(diagnosticsTask)
     }
 
     fun setCallStatus(value: String) {
@@ -189,6 +201,7 @@ class KumarCallScreen(
     fun release() {
         connectedAt = 0L
         timerHandler.removeCallbacks(callTimer)
+        timerHandler.removeCallbacks(diagnosticsTask)
         remoteTrack?.removeSink(remoteRenderer)
         localTrack?.removeSink(localRenderer)
         remoteTrack = null
