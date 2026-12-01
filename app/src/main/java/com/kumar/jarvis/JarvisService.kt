@@ -68,6 +68,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private val voiceExec = Executors.newSingleThreadExecutor()
     private val fetchExec = Executors.newFixedThreadPool(2)
     @Volatile private var speakGen = 0
+    private val neuralQueue = java.util.ArrayDeque<String>()
+    private var neuralQueueActive = false
     @Volatile private var player: MediaPlayer? = null
     @Volatile private var streamPlayer: ExoPlayer? = null
     private var latch: CountDownLatch? = null
@@ -162,87 +164,126 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun neuralOn() = Brain.prefs(this).getBoolean("neural_voice", true)
 
-    /** Настоящая потоковая нейроозвучка: ExoPlayer декодирует MP3 прямо из HTTP-ответа. */
+    /**
+     * Queue server TTS responses. Multi-step AI requests may return several phrases;
+     * starting a new ExoPlayer for each phrase used to release and cut off the previous one.
+     */
     private fun sayNeural(text: String) {
-        if (!neuralOn()) { say(text); return }
+        if (text.isBlank()) return
+        main.post {
+            if (!running) return@post
+            neuralQueue.addLast(text)
+            if (!neuralQueueActive) {
+                neuralQueueActive = true
+                playNextNeural()
+            }
+        }
+    }
+
+    /** Starts exactly one queued phrase. The next phrase starts only after this one ends. */
+    private fun playNextNeural() {
+        val text = neuralQueue.pollFirst()
+        if (text.isNullOrBlank()) {
+            neuralQueueActive = false
+            afterSpeech()
+            return
+        }
+
+        speaking = true
         val gen = ++speakGen
         val speechRequestedAt = SystemClock.elapsedRealtime()
-        main.post {
-            if (!running || gen != speakGen) return@post
-            speaking = true
-            unmuteBeeps()
-            Bubble.setState(Bubble.State.SPEAKING)
-            AssistantCard.speaking(this)
-            try { rec?.cancel() } catch (_: Exception) { }
+        Bubble.setState(Bubble.State.SPEAKING)
+        AssistantCard.speaking(this)
+        unmuteBeeps()
+        try { rec?.cancel() } catch (_: Exception) { }
+
+        if (!neuralOn()) {
+            say(text)
+            return
         }
+
         val base = (Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
             ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
         if (!base.startsWith("https://") || !Auth.isLoggedIn(this)) {
             say(text)
             return
         }
+
         val mediaSource = ProgressiveMediaSource.Factory(
             StreamingTtsDataSourceFactory(this, text)
         ).createMediaSource(MediaItem.fromUri("$base/jarvis_tts_stream"))
-        main.post {
-            if (!running || gen != speakGen) return@post
-            try {
-                streamPlayer?.release()
-                val loadControl = DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(300, 1800, 100, 250)
-                    .build()
-                val exo = ExoPlayer.Builder(this)
-                    .setLoadControl(loadControl)
-                    .build()
-                streamPlayer = exo
-                var started = false
-                exo.volume = voiceVol()
-                exo.setAudioAttributes(
-                    Media3AudioAttributes.Builder()
-                        .setUsage(C.USAGE_ASSISTANT)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
-                        .build(),
-                    true
-                )
-                exo.addListener(object : Player.Listener {
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        if (isPlaying && !started && gen == speakGen) {
-                            started = true
-                            Bus.log("⏱ потоковая озвучка началась за ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
-                            startBarge()
-                        }
-                    }
 
-                    override fun onPlaybackStateChanged(state: Int) {
-                        if (state == Player.STATE_ENDED && gen == speakGen) {
-                            streamPlayer = null
-                            exo.release()
-                            afterSpeech()
-                        }
+        try {
+            streamPlayer?.release()
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(300, 1800, 100, 250)
+                .build()
+            val exo = ExoPlayer.Builder(this)
+                .setLoadControl(loadControl)
+                .build()
+            streamPlayer = exo
+            var started = false
+            exo.volume = voiceVol()
+            exo.setAudioAttributes(
+                Media3AudioAttributes.Builder()
+                    .setUsage(C.USAGE_ASSISTANT)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                    .build(),
+                true
+            )
+            exo.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying && !started && gen == speakGen) {
+                        started = true
+                        Bus.log("⏱ потоковая озвучка началась за ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
+                        startBarge()
                     }
+                }
 
-                    override fun onPlayerError(error: PlaybackException) {
-                        if (gen != speakGen) return
-                        Bus.log("Потоковый нейроголос недоступен: ${error.errorCodeName}")
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_ENDED && gen == speakGen) {
                         streamPlayer = null
                         exo.release()
-                        if (!started) {
-                            Bus.log("Переключаюсь на системную озвучку")
-                            say(text)
-                        } else {
-                            afterSpeech()
-                        }
+                        finishNeuralItem()
                     }
-                })
-                exo.setMediaSource(mediaSource)
-                exo.playWhenReady = true
-                exo.prepare()
-            } catch (e: Exception) {
-                Bus.log("Потоковый плеер: ${e.message}")
-                streamPlayer = null
-                if (gen == speakGen) say(text)
-            }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (gen != speakGen) return
+                    Bus.log("Потоковый нейроголос недоступен: ${error.errorCodeName}")
+                    streamPlayer = null
+                    exo.release()
+                    if (!started) {
+                        Bus.log("Переключаюсь на системную озвучку")
+                        say(text)
+                    } else {
+                        finishNeuralItem()
+                    }
+                }
+            })
+            exo.setMediaSource(mediaSource)
+            exo.playWhenReady = true
+            exo.prepare()
+        } catch (e: Exception) {
+            Bus.log("Потоковый плеер: ${e.message}")
+            streamPlayer = null
+            if (gen == speakGen) say(text)
         }
+    }
+
+    /** Complete a streamed phrase and drain the queue before returning to listening. */
+    private fun finishNeuralItem() {
+        if (neuralQueue.isNotEmpty()) {
+            playNextNeural()
+        } else {
+            neuralQueueActive = false
+            afterSpeech()
+        }
+    }
+
+    /** TextToSpeech is the fallback for a queued neural phrase. */
+    private fun finishTtsSpeech() = main.post {
+        if (neuralQueueActive) finishNeuralItem() else afterSpeech()
     }
 
     /** Режем длинный ответ на 2 части: первая предложение грузится и играет, пока качается остальное. */
@@ -288,6 +329,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         awaiting = false
         followUp = false
         stopBarge()
+        neuralQueue.clear()
+        neuralQueueActive = false
         try { tts?.stop() } catch (_: Exception) { }
         try { player?.stop(); player?.release() } catch (_: Exception) { }
         player = null
@@ -352,9 +395,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         tts?.setSpeechRate(1.1f)
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { afterSpeech() }
+            override fun onDone(utteranceId: String?) { finishTtsSpeech() }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { afterSpeech() }
+            override fun onError(utteranceId: String?) { finishTtsSpeech() }
         })
         ttsReady = true
     }
@@ -734,6 +777,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         audioMon?.stop()
         audioMon = null
         stopBarge()
+        neuralQueue.clear()
+        neuralQueueActive = false
         Hud.hide()
         // The overlay must not remain visible after the foreground service is destroyed.
         Bubble.hide()
