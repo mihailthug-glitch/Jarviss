@@ -165,18 +165,9 @@ class KumarCallService : Service() {
         }
     }
 
-    private fun setCallUiListener(listener: KumarCallUiListener?) {
-        callUiListener = listener
-        if (listener != null) {
-            lastRemoteVideo?.let(listener::onRemoteVideo)
-            listener.onPeerState(lastPeerState)
-        }
-    }
-
-    /** Create PeerConnection resources with application context; no Activity/View is captured. */
-    private fun createSession(iceServers: List<PeerConnection.IceServer>): KumarCallSession {
-        callSession?.close()
-        audioRouter?.close()
+    private fun ensureAudioRouter() {
+        if (audioRouter != null) return
+        restoreMicAfterFocus = false
         audioRouter = KumarAudioRouter(applicationContext) { hasFocus ->
             handler.post {
                 val sessionNow = callSession
@@ -190,7 +181,20 @@ class KumarCallService : Service() {
                 callUiListener?.onMicrophoneChanged(sessionNow?.isMicrophoneEnabled == true)
             }
         }.also { it.start() }
-        restoreMicAfterFocus = false
+    }
+
+    private fun setCallUiListener(listener: KumarCallUiListener?) {
+        callUiListener = listener
+        if (listener != null) {
+            lastRemoteVideo?.let(listener::onRemoteVideo)
+            listener.onPeerState(lastPeerState)
+        }
+    }
+
+    /** Create PeerConnection resources with application context; no Activity/View is captured. */
+    private fun createSession(iceServers: List<PeerConnection.IceServer>): KumarCallSession {
+        callSession?.close()
+        ensureAudioRouter()
         lastRemoteVideo = null
         lastPeerState = PeerConnection.PeerConnectionState.NEW
         val session = KumarCallSession(
@@ -250,6 +254,7 @@ class KumarCallService : Service() {
     private fun adoptSession(session: KumarCallSession) {
         if (callSession !== session) callSession?.close()
         callSession = session
+        ensureAudioRouter()
         remoteSdpReady = false
         session.setLocalIceListener { candidate ->
             sendCallSignal("ice", JSONObject()
