@@ -49,6 +49,9 @@ class KumarCallService : Service() {
     private var remoteSdpReady = false
     private var callInitiator = false
     private var iceRestartInProgress = false
+    private var hasSignalingConnected = false
+    private var pendingCallJoined = false
+    private var initialOfferCreated = false
     private var signalingListener: ((JSONObject) -> Unit)? = null
 
     inner class LocalBinder : Binder() {
@@ -151,6 +154,7 @@ class KumarCallService : Service() {
         val queued = pendingRemoteSignals.toList()
         pendingRemoteSignals.clear()
         queued.forEach { (kind, data) -> handleRemoteSignal(kind, data) }
+        if (pendingCallJoined && callInitiator) createCallOffer(false)
     }
 
     private fun clearSession(session: KumarCallSession?) {
@@ -163,6 +167,12 @@ class KumarCallService : Service() {
     private fun setActiveCall(callId: String, baseUrl: String, token: String) {
         val normalizedBase = baseUrl.trimEnd('/')
         val changed = activeCallId != callId || apiBaseUrl != normalizedBase || accessToken != token
+        if (changed) {
+            pendingCallJoined = false
+            initialOfferCreated = false
+            remoteSdpReady = false
+            iceRestartInProgress = false
+        }
         activeCallId = callId
         apiBaseUrl = normalizedBase
         accessToken = token
@@ -207,7 +217,9 @@ class KumarCallService : Service() {
                                     signalingConnecting = false
                                     reconnectDelay = 2500L
                                     flushPendingSignals()
-                                    dispatchSignalingEvent(JSONObject().put("t", "hello"))
+                                    val wasConnected = hasSignalingConnected
+                                    hasSignalingConnected = true
+                                    if (wasConnected) restartIceNegotiation() else requestCallState()
                                 }
                             }
                         }
@@ -256,7 +268,10 @@ class KumarCallService : Service() {
                 if (callInitiator && callSession != null) restartIceNegotiation()
             }
             "call_joined" -> {
-                if (callInitiator && event.optString("call_id") == activeCallId) createCallOffer(false)
+                if (callInitiator && event.optString("call_id") == activeCallId) {
+                    pendingCallJoined = true
+                    if (callSession != null) createCallOffer(false)
+                }
             }
             "call_signal" -> {
                 if (event.optString("call_id") == activeCallId) {
@@ -274,16 +289,59 @@ class KumarCallService : Service() {
     private fun createCallOffer(iceRestart: Boolean) {
         val session = callSession ?: return
         if (iceRestart && iceRestartInProgress) return
-        if (iceRestart) iceRestartInProgress = true
-        val create: (( (SessionDescription?) -> Unit) -> Unit) =
-            if (iceRestart) session::createIceRestartOffer else session::createOffer
-        create { offer ->
+        if (!iceRestart && initialOfferCreated) return
+        if (iceRestart) iceRestartInProgress = true else initialOfferCreated = true
+        val callback: (SessionDescription?) -> Unit = { offer ->
             if (offer != null) {
                 sendCallSignal("offer", JSONObject()
                     .put("sdp", offer.description)
                     .put("type", offer.type.canonicalForm()))
-            } else if (iceRestart) {
-                iceRestartInProgress = false
+            } else {
+                if (iceRestart) iceRestartInProgress = false
+                else initialOfferCreated = false
+            }
+        }
+        if (iceRestart) session.createIceRestartOffer(callback) else session.createOffer(callback)
+    }
+
+    /** Recover the join event if it happened before this service socket finished connecting. */
+    private fun requestCallState() {
+        val id = activeCallId ?: return
+        val base = apiBaseUrl ?: return
+        val token = accessToken ?: return
+        network.execute {
+            var connection: HttpURLConnection? = null
+            try {
+                val body = JSONObject().put("action", "state").put("call_id", id)
+                    .toString().toByteArray(Charsets.UTF_8)
+                connection = (URL("$base/jarvis/messenger/call").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 7000
+                    readTimeout = 7000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                connection.outputStream.use { it.write(body) }
+                val status = connection.responseCode
+                val raw = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val result = if (raw.isBlank()) JSONObject() else JSONObject(raw)
+                val call = result.optJSONObject("call")
+                if (status in 200..299 && result.optBoolean("ok") &&
+                    call?.optJSONArray("joined")?.length()?.let { it > 1 } == true
+                ) {
+                    handler.post {
+                        if (activeCallId == id && callInitiator) {
+                            pendingCallJoined = true
+                            if (callSession != null) createCallOffer(false)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // A later call_joined event or reconnect will reconcile state.
+            } finally {
+                connection?.disconnect()
             }
         }
     }
@@ -377,6 +435,9 @@ class KumarCallService : Service() {
         remoteSdpReady = false
         callInitiator = false
         iceRestartInProgress = false
+        pendingCallJoined = false
+        initialOfferCreated = false
+        hasSignalingConnected = false
     }
 
     private fun endCall(notifyServer: Boolean) {
