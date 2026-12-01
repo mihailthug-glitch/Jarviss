@@ -24,18 +24,24 @@ class KumarCallSession(
     private val media = KumarCallEngine(
         context = context,
         iceServers = iceServers,
-        onLocalIce = onLocalIce,
+        onLocalIce = { candidate -> localIceListener?.invoke(candidate) },
         onRemoteVideo = onRemoteVideo,
         onState = onState,
         onError = onError
     )
     private var closed = false
+    @Volatile private var localIceListener: ((IceCandidate) -> Unit)? = onLocalIce
 
     val eglContext get() = media.eglContext
     val localVideoTrack get() = media.localVideoTrack
     val isMicrophoneEnabled get() = !closed && media.isMicrophoneEnabled
     val isCameraEnabled get() = !closed && media.isCameraEnabled
     val isAdaptiveVideoEnabled get() = !closed && media.isAdaptiveVideoEnabled
+
+    /** Rebinds ICE delivery to the foreground service after the session is adopted. */
+    fun setLocalIceListener(listener: ((IceCandidate) -> Unit)?) {
+        localIceListener = listener
+    }
 
     fun setAdaptiveVideoEnabled(enabled: Boolean): Boolean {
         if (closed) return false
@@ -63,6 +69,7 @@ class KumarCallSession(
     fun close() {
         if (closed) return
         closed = true
+        localIceListener = null
         media.close()
     }
 }
