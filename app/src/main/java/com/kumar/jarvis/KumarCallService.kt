@@ -308,18 +308,53 @@ class KumarCallService : Service() {
         if (callSession !== session) callSession?.close()
         callSession = session
         ensureAudioRouter()
-        lastPeerState = PeerConnection.PeerConnectionState.NEW
+        // Preserve the actual negotiation state. Resetting this to NEW can make a connected
+        // adopted session look like it never connected and incorrectly fire the setup timeout.
+        lastPeerState = session.currentPeerState
         remoteSdpReady = false
         session.setLocalIceListener { candidate ->
-            sendCallSignal("ice", JSONObject()
-                .put("candidate", candidate.sdp)
-                .put("mid", candidate.sdpMid)
-                .put("mline", candidate.sdpMLineIndex))
+            synchronized(pendingLocalIceDuringRestart) {
+                if (bufferLocalIceForRestart) {
+                    if (pendingLocalIceDuringRestart.size < 512) pendingLocalIceDuringRestart.add(candidate)
+                } else {
+                    sendLocalIceCandidate(candidate)
+                }
+            }
         }
+        // Transfer media callbacks too: otherwise ICE recovery and the foreground service's
+        // watchdog stop receiving state changes when a session was first created by the UI.
+        session.setEventListeners(
+            onRemoteVideo = { track ->
+                handler.post {
+                    lastRemoteVideo = track
+                    callUiListener?.onRemoteVideo(track)
+                }
+            },
+            onState = { state ->
+                handler.post {
+                    lastPeerState = state
+                    when (state) {
+                        PeerConnection.PeerConnectionState.CONNECTED -> {
+                            cancelServiceCallSetupTimeout()
+                            iceRestartInProgress = false
+                            cancelIceRestartTimeout()
+                            serviceIceRecoveryTask?.let(handler::removeCallbacks)
+                            serviceIceRecoveryTask = null
+                        }
+                        PeerConnection.PeerConnectionState.DISCONNECTED -> scheduleServiceIceRecovery(false)
+                        PeerConnection.PeerConnectionState.FAILED -> scheduleServiceIceRecovery(true)
+                        else -> Unit
+                    }
+                    callUiListener?.onPeerState(state)
+                }
+            },
+            onError = { message -> handler.post { callUiListener?.onCallError(message) } }
+        )
         val queued = pendingRemoteSignals.toList()
         pendingRemoteSignals.clear()
         queued.forEach { (kind, data) -> handleRemoteSignal(kind, data) }
         if (pendingCallJoined && callInitiator) createCallOffer(false)
+        callUiListener?.onPeerState(lastPeerState)
     }
 
     private fun clearSession(session: KumarCallSession?) {
