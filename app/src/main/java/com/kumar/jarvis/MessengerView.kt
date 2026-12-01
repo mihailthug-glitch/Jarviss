@@ -94,6 +94,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var callEngine: KumarCallEngine? = null
     private var callScreen: KumarCallScreen? = null
     private var callAudioRouter: KumarAudioRouter? = null
+    private var iceRecoveryRunnable: Runnable? = null
+    private var iceRestartInProgress = false
+    private val pendingCallWire = ArrayDeque<String>()
     private val pendingIce = mutableListOf<IceCandidate>()
     private val pendingSignals = mutableListOf<Pair<String, JSONObject>>()
     private val handler = Handler(Looper.getMainLooper())
@@ -778,7 +781,19 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     sendCallSignal("ice", JSONObject().put("candidate", candidate.sdp).put("mid", candidate.sdpMid).put("mline", candidate.sdpMLineIndex))
                 },
                 onRemoteVideo = { track -> handler.post { callScreen?.attachRemote(track) } },
-                onState = { state -> handler.post { callScreen?.setCallStatus(state.name) } },
+                onState = { state -> handler.post {
+                    callScreen?.setCallStatus(state.name)
+                    when (state) {
+                        PeerConnection.PeerConnectionState.CONNECTED -> {
+                            iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
+                            iceRecoveryRunnable = null
+                            iceRestartInProgress = false
+                        }
+                        PeerConnection.PeerConnectionState.DISCONNECTED -> scheduleIceRecovery(false)
+                        PeerConnection.PeerConnectionState.FAILED -> scheduleIceRecovery(true)
+                        else -> Unit
+                    }
+                } },
                 onError = { message -> handler.post { toast(message) } }
             )
         } catch (e: Exception) {
@@ -805,6 +820,37 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val queued = pendingSignals.toList()
         pendingSignals.clear()
         queued.forEach { handleCallSignal(it.first, it.second) }
+    }
+
+    private fun scheduleIceRecovery(immediate: Boolean) {
+        if (!callInitiator || activeCallId == null || iceRestartInProgress) return
+        iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
+        val task = Runnable {
+            iceRecoveryRunnable = null
+            restartCallIce()
+        }
+        iceRecoveryRunnable = task
+        handler.postDelayed(task, if (immediate) 0L else 3500L)
+    }
+
+    private fun restartCallIce() {
+        if (!callInitiator || activeCallId == null || iceRestartInProgress || socket == null) return
+        iceRestartInProgress = true
+        callEngine?.createIceRestartOffer { offer ->
+            if (offer == null) {
+                iceRestartInProgress = false
+                return@createIceRestartOffer
+            }
+            sendCallSignal("offer", JSONObject().put("sdp", offer.description).put("type", offer.type.canonicalForm()))
+        } ?: run { iceRestartInProgress = false }
+    }
+
+    private fun flushPendingCallWire() {
+        val ws = socket ?: return
+        while (pendingCallWire.isNotEmpty()) {
+            if (!ws.send(pendingCallWire.first())) break
+            pendingCallWire.removeFirst()
+        }
     }
 
     private fun createCallOffer() {
@@ -844,7 +890,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun sendCallSignal(kind: String, data: JSONObject) {
         val id = activeCallId ?: return
-        socket?.send(JSONObject().put("t", "call_signal").put("call_id", id).put("kind", kind).put("data", data).toString())
+        val wire = JSONObject().put("t", "call_signal").put("call_id", id).put("kind", kind).put("data", data).toString()
+        val ws = socket
+        if (ws == null || !ws.send(wire)) {
+            if (pendingCallWire.size >= 256) pendingCallWire.removeFirst()
+            pendingCallWire.addLast(wire)
+        }
     }
 
     private fun finishCall(notify: Boolean) {
@@ -862,6 +913,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         pendingSignals.clear()
         remoteSdpReady = false
         callInitiator = false
+        iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
+        iceRecoveryRunnable = null
+        iceRestartInProgress = false
+        pendingCallWire.clear()
     }
 
     private fun connectRealtime() {
@@ -900,6 +955,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
                             socketConnecting = false
                             reconnectDelay = 2500L
+                            handler.post {
+                                if (socket === webSocket) {
+                                    flushPendingCallWire()
+                                    if (activeCallId != null && callInitiator) scheduleIceRecovery(true)
+                                    loadCurrentScreen()
+                                }
+                            }
                         }
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             try {
@@ -908,14 +970,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             } catch (_: Exception) {}
                         }
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                            socket = null
-                            socketConnecting = false
-                            scheduleReconnect()
+                            handler.post {
+                                if (socket === webSocket) socket = null
+                                socketConnecting = false
+                                if (activeCallId != null) callScreen?.setCallStatus("СВЯЗЬ ПОТЕРЯНА • ВОССТАНАВЛИВАЮ")
+                                scheduleReconnect()
+                            }
                         }
                         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                            socket = null
-                            socketConnecting = false
-                            scheduleReconnect()
+                            handler.post {
+                                if (socket === webSocket) socket = null
+                                socketConnecting = false
+                                if (activeCallId != null) callScreen?.setCallStatus("ПЕРЕПОДКЛЮЧЕНИЕ…")
+                                scheduleReconnect()
+                            }
                         }
                     })
                 }

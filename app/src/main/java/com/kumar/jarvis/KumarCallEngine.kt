@@ -172,6 +172,21 @@ class KumarCallEngine(
         }, MediaConstraints())
     }
 
+    fun createIceRestartOffer(callback: (SessionDescription?) -> Unit) {
+        if (closed) { callback(null); return }
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+        }
+        peer.createOffer(object : SdpObserver {
+            override fun onCreateSuccess(desc: SessionDescription) {
+                peer.setLocalDescription(simpleObserver(callback), desc)
+            }
+            override fun onSetSuccess() {}
+            override fun onCreateFailure(error: String) { onError(error); callback(null) }
+            override fun onSetFailure(error: String) { onError(error); callback(null) }
+        }, constraints)
+    }
+
     fun createAnswer(callback: (SessionDescription?) -> Unit) {
         peer.createAnswer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription) {
