@@ -99,8 +99,8 @@ object Actions {
             "timer" -> isNumber(a, "seconds") && a.optLong("seconds") in 1L..86400L
             "media" -> a.optString("command", "play_pause") in setOf("play", "pause", "play_pause", "next", "previous")
             "volume" -> when {
-                isNumber(a, "percent") -> a.optInt("percent") in 0..100
-                isNumber(a, "delta") -> a.optInt("delta") in -100..100
+                a.has("percent") -> isNumber(a, "percent") && a.optInt("percent") in 0..100
+                a.has("delta") -> isNumber(a, "delta") && a.optInt("delta") in -100..100
                 else -> a.optString("dir", "up") in setOf("up", "down")
             }
             "flashlight" -> !a.has("on") || a.opt("on") is Boolean
@@ -137,7 +137,7 @@ object Actions {
                 "call" -> call(ctx, a.optString("number"), a.optString("contact"))
                 "sms" -> sms(ctx, a.optString("to"), a.optString("text"))
                 "open_chat" -> openChat(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"))
-                "messenger_message" -> messengerMessage(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"), a.optString("text"), a.optBoolean("send", false))
+                "messenger_message" -> messengerMessage(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"), a.optString("text"))
                 "messenger_call" -> messengerCall(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"))
                 "alarm" -> {
                     val i = Intent(AlarmClock.ACTION_SET_ALARM)
@@ -292,7 +292,7 @@ object Actions {
     }
 
     /** Сообщения всегда только подготавливаются. Никакой флаг от модели не может нажать «Отправить». */
-    private fun messengerMessage(ctx: Context, app: String, contact: String, phone: String, username: String, text: String, send: Boolean = false): String {
+    private fun messengerMessage(ctx: Context, app: String, contact: String, phone: String, username: String, text: String): String {
         if (text.isBlank()) return "не услышал текст сообщения"
         val p = messengerPackage(normalize(app)) ?: return "укажи WhatsApp, Telegram или Viber"
         val number = resolveNumber(ctx, contact, phone)
