@@ -187,6 +187,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callService?.setSignalingListener { event ->
             handler.post { handleRealtimeEvent(event, fromCallService = true) }
         }
+        callService?.setCallInitiator(callInitiator)
         callService?.setActiveCall(id, base, token)
     }
 
@@ -832,8 +833,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 return@callRequest
             }
             activeCallId = call.optString("id")
-            syncActiveCallWithService()
             callInitiator = true
+            syncActiveCallWithService()
             armCallSetupTimeout()
             createCallMedia(call.optJSONArray("ice_servers"), video)
         }
@@ -976,7 +977,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun restartCallIce() {
-        if (!callInitiator || activeCallId == null || iceRestartInProgress || socket == null) return
+        if (!callInitiator || activeCallId == null || iceRestartInProgress) return
+        callService?.let {
+            iceRestartInProgress = true
+            it.restartIce()
+            return
+        }
+        if (socket == null) return
         iceRestartInProgress = true
         callSession?.createIceRestartOffer { offer ->
             if (offer == null) {
@@ -1206,8 +1213,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                                         return@callRequest
                                     }
                                     activeCallId = id
-                                    syncActiveCallWithService()
                                     callInitiator = false
+                                    syncActiveCallWithService()
                                     armCallSetupTimeout()
                                     createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
                                 }
