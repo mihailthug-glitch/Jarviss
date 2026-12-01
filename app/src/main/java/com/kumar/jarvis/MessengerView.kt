@@ -184,6 +184,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL)
             ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
         if (!base.startsWith("https://")) return
+        callService?.setSignalingListener { event ->
+            handler.post { handleRealtimeEvent(event, fromCallService = true) }
+        }
         callService?.setActiveCall(id, base, token)
     }
 
@@ -1028,6 +1031,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun sendCallSignal(kind: String, data: JSONObject) {
+        if (activeCallId == null) return
+        val service = callService
+        if (service != null) {
+            service.sendCallSignal(kind, data)
+            return
+        }
         val id = activeCallId ?: return
         val wire = JSONObject().put("t", "call_signal").put("call_id", id).put("kind", kind).put("data", data).toString()
         val ws = socket
@@ -1039,6 +1048,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun finishCall(notify: Boolean) {
         val id = activeCallId
+        callService?.setSignalingListener(null)
         stopCallForeground()
         activeCallId = null
         callConnected = false
@@ -1164,7 +1174,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun handleRealtimeEvent(event: JSONObject) {
+    private fun handleRealtimeEvent(event: JSONObject, fromCallService: Boolean = false) {
         when (event.optString("t")) {
             "hello" -> reconnectDelay = 2500L
             "call_invite" -> {
@@ -1205,16 +1215,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 }
             }
             "call_joined" -> {
+                if (activeCallId != null && !fromCallService) return
                 if (callInitiator && event.optString("call_id") == activeCallId) createCallOffer()
             }
             "call_signal" -> {
+                if (activeCallId != null && !fromCallService) return
                 if (event.optString("call_id") == activeCallId)
                     handleCallSignal(event.optString("kind"), event.optJSONObject("data") ?: JSONObject())
             }
             "call_left", "call_ended" -> {
+                if (activeCallId != null && !fromCallService) return
                 if (event.optString("call_id") == activeCallId) finishCall(false)
             }
-            "call_error" -> toast(event.optString("msg", "Ошибка звонка."))
+            "call_error" -> {
+                if (activeCallId != null && !fromCallService) return
+                toast(event.optString("msg", "Ошибка звонка."))
+            }
             "invalidate", "read", "typing", "conversation" -> {
                 val cid = event.optString("conv_id")
                 if (activeConvId != null && (cid.isBlank() || cid == activeConvId)) loadMessages(silent = true)
