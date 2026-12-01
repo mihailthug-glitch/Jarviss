@@ -6,13 +6,7 @@ import org.webrtc.PeerConnection
 import org.webrtc.SessionDescription
 import org.webrtc.VideoTrack
 
-/**
- * Owns one complete local WebRTC media session.
- *
- * MessengerView talks to this boundary instead of owning PeerConnection resources directly.
- * The class intentionally has no Activity/View references so it can be transferred to
- * KumarCallService in the next lifecycle refactor without changing signalling consumers.
- */
+/** Owns one WebRTC media session and allows its lifecycle callbacks to move to the foreground service. */
 class KumarCallSession(
     context: Context,
     iceServers: List<PeerConnection.IceServer>,
@@ -22,15 +16,24 @@ class KumarCallSession(
     onError: (String) -> Unit
 ) {
     @Volatile private var localIceListener: ((IceCandidate) -> Unit)? = onLocalIce
+    @Volatile private var remoteVideoListener: ((VideoTrack) -> Unit)? = onRemoteVideo
+    @Volatile private var stateListener: ((PeerConnection.PeerConnectionState) -> Unit)? = onState
+    @Volatile private var errorListener: ((String) -> Unit)? = onError
+    @Volatile var currentPeerState: PeerConnection.PeerConnectionState = PeerConnection.PeerConnectionState.NEW
+        private set
+
     private val media = KumarCallEngine(
         context = context,
         iceServers = iceServers,
         onLocalIce = { candidate -> localIceListener?.invoke(candidate) },
-        onRemoteVideo = onRemoteVideo,
-        onState = onState,
-        onError = onError
+        onRemoteVideo = { track -> remoteVideoListener?.invoke(track) },
+        onState = { state ->
+            currentPeerState = state
+            stateListener?.invoke(state)
+        },
+        onError = { message -> errorListener?.invoke(message) }
     )
-    private var closed = false
+    @Volatile private var closed = false
 
     val eglContext get() = media.eglContext
     val localVideoTrack get() = media.localVideoTrack
@@ -39,7 +42,17 @@ class KumarCallSession(
     val isAdaptiveVideoEnabled get() = !closed && media.isAdaptiveVideoEnabled
     val networkDiagnostics get() = if (closed) "СЕТЬ • ЗВОНОК ЗАВЕРШЁН" else media.currentNetworkDiagnostics
 
-    /** Rebinds ICE delivery to the foreground service after the session is adopted. */
+    /** Rebind callbacks when a session created by MessengerView is adopted by KumarCallService. */
+    fun setEventListeners(
+        onRemoteVideo: ((VideoTrack) -> Unit)?,
+        onState: ((PeerConnection.PeerConnectionState) -> Unit)?,
+        onError: ((String) -> Unit)?
+    ) {
+        remoteVideoListener = onRemoteVideo
+        stateListener = onState
+        errorListener = onError
+    }
+
     fun setLocalIceListener(listener: ((IceCandidate) -> Unit)?) {
         localIceListener = listener
     }
@@ -71,6 +84,9 @@ class KumarCallSession(
         if (closed) return
         closed = true
         localIceListener = null
+        remoteVideoListener = null
+        stateListener = null
+        errorListener = null
         media.close()
     }
 }
