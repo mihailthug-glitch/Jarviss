@@ -71,10 +71,10 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
     private fun ensureCallChannel(): String {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            manager.getNotificationChannel(CALL_CHANNEL_ID) == null
+            manager.getNotificationChannel(KUMAR_CALL_CHANNEL_ID) == null
         ) {
             val channel = NotificationChannel(
-                CALL_CHANNEL_ID,
+                KUMAR_CALL_CHANNEL_ID,
                 "Входящие звонки Kumar",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
@@ -84,13 +84,14 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
             }
             manager.createNotificationChannel(channel)
         }
-        return CALL_CHANNEL_ID
+        return KUMAR_CALL_CHANNEL_ID
     }
 
     companion object {
         private const val PREFS = "kumar_fcm"
         private const val KEY_TOKEN = "registration_token"
         private const val KEY_UPDATED_AT = "registration_token_updated_at"
+        private const val KUMAR_CALL_CHANNEL_ID = "kumar_incoming_calls"
 
         const val EXTRA_CALL_ID = "kumar.push.call_id"
         const val EXTRA_CONVERSATION_ID = "kumar.push.conv_id"
