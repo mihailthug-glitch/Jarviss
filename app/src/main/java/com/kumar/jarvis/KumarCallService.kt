@@ -230,6 +230,7 @@ class KumarCallService : Service() {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
                             cancelServiceCallSetupTimeout()
                             iceRestartInProgress = false
+                            cancelIceRestartTimeout()
                             serviceIceRecoveryTask?.let(handler::removeCallbacks)
                             serviceIceRecoveryTask = null
                         }
