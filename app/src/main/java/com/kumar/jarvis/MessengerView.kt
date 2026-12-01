@@ -297,6 +297,21 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    fun handleIncomingCallPush(intent: Intent?) {
+        if (intent?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) != true) return
+        val callId = intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_CALL_ID).orEmpty()
+        if (callId.isBlank()) return
+        val event = JSONObject()
+            .put("t", "call_invite")
+            .put("call_id", callId)
+            .put("conv_id", intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_CONVERSATION_ID).orEmpty())
+            .put("caller_name", intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_CALLER_NAME).orEmpty())
+            .put("video", intent.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_VIDEO, false))
+            .put("replayed", true)
+        handleRealtimeEvent(event)
+        intent.removeExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH)
+    }
+
     fun setScreenVisible(visible: Boolean) {
         if (screenVisible == visible) return
         screenVisible = visible
