@@ -15,6 +15,8 @@ class KumarCallService : Service() {
     companion object {
         const val ACTION_START_VOICE = "com.kumar.jarvis.call.START_VOICE"
         const val ACTION_START_VIDEO = "com.kumar.jarvis.call.START_VIDEO"
+        const val ACTION_HANGUP = "com.kumar.jarvis.call.HANGUP"
+        const val ACTION_HANGUP_EVENT = "com.kumar.jarvis.call.HANGUP_EVENT"
         private const val CHANNEL_ID = "kumar_calls"
         private const val NOTIFICATION_ID = 42
     }
@@ -23,6 +25,10 @@ class KumarCallService : Service() {
         when (intent?.action) {
             ACTION_START_VOICE, ACTION_START_VIDEO -> {
                 startCallNotification(intent.action == ACTION_START_VIDEO)
+                return START_NOT_STICKY
+            }
+            ACTION_HANGUP -> {
+                sendBroadcast(Intent(ACTION_HANGUP_EVENT).setPackage(packageName))
                 return START_NOT_STICKY
             }
             else -> {
@@ -44,12 +50,24 @@ class KumarCallService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val hangupIntent = PendingIntent.getService(
+            this, NOTIFICATION_ID + 1,
+            Intent(this, KumarCallService::class.java).setAction(ACTION_HANGUP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.sym_call_incoming)
             .setContentTitle(if (video) "Видеозвонок Kumar активен" else "Звонок Kumar активен")
             .setContentText("Нажми, чтобы вернуться к управлению звонком")
             .setCategory(Notification.CATEGORY_CALL)
             .setContentIntent(openApp)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    "Завершить",
+                    hangupIntent
+                ).build()
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()

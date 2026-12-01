@@ -4,6 +4,8 @@ import android.app.AlertDialog
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.Intent
 import android.media.AudioManager
 import android.content.res.Configuration
@@ -81,6 +83,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var messagesScroll: ScrollView? = null
     private var chatInput: EditText? = null
     private var screenVisible = false
+    private val callActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == KumarCallService.ACTION_HANGUP_EVENT && activeCallId != null) {
+                finishCall(true)
+                toast("Звонок завершён из уведомления.")
+            }
+        }
+    }
+    private var callActionReceiverRegistered = false
     private var socket: WebSocket? = null
     private var socketConnecting = false
     private var reconnectDelay = 2500L
@@ -137,7 +148,25 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     init {
         build()
+        try {
+            val filter = IntentFilter(KumarCallService.ACTION_HANGUP_EVENT)
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                ctx.registerReceiver(callActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                ctx.registerReceiver(callActionReceiver, filter)
+            }
+            callActionReceiverRegistered = true
+        } catch (_: Exception) { }
         checkServer()
+    }
+
+    override fun onDetachedFromWindow() {
+        if (callActionReceiverRegistered) {
+            try { ctx.unregisterReceiver(callActionReceiver) } catch (_: Exception) { }
+            callActionReceiverRegistered = false
+        }
+        super.onDetachedFromWindow()
     }
 
     fun palette() = pal
@@ -160,8 +189,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             connectRealtime()
             startFallbackRefresh()
         } else {
-            // Keep signalling alive while a call is active, even when the user switches tabs.
-            if (activeCallId == null) stopRealtime()
+            // Messenger remains attached to the main activity. Keep realtime alive while
+            // another in-app tab is selected so incoming calls can still be surfaced.
+            // Android background delivery after the process is stopped requires push (FCM).
             stopFallbackRefresh()
         }
     }
