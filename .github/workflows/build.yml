@@ -1,7 +1,7 @@
 name: Build APK
 on:
   push:
-    branches: [main, security-diamond-ui]
+    branches: [main, security-diamond-ui, kumar-phase3-webrtc-calls]
   pull_request:
   workflow_dispatch:
 
