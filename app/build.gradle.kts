@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("com.google.gms.google-services")
 }
 
 val releaseStoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
@@ -45,8 +46,9 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-
 dependencies {
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.getstream:stream-webrtc-android:1.3.10")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
