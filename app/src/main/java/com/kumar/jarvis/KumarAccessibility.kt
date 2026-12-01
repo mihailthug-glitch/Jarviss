@@ -15,6 +15,24 @@ class KumarAccessibility : AccessibilityService() {
 
     companion object {
         @Volatile var instance: KumarAccessibility? = null
+        private val protectedAppHints = listOf(
+            "bank", "finance", "wallet", "revolut", "wise", "paypal", "payu", "blik",
+            "bnp", "bnpparibas", "pkobp", "mbank", "m-bank", "ing", "santander",
+            "authenticator", "1password", "bitwarden", "keepass", "monzo", "n26", "bunq"
+        )
+    }
+
+    private fun isProtectedWindow(root: AccessibilityNodeInfo?): Boolean {
+        val pkg = root?.packageName?.toString()?.lowercase().orEmpty()
+        return pkg.isNotBlank() && protectedAppHints.any { pkg.contains(it) }
+    }
+
+    fun isProtectedApp(): Boolean = isProtectedWindow(rootInActiveWindow)
+
+    private fun rejectProtectedAction(): Boolean {
+        if (!isProtectedApp()) return false
+        Bus.log("🛡️ Действие заблокировано в финансовом приложении или аутентификаторе.")
+        return true
     }
 
     override fun onServiceConnected() {
@@ -40,10 +58,7 @@ class KumarAccessibility : AccessibilityService() {
     fun dump(): String {
         val root = rootInActiveWindow ?: return "(экран недоступен)"
         val pkg = root.packageName?.toString()?.lowercase().orEmpty()
-        val privateHints = listOf("bank", "finance", "wallet", "revolut", "wise", "paypal",
-            "bnp", "pkobp", "mbank", "m-bank", "ing", "santander", "authenticator",
-            "1password", "bitwarden", "keepass")
-        if (privateHints.any { pkg.contains(it) }) return "(защищённое приложение: данные экрана не передаются)"
+        if (isProtectedWindow(root)) return "(защищённое приложение: данные экрана не передаются и управление заблокировано)"
         val sb = StringBuilder().append("Приложение: ").append(pkg).append('\n')
         fun walk(n: AccessibilityNodeInfo?) {
             if (n == null || sb.length > 1800) return
@@ -62,6 +77,7 @@ class KumarAccessibility : AccessibilityService() {
     }
 
     fun click(text: String): Boolean {
+        if (rejectProtectedAction()) return false
         val root = rootInActiveWindow ?: return false
         val nodes = root.findAccessibilityNodeInfosByText(text)
         val target = nodes.firstOrNull { it.isVisibleToUser } ?: return false
@@ -84,16 +100,26 @@ class KumarAccessibility : AccessibilityService() {
     }
 
     fun typeText(text: String): Boolean {
+        if (rejectProtectedAction()) return false
         val root = rootInActiveWindow ?: return false
         val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root) ?: return false
+        if (node.isPassword) {
+            Bus.log("🛡️ Ввод в поле пароля заблокирован.")
+            return false
+        }
         val b = Bundle()
         b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
     }
 
     fun enter(): Boolean {
+        if (rejectProtectedAction()) return false
         val root = rootInActiveWindow ?: return false
         val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root) ?: return false
+        if (node.isPassword) {
+            Bus.log("🛡️ Отправка формы из поля пароля заблокирована.")
+            return false
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
