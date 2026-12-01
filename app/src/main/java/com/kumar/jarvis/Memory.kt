@@ -42,9 +42,23 @@ object Memory {
         val legacy = file(ctx)
         if (!legacy.exists()) return empty()
         return try {
-            val raw = legacy.readText()
-            val value = parse(raw)
-            SecretStore.put(ctx, raw, ENCRYPTED_FIELD)
+            val value = parse(legacy.readText())
+            val facts = value.optJSONArray("facts") ?: JSONArray()
+            val safeFacts = (0 until facts.length()).map { facts.optString(it) }
+                .filter { it.length in 3..200 && !isSensitive(it) }
+            val turns = value.optJSONArray("turns") ?: JSONArray()
+            val safeTurns = JSONArray()
+            for (i in 0 until turns.length()) {
+                val turn = turns.optJSONArray(i) ?: continue
+                val user = turn.optString(0)
+                val answer = turn.optString(1)
+                if (user.isNotBlank() && answer.isNotBlank() && !isSensitive(user) && !isSensitive(answer)) {
+                    safeTurns.put(JSONArray().put(user.take(160)).put(answer.take(220)))
+                }
+            }
+            value.put("facts", JSONArray(safeFacts.takeLast(MAX_FACTS)))
+            value.put("turns", JSONArray((0 until safeTurns.length()).map { safeTurns.getJSONArray(it) }.takeLast(MAX_TURNS)))
+            SecretStore.put(ctx, value.toString(), ENCRYPTED_FIELD)
             legacy.delete()
             value
         } catch (_: Exception) {
