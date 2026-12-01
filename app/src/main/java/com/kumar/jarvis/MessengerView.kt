@@ -774,7 +774,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 ice.add(builder.createIceServer())
             }
         }
-        callAudioRouter = KumarAudioRouter(ctx).also { it.start() }
+        var restoreMicAfterFocus = false
+        callAudioRouter = KumarAudioRouter(ctx) { hasFocus ->
+            handler.post {
+                if (!hasFocus) {
+                    restoreMicAfterFocus = callEngine?.isMicrophoneEnabled == true
+                    callEngine?.setMicrophoneEnabled(false)
+                    callScreen?.setMicrophoneEnabled(false)
+                } else if (restoreMicAfterFocus) {
+                    callEngine?.setMicrophoneEnabled(true)
+                    callScreen?.setMicrophoneEnabled(true)
+                    restoreMicAfterFocus = false
+                }
+            }
+        }.also { it.start() }
         val engine = try {
             KumarCallEngine(ctx, ice,
                 onLocalIce = { candidate ->

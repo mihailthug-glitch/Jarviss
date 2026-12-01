@@ -6,6 +6,9 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -38,6 +41,18 @@ class KumarCallScreen(
     private lateinit var qualityButton: TextView
     private lateinit var adaptiveButton: TextView
     private val status: TextView
+    private val timerHandler = Handler(Looper.getMainLooper())
+    private var connectedAt = 0L
+    private val callTimer = object : Runnable {
+        override fun run() {
+            if (connectedAt == 0L) return
+            val elapsed = ((SystemClock.elapsedRealtime() - connectedAt) / 1000L).coerceAtLeast(0L)
+            val minutes = elapsed / 60L
+            val seconds = elapsed % 60L
+            status.text = "РАЗГОВОР • %02d:%02d".format(minutes, seconds)
+            timerHandler.postDelayed(this, 1000L)
+        }
+    }
     private var micOn = true
     private var cameraOn = false
     private var remoteTrack: VideoTrack? = null
@@ -137,7 +152,13 @@ class KumarCallScreen(
         })
     }
 
-    fun setCallStatus(value: String) { status.text = value.uppercase() }
+    fun setCallStatus(value: String) {
+        status.text = value.uppercase()
+        if (value.equals("CONNECTED", ignoreCase = true) && connectedAt == 0L) {
+            connectedAt = SystemClock.elapsedRealtime()
+            timerHandler.post(callTimer)
+        }
+    }
     fun setMicrophoneEnabled(enabled: Boolean) {
         micOn = enabled
         micButton.text = if (enabled) "🎙\nМИКРОФОН ВКЛ" else "🔇\nМИКРОФОН ВЫКЛ"
@@ -159,6 +180,8 @@ class KumarCallScreen(
         track?.addSink(localRenderer)
     }
     fun release() {
+        connectedAt = 0L
+        timerHandler.removeCallbacks(callTimer)
         remoteTrack?.removeSink(remoteRenderer)
         localTrack?.removeSink(localRenderer)
         remoteTrack = null
