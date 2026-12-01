@@ -353,7 +353,7 @@ class KumarCallEngine(
         }
         peer.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription) {
-                peer.setLocalDescription(simpleObserver(callback), desc)
+                peer.setLocalDescription(simpleObserver(callback, desc), desc)
             }
             override fun onSetSuccess() {}
             override fun onCreateFailure(error: String) { onError(error); callback(null) }
@@ -364,7 +364,7 @@ class KumarCallEngine(
     fun createAnswer(callback: (SessionDescription?) -> Unit) {
         peer.createAnswer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription) {
-                peer.setLocalDescription(simpleObserver(callback), desc)
+                peer.setLocalDescription(simpleObserver(callback, desc), desc)
             }
             override fun onSetSuccess() {}
             override fun onCreateFailure(error: String) { onError(error); callback(null) }
