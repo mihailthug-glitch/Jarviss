@@ -47,7 +47,7 @@ object Actions {
     /** Человеческое описание действия для окна диалога. */
     fun describe(a: JSONObject): String = when (a.optString("type")) {
         "open_app" -> "Открываю «${a.optString("name")}»"
-        "call" -> "Звоню: ${a.optString("contact").ifBlank { a.optString("number") }}"
+        "call" -> "Открываю звонилку: ${a.optString("contact").ifBlank { a.optString("number") }}"
         "sms" -> "Готовлю SMS для ${a.optString("to")}"
         "open_chat" -> "Открываю чат в ${a.optString("app")}"
         "messenger_message" -> "Готовлю сообщение в ${a.optString("app")}"
@@ -80,18 +80,30 @@ object Actions {
 
     private fun isNumber(a: JSONObject, key: String): Boolean = a.opt(key) is Number
 
+    private fun validPhone(value: String): Boolean {
+        val phone = value.trim()
+        return phone.length in 3..32 && phone.any { it.isDigit() } &&
+            phone.all { it.isDigit() || it in "+(). -" }
+    }
+
+    private fun phoneFieldIsValid(a: JSONObject, key: String): Boolean {
+        val value = a.optString(key).trim()
+        return value.isEmpty() || (a.has(key) && validPhone(value))
+    }
+
     /** Validate every model-produced action again on-device before touching Android APIs. */
     private fun isValidAction(a: JSONObject): Boolean {
         val type = a.optString("type")
         return when (type) {
             "open_app" -> hasText(a, "name", 80)
-            "call" -> (hasText(a, "number", 32) || hasText(a, "contact", 80))
+            "call" -> if (a.has("number") && a.optString("number").isNotBlank()) validPhone(a.optString("number"))
+                else hasText(a, "contact", 80)
             "sms" -> hasText(a, "to", 80) && hasText(a, "text", 1000)
-            "open_chat" -> hasText(a, "app", 20) &&
+            "open_chat" -> hasText(a, "app", 20) && phoneFieldIsValid(a, "phone") &&
                 (hasText(a, "contact", 80) || hasText(a, "phone", 32) || hasText(a, "username", 64))
-            "messenger_message" -> hasText(a, "app", 20) && hasText(a, "text", 1000) &&
+            "messenger_message" -> hasText(a, "app", 20) && hasText(a, "text", 1000) && phoneFieldIsValid(a, "phone") &&
                 (hasText(a, "contact", 80) || hasText(a, "phone", 32) || hasText(a, "username", 64))
-            "messenger_call" -> hasText(a, "app", 20) &&
+            "messenger_call" -> hasText(a, "app", 20) && phoneFieldIsValid(a, "phone") &&
                 (hasText(a, "contact", 80) || hasText(a, "phone", 32) || hasText(a, "username", 64))
             "alarm" -> isNumber(a, "hour") && a.optInt("hour") in 0..23 &&
                 isNumber(a, "minute") && a.optInt("minute") in 0..59 &&
