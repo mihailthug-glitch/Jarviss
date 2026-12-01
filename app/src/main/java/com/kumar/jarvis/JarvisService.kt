@@ -132,8 +132,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 val wake = WAKE.find(heard)
                 if (wake != null) {
                     val command = heard.substring(wake.range.last + 1).trim(' ', ',', '.', '!', '?', ':')
-                    // Wait for a final result when the recognizer has heard only the wake word.
-                    if (command.isNotBlank() || finalResult) {
+                    // Execute a new command only after a final result, never from a truncated partial transcript.
+                    if (finalResult) {
                         Bus.log(if (command.isBlank()) "Перебил ответ словом активации" else "Перебил ответ новой командой: $command")
                         interruptSpeechForCommand()
                         handle(listOf(heard))
