@@ -107,11 +107,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var callInitiator = false
     private var remoteSdpReady = false
     private var callSession: KumarCallSession? = null
+    private var callUiListener: KumarCallUiListener? = null
     private var callService: KumarCallService.LocalBinder? = null
     private val callServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             callService = service as? KumarCallService.LocalBinder
             callSession?.let { callService?.adoptSession(it) }
+            callUiListener?.let { callService?.setCallUiListener(it) }
             syncActiveCallWithService()
         }
         override fun onServiceDisconnected(name: ComponentName?) { callService = null }
@@ -214,12 +216,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         registerCallActionReceiver()
+        callUiListener?.let { callService?.setCallUiListener(it) }
     }
 
     override fun onDetachedFromWindow() {
         // Keep the receiver alive while a call is active: tab navigation detaches this view,
         // but the foreground call notification must still be able to end the session.
         if (activeCallId == null) unregisterCallActionReceiver()
+        callService?.setCallUiListener(null)
         super.onDetachedFromWindow()
     }
 
@@ -913,27 +917,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 }
             }
         }.also { it.start() }
+        val uiListener = object : KumarCallUiListener {
+            override fun onRemoteVideo(track: org.webrtc.VideoTrack) {
+                handler.post { callScreen?.attachRemote(track) }
+            }
+            override fun onPeerState(state: PeerConnection.PeerConnectionState) {
+                handler.post { handleCallPeerState(state) }
+            }
+            override fun onCallError(message: String) {
+                handler.post { toast(message) }
+            }
+        }
+        callUiListener = uiListener
+        callService?.setCallUiListener(uiListener)
         val session = try {
-            KumarCallSession(ctx, ice,
+            callService?.createSession(ice) ?: KumarCallSession(ctx, ice,
                 onLocalIce = { candidate ->
                     sendCallSignal("ice", JSONObject().put("candidate", candidate.sdp).put("mid", candidate.sdpMid).put("mline", candidate.sdpMLineIndex))
                 },
                 onRemoteVideo = { track -> handler.post { callScreen?.attachRemote(track) } },
-                onState = { state -> handler.post {
-                    callScreen?.setCallStatus(state.name)
-                    when (state) {
-                        PeerConnection.PeerConnectionState.CONNECTED -> {
-                            callConnected = true
-                            iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
-                            iceRecoveryRunnable = null
-                            iceRestartInProgress = false
-                            cancelCallSetupTimeout()
-                        }
-                        PeerConnection.PeerConnectionState.DISCONNECTED -> scheduleIceRecovery(false)
-                        PeerConnection.PeerConnectionState.FAILED -> scheduleIceRecovery(true)
-                        else -> Unit
-                    }
-                } },
+                onState = { state -> handler.post { handleCallPeerState(state) } },
                 onError = { message -> handler.post { toast(message) } }
             )
         } catch (e: Exception) {
@@ -942,7 +945,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             return
         }
         callSession = session
-        callService?.adoptSession(session)
+        if (callService == null) callService?.adoptSession(session)
         callScreen = KumarCallScreen(ctx, session.eglContext,
             onMic = { session.setMicrophoneEnabled(it) },
             onCamera = { session.setCameraEnabled(it) },
@@ -963,6 +966,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val queued = pendingSignals.toList()
         pendingSignals.clear()
         queued.forEach { handleCallSignal(it.first, it.second) }
+    }
+
+    private fun handleCallPeerState(state: PeerConnection.PeerConnectionState) {
+        callScreen?.setCallStatus(state.name)
+        when (state) {
+            PeerConnection.PeerConnectionState.CONNECTED -> {
+                callConnected = true
+                iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
+                iceRecoveryRunnable = null
+                iceRestartInProgress = false
+                cancelCallSetupTimeout()
+            }
+            PeerConnection.PeerConnectionState.DISCONNECTED -> if (callService == null) scheduleIceRecovery(false)
+            PeerConnection.PeerConnectionState.FAILED -> if (callService == null) scheduleIceRecovery(true)
+            else -> Unit
+        }
     }
 
     private fun scheduleIceRecovery(immediate: Boolean) {
