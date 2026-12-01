@@ -84,7 +84,13 @@ class KumarCallEngine(
             .setVideoEncoderFactory(org.webrtc.DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(org.webrtc.DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()
-        val audioConstraints = MediaConstraints()
+        val audioConstraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googTypingNoiseDetection", "true"))
+        }
         audioSource = factory.createAudioSource(audioConstraints)
         audioTrack = factory.createAudioTrack("kumar-audio", audioSource)
         videoSource = factory.createVideoSource(false)

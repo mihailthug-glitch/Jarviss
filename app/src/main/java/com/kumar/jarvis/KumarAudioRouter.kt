@@ -50,7 +50,9 @@ class KumarAudioRouter(context: Context) {
                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                     it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
                     it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE ||
-                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
             }
             if (devices.isNotEmpty()) {
                 val current = audio.communicationDevice?.id
@@ -71,7 +73,7 @@ class KumarAudioRouter(context: Context) {
         AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "ТЕЛЕФОН"
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "ГРОМКАЯ СВЯЗЬ"
         AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "BLUETOOTH"
-        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "НАУШНИКИ"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET -> "НАУШНИКИ"
         else -> "АУДИО"
     }
 
