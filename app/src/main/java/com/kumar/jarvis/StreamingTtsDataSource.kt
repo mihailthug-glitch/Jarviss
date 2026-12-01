@@ -7,6 +7,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -42,6 +43,7 @@ private class StreamingTtsDataSource(
         private val jsonType = "application/json; charset=utf-8".toMediaType()
     }
 
+    private var call: Call? = null
     private var response: Response? = null
     private var input: InputStream? = null
     private var opened = false
@@ -62,7 +64,9 @@ private class StreamingTtsDataSource(
             .header("Accept", "audio/mpeg")
             .post(body)
             .build()
-        val result = client.newCall(request).execute()
+        val pendingCall = client.newCall(request)
+        call = pendingCall
+        val result = pendingCall.execute()
         if (!result.isSuccessful) {
             val code = result.code
             result.close()
@@ -72,6 +76,10 @@ private class StreamingTtsDataSource(
         if (stream == null) {
             result.close()
             throw IOException("Empty TTS stream")
+        }
+        if (call !== pendingCall) {
+            result.close()
+            throw IOException("TTS request cancelled")
         }
         response = result
         input = stream
@@ -93,6 +101,8 @@ private class StreamingTtsDataSource(
 
     override fun close() {
         currentUri = null
+        try { call?.cancel() } catch (_: Exception) { }
+        call = null
         try { input?.close() } finally {
             input = null
             response?.close()

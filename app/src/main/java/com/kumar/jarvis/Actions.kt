@@ -47,7 +47,7 @@ object Actions {
     /** Человеческое описание действия для окна диалога. */
     fun describe(a: JSONObject): String = when (a.optString("type")) {
         "open_app" -> "Открываю «${a.optString("name")}»"
-        "call" -> "Звоню: ${a.optString("contact").ifBlank { a.optString("number") }}"
+        "call" -> "Открываю звонилку: ${a.optString("contact").ifBlank { a.optString("number") }}"
         "sms" -> "Готовлю SMS для ${a.optString("to")}"
         "open_chat" -> "Открываю чат в ${a.optString("app")}"
         "messenger_message" -> "Готовлю сообщение в ${a.optString("app")}"
@@ -73,8 +73,69 @@ object Actions {
         else -> "Выполняю команду"
     }
 
+    private fun hasText(a: JSONObject, key: String, max: Int): Boolean {
+        val value = a.optString(key).trim()
+        return value.isNotEmpty() && value.length <= max
+    }
+
+    private fun isNumber(a: JSONObject, key: String): Boolean = a.opt(key) is Number
+
+    private fun validPhone(value: String): Boolean {
+        val phone = value.trim()
+        return phone.length in 3..32 && phone.any { it.isDigit() } &&
+            phone.all { it.isDigit() || it in "+(). -" }
+    }
+
+    private fun phoneFieldIsValid(a: JSONObject, key: String): Boolean {
+        val value = a.optString(key).trim()
+        return value.isEmpty() || (a.has(key) && validPhone(value))
+    }
+
+    /** Validate every model-produced action again on-device before touching Android APIs. */
+    private fun isValidAction(a: JSONObject): Boolean {
+        val type = a.optString("type")
+        return when (type) {
+            "open_app" -> hasText(a, "name", 80)
+            "call" -> if (a.has("number") && a.optString("number").isNotBlank()) validPhone(a.optString("number"))
+                else hasText(a, "contact", 80)
+            "sms" -> hasText(a, "to", 80) && hasText(a, "text", 1000)
+            "open_chat" -> hasText(a, "app", 20) && phoneFieldIsValid(a, "phone") &&
+                (hasText(a, "contact", 80) || hasText(a, "phone", 32) || hasText(a, "username", 64))
+            "messenger_message" -> hasText(a, "app", 20) && hasText(a, "text", 1000) && phoneFieldIsValid(a, "phone") &&
+                (hasText(a, "contact", 80) || hasText(a, "phone", 32) || hasText(a, "username", 64))
+            "messenger_call" -> hasText(a, "app", 20) && phoneFieldIsValid(a, "phone") &&
+                (hasText(a, "contact", 80) || hasText(a, "phone", 32) || hasText(a, "username", 64))
+            "alarm" -> isNumber(a, "hour") && a.optInt("hour") in 0..23 &&
+                isNumber(a, "minute") && a.optInt("minute") in 0..59 &&
+                (!a.has("label") || a.optString("label").length <= 100)
+            "timer" -> isNumber(a, "seconds") && a.optLong("seconds") in 1L..86400L
+            "media" -> a.optString("command", "play_pause") in setOf("play", "pause", "play_pause", "next", "previous")
+            "volume" -> when {
+                a.has("percent") -> isNumber(a, "percent") && a.optInt("percent") in 0..100
+                a.has("delta") -> isNumber(a, "delta") && a.optInt("delta") in -100..100
+                else -> a.optString("dir", "up") in setOf("up", "down")
+            }
+            "flashlight" -> !a.has("on") || a.opt("on") is Boolean
+            "lock_screen", "power_menu", "enter", "back", "home", "recents", "notifications" -> true
+            "open_url" -> try {
+                val uri = Uri.parse(a.optString("url"))
+                uri.scheme == "https" && !uri.host.isNullOrBlank() && a.optString("url").length <= 2048
+            } catch (_: Exception) { false }
+            "search" -> hasText(a, "query", 200)
+            "click" -> hasText(a, "text", 100)
+            "type" -> hasText(a, "text", 1000)
+            "scroll" -> a.optString("dir") in setOf("up", "down")
+            "wait" -> isNumber(a, "ms") && a.optLong("ms") in 100L..5000L
+            else -> false
+        }
+    }
+
     fun run(ctx: Context, a: JSONObject): String {
         val type = a.optString("type")
+        if (!isValidAction(a)) {
+            Bus.log("Отклонено небезопасное или некорректное действие: $type")
+            return "действие отклонено: некорректные параметры или неизвестная команда"
+        }
         AssistantCard.action(ctx, describe(a))
         val result = runInternal(ctx, a, type)
         AssistantCard.action(ctx, describe(a) + " — " + result)
@@ -88,7 +149,7 @@ object Actions {
                 "call" -> call(ctx, a.optString("number"), a.optString("contact"))
                 "sms" -> sms(ctx, a.optString("to"), a.optString("text"))
                 "open_chat" -> openChat(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"))
-                "messenger_message" -> messengerMessage(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"), a.optString("text"), a.optBoolean("send", false))
+                "messenger_message" -> messengerMessage(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"), a.optString("text"))
                 "messenger_call" -> messengerCall(ctx, a.optString("app"), a.optString("contact"), a.optString("phone"), a.optString("username"))
                 "alarm" -> {
                     val i = Intent(AlarmClock.ACTION_SET_ALARM)
@@ -242,60 +303,29 @@ object Actions {
         }
     }
 
-    /** Ждём открытия чата и жмём «Отправить» (нужны специальные возможности). */
-    private fun autoSend(text: String, needType: Boolean): Boolean {
-        val acc = KumarAccessibility.instance ?: return false
-        Thread.sleep(2300)
-        if (needType) {
-            var typed = false
-            for (k in 0 until 5) { if (acc.typeText(text)) { typed = true; break }; Thread.sleep(500) }
-            if (!typed) return false
-            Thread.sleep(400)
-        }
-        for (k in 0 until 6) {
-            for (l in listOf("Отправить", "Send")) if (acc.click(l)) return true
-            Thread.sleep(450)
-        }
-        return false
-    }
-
-    private fun autoCall(): Boolean {
-        val acc = KumarAccessibility.instance ?: return false
-        Thread.sleep(2300)
-        val direct = listOf("Голосовой вызов", "Голосовой звонок", "Аудиозвонок", "Бесплатный звонок", "Voice call", "Позвонить", "Call")
-        for (k in 0 until 4) {
-            for (l in direct) if (acc.click(l)) { Thread.sleep(900); acc.click("Позвонить"); return true }
-            Thread.sleep(450)
-        }
-        for (menu in listOf("Ещё", "More options", "Ещё параметры")) {
-            if (acc.click(menu)) {
-                Thread.sleep(600)
-                for (l in listOf("Позвонить", "Call", "Голосовой вызов")) if (acc.click(l)) return true
-            }
-        }
-        return false
-    }
-
-    private fun messengerMessage(ctx: Context, app: String, contact: String, phone: String, username: String, text: String, send: Boolean = false): String {
+    /** Сообщения всегда только подготавливаются. Никакой флаг от модели не может нажать «Отправить». */
+    private fun messengerMessage(ctx: Context, app: String, contact: String, phone: String, username: String, text: String): String {
         if (text.isBlank()) return "не услышал текст сообщения"
         val p = messengerPackage(normalize(app)) ?: return "укажи WhatsApp, Telegram или Viber"
         val number = resolveNumber(ctx, contact, phone)
         val user = username.trim().removePrefix("@")
         val uri = chatUri(p, number, user, text)
-            ?: return "не нашёл номер контакта «$contact»: проверь имя в контактах и доступ к контактам"
-        try { launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(p)) }
-        catch (_: Exception) { return "не смог открыть $app: приложение не установлено или не поддерживает ссылку" }
-        val prefilled = p == "com.whatsapp"
-        if (!send) return if (prefilled) "сообщение подготовлено в $app для $contact. Проверь и нажми отправить." else "открыл чат $app. Введи текст и отправь сам."
-        if (KumarAccessibility.instance == null) return "сообщение подготовлено, но для автоотправки включи специальные возможности. Нажми отправить сам."
-        return if (autoSend(text, !prefilled)) "отправил в $app: $contact" else "чат открыт, но кнопку отправки не нашёл. Нажми отправить сам."
+            ?: return "не нашёл номер или username контакта «$contact»: проверь контакт и разрешения"
+        return try {
+            launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(p))
+            if (p == "com.whatsapp") "сообщение подготовлено в $app для $contact. Проверь и нажми отправить."
+            else "чат открыт в $app. Проверь текст и отправь сообщение вручную."
+        } catch (_: Exception) {
+            "не смог открыть $app: приложение не установлено или не поддерживает ссылку"
+        }
     }
 
+    /** Звонок в мессенджере только открывает чат. Нажатие кнопки вызова остаётся за человеком. */
     private fun messengerCall(ctx: Context, app: String, contact: String, phone: String, username: String): String {
         val opened = openChat(ctx, app, contact, phone, username)
-        if (!opened.startsWith("открываю")) return opened
-        if (KumarAccessibility.instance == null) return "$opened. Для автозвонка включи специальные возможности, пока нажми кнопку вызова сам."
-        return if (autoCall()) "звоню $contact в $app" else "чат открыт, но кнопку звонка не нашёл. Нажми её сам."
+        return if (opened.startsWith("открываю")) {
+            "$opened. Чтобы позвонить, нажми кнопку вызова самостоятельно."
+        } else opened
     }
 
     private fun media(ctx: Context, command: String): String {
@@ -334,9 +364,8 @@ object Actions {
         val num = if (number.isNotBlank()) number else findNumber(ctx, contact)
             ?: return "контакт не найден или не выдан доступ к контактам"
         val uri = Uri.parse("tel:" + Uri.encode(num))
-        val granted = ctx.checkSelfPermission(android.Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-        launch(ctx, Intent(if (granted) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri))
-        return if (granted) "звоню $num" else "открыт номер $num. Нажми вызов (разреши звонки в настройках приложения, чтобы звонить сразу)."
+        launch(ctx, Intent(Intent.ACTION_DIAL, uri))
+        return "номер $num открыт в звонилке. Проверь контакт и нажми вызов самостоятельно."
     }
 
     private fun sms(ctx: Context, to: String, text: String): String {

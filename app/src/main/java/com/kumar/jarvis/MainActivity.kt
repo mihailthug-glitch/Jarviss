@@ -183,8 +183,8 @@ class MainActivity : Activity() {
                 }
             }
         }
-        add(setup, button("РАЗРЕШЕНИЯ: МИКРОФОН, ЗВОНКИ, КОНТАКТЫ", action = {
-            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS)
+        add(setup, button("РАЗРЕШЕНИЯ: МИКРОФОН И УВЕДОМЛЕНИЯ", action = {
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             if (Build.VERSION.SDK_INT >= 31) perms.add(Manifest.permission.BLUETOOTH_CONNECT)
             requestPermissions(perms.toTypedArray(), 11)
@@ -212,7 +212,7 @@ class MainActivity : Activity() {
         addSwitch(setup, "whisper", "Режим шёпота", "Кумар говорит тихо и дольше ждёт конец фразы. Голосом: «Кумар, говори нормально».", p.getBoolean("whisper", false)) { enabled ->
             p.edit().putBoolean("whisper", enabled).apply(); log(if (enabled) "🤫 Шёпот включён." else "⏸ Шёпот выключен.")
         }
-        addSwitch(setup, "barge_in", "Перебивание «Кумар, стоп» (экспериментально)", "Пока Кумар говорит, микрофон включён и слушает «Кумар, стоп». Может мигать микрофон и пищать — по умолчанию выключено; остановить можно нажатием на плавающую кнопку.", p.getBoolean("barge_in", false)) { enabled ->
+        addSwitch(setup, "barge_in", "Перебивать ответ голосом (экспериментально)", "Во время озвучки Кумар слушает слово активации: скажи «Кумар» и новую команду, чтобы прервать ответ. «Кумар, стоп» полностью отменяет текущую речь. Микрофон активен во время озвучки; функция выключена по умолчанию.", p.getBoolean("barge_in", false)) { enabled ->
             p.edit().putBoolean("barge_in", enabled).apply(); log(if (enabled) "✅ Перебивание включено." else "⏸ Перебивание выключено.")
         }
         addSwitch(setup, "conversation", "Разговор без слова «Кумар»", "После ответа ИИ Кумар ещё 6 секунд слушает продолжение без кнопки.", p.getBoolean("conversation", true)) { enabled ->
@@ -245,6 +245,7 @@ class MainActivity : Activity() {
         val permissions = card()
         add(permissions, label("СОСТОЯНИЕ РАЗРЕШЕНИЙ", 11f, cyan, true), 0)
         addSwitch(permissions, "permission_mic", "Микрофон", "Нужен для голосовых команд.", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { requestRuntimePermission(Manifest.permission.RECORD_AUDIO, "микрофон") }
+        addSwitch(permissions, "permission_contacts", "Контакты", "Нужны только для поиска номера по имени при звонке или открытии чата.", checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) { requestRuntimePermission(Manifest.permission.READ_CONTACTS, "контакты") }
         addSwitch(permissions, "permission_a11y", "Управление приложениями", "Нужно для нажатий, прокрутки и блокировки экрана.", isAccessibilityEnabled()) { openAccessibilitySettings() }
         addSwitch(permissions, "permission_overlay", "Поверх других окон", "Нужно для плавающей кнопки и карточек.", Settings.canDrawOverlays(this)) { openOverlaySettings() }
         addSwitch(permissions, "permission_notifications", "Уведомления", "Нужно для кнопок управления в шторке.", Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) { if (Build.VERSION.SDK_INT >= 33) requestRuntimePermission(Manifest.permission.POST_NOTIFICATIONS, "уведомления") }
@@ -347,6 +348,7 @@ class MainActivity : Activity() {
             "bubble_enabled" to (p.getBoolean("bubble_enabled", true) && Settings.canDrawOverlays(this)),
             "neural_voice" to p.getBoolean("neural_voice", true),
             "permission_mic" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
+            "permission_contacts" to (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED),
             "permission_a11y" to isAccessibilityEnabled(),
             "permission_overlay" to Settings.canDrawOverlays(this),
             "permission_notifications" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
@@ -417,12 +419,9 @@ class MainActivity : Activity() {
                 val missing = mutableListOf<String>()
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.RECORD_AUDIO)
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.POST_NOTIFICATIONS)
-                if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.READ_CONTACTS)
-                if (checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.CALL_PHONE)
-                if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.BLUETOOTH_CONNECT)
                 if (missing.isNotEmpty()) {
                     AlertDialog.Builder(this).setTitle("Разрешения Android")
-                        .setMessage("Запросим доступы для микрофона, уведомлений, контактов, звонков и Bluetooth. Разрешай только функции, которыми пользуешься.")
+                        .setMessage("Запросим доступ к микрофону и уведомлениям. Контакты и дополнительные доступы можно включить отдельно, когда они понадобятся.")
                         .setNegativeButton("Пропустить") { _, _ -> runPermissionWizardStep() }
                         .setPositiveButton("Запросить") { _, _ -> requestPermissions(missing.toTypedArray(), 13) }
                         .show()
@@ -530,7 +529,7 @@ class MainActivity : Activity() {
         log(mark(Settings.canDrawOverlays(this), "Окна поверх экрана разрешены", "Нет разрешения «поверх других окон»: не будет всплывающих окон и плавающей кнопки"))
         if (Build.VERSION.SDK_INT >= 33) log(mark(granted(Manifest.permission.POST_NOTIFICATIONS), "Уведомления разрешены", "Уведомления запрещены: не будет кнопки в шторке"))
         log(mark(granted(Manifest.permission.READ_CONTACTS), "Контакты доступны", "Контакты не разрешены: «позвони маме» не найдёт номер"))
-        log(mark(granted(Manifest.permission.CALL_PHONE), "Звонки разрешены (звоню сразу)", "Звонки не разрешены: откроется набор номера"))
+        log("Звонки всегда открываются в системной звонилке: вызов подтверждаешь ты.")
         if (Build.VERSION.SDK_INT >= 31) log(mark(granted(Manifest.permission.BLUETOOTH_CONNECT), "Bluetooth: окно наушников доступно", "Bluetooth не разрешён: не будет окна с наушниками"))
         val pm = getSystemService(PowerManager::class.java)
         log(mark(pm.isIgnoringBatteryOptimizations(packageName), "Батарея не ограничивает Кумара", "Батарея может усыплять Кумара: нажми «Настройки батареи»"))

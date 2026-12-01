@@ -29,10 +29,6 @@ import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -49,7 +45,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = Executors.newFixedThreadPool(2)
     private var rec: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -58,6 +54,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var listening = false
     private var retryPending = false
     @Volatile private var busy = false
+    @Volatile private var taskGeneration = 0
     private var audioMon: AudioDeviceMonitor? = null
     private var followUp = false
     private var awaitingUntil = 0L
@@ -65,12 +62,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var retriedOnce = false
     private var useNetworkRecognizerFallback = false
     private var recognizerModeLogged = false
-    private val voiceExec = Executors.newSingleThreadExecutor()
-    private val fetchExec = Executors.newFixedThreadPool(2)
     @Volatile private var speakGen = 0
-    @Volatile private var player: MediaPlayer? = null
+    private val neuralQueue = java.util.ArrayDeque<String>()
+    private var neuralQueueActive = false
     @Volatile private var streamPlayer: ExoPlayer? = null
-    private var latch: CountDownLatch? = null
     private var bargeRec: SpeechRecognizer? = null
     private var bargeRestarts = 0
     private var lastPartial = ""
@@ -126,11 +121,24 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             muteSoft()
             val inst = SpeechRecognizer.createSpeechRecognizer(this)
             bargeRec = inst
-            fun check(b: Bundle?): Boolean {
+            fun check(b: Bundle?, finalResult: Boolean = false): Boolean {
                 val list = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return false
-                if (list.any { BARGE.containsMatchIn(it) }) {
+                val heard = list.firstOrNull()?.trim().orEmpty()
+                if (heard.isBlank()) return false
+                if (BARGE.containsMatchIn(heard)) {
                     Bus.log("Перебил: «Кумар, стоп»")
                     stopBarge(); cancelAll(); return true
+                }
+                val wake = WAKE.find(heard)
+                if (wake != null) {
+                    val command = heard.substring(wake.range.last + 1).trim(' ', ',', '.', '!', '?', ':')
+                    // Execute a new command only after a final result, never from a truncated partial transcript.
+                    if (finalResult) {
+                        Bus.log(if (command.isBlank()) "Перебил ответ словом активации" else "Перебил ответ новой командой: $command")
+                        interruptSpeechForCommand()
+                        handle(listOf(heard))
+                        return true
+                    }
                 }
                 return false
             }
@@ -147,7 +155,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 override fun onEndOfSpeech() {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onPartialResults(partialResults: Bundle?) { check(partialResults) }
-                override fun onResults(results: Bundle?) { if (!check(results)) again() }
+                override fun onResults(results: Bundle?) { if (!check(results, true)) again() }
                 override fun onError(error: Int) { again() }
             })
             inst.startListening(
@@ -160,99 +168,144 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         } catch (e: Exception) { bargeRec = null; Bus.log("Перебивание: ${e.message}") }
     }
 
+    /** Stop only the current answer, preserving the service so a new spoken command can run. */
+    private fun interruptSpeechForCommand() {
+        taskGeneration++
+        busy = false
+        neuralQueue.clear()
+        neuralQueueActive = false
+        speakGen++
+        try { tts?.stop() } catch (_: Exception) { }
+        try { streamPlayer?.stop(); streamPlayer?.release() } catch (_: Exception) { }
+        streamPlayer = null
+        speaking = false
+        stopBarge()
+        bargeRestarts = 0
+        unmuteBeeps()
+    }
+
     private fun neuralOn() = Brain.prefs(this).getBoolean("neural_voice", true)
 
-    /** Настоящая потоковая нейроозвучка: ExoPlayer декодирует MP3 прямо из HTTP-ответа. */
+    /**
+     * Queue server TTS responses. Multi-step AI requests may return several phrases;
+     * starting a new ExoPlayer for each phrase used to release and cut off the previous one.
+     */
     private fun sayNeural(text: String) {
-        if (!neuralOn()) { say(text); return }
+        if (text.isBlank()) return
+        main.post {
+            if (!running) return@post
+            neuralQueue.addLast(text)
+            if (!neuralQueueActive) {
+                neuralQueueActive = true
+                playNextNeural()
+            }
+        }
+    }
+
+    /** Starts exactly one queued phrase. The next phrase starts only after this one ends. */
+    private fun playNextNeural() {
+        val text = neuralQueue.pollFirst()
+        if (text.isNullOrBlank()) {
+            neuralQueueActive = false
+            afterSpeech()
+            return
+        }
+
+        speaking = true
         val gen = ++speakGen
         val speechRequestedAt = SystemClock.elapsedRealtime()
-        main.post {
-            if (!running || gen != speakGen) return@post
-            speaking = true
-            unmuteBeeps()
-            Bubble.setState(Bubble.State.SPEAKING)
-            AssistantCard.speaking(this)
-            try { rec?.cancel() } catch (_: Exception) { }
+        Bubble.setState(Bubble.State.SPEAKING)
+        AssistantCard.speaking(this)
+        unmuteBeeps()
+        try { rec?.cancel() } catch (_: Exception) { }
+
+        if (!neuralOn()) {
+            say(text)
+            return
         }
+
         val base = (Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
             ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
         if (!base.startsWith("https://") || !Auth.isLoggedIn(this)) {
             say(text)
             return
         }
+
         val mediaSource = ProgressiveMediaSource.Factory(
             StreamingTtsDataSourceFactory(this, text)
         ).createMediaSource(MediaItem.fromUri("$base/jarvis_tts_stream"))
-        main.post {
-            if (!running || gen != speakGen) return@post
-            try {
-                streamPlayer?.release()
-                val loadControl = DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(300, 1800, 100, 250)
-                    .build()
-                val exo = ExoPlayer.Builder(this)
-                    .setLoadControl(loadControl)
-                    .build()
-                streamPlayer = exo
-                var started = false
-                exo.volume = voiceVol()
-                exo.setAudioAttributes(
-                    Media3AudioAttributes.Builder()
-                        .setUsage(C.USAGE_ASSISTANT)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
-                        .build(),
-                    true
-                )
-                exo.addListener(object : Player.Listener {
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        if (isPlaying && !started && gen == speakGen) {
-                            started = true
-                            Bus.log("⏱ потоковая озвучка началась за ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
-                            startBarge()
-                        }
-                    }
 
-                    override fun onPlaybackStateChanged(state: Int) {
-                        if (state == Player.STATE_ENDED && gen == speakGen) {
-                            streamPlayer = null
-                            exo.release()
-                            afterSpeech()
-                        }
+        try {
+            streamPlayer?.release()
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(300, 1800, 100, 250)
+                .build()
+            val exo = ExoPlayer.Builder(this)
+                .setLoadControl(loadControl)
+                .build()
+            streamPlayer = exo
+            var started = false
+            exo.volume = voiceVol()
+            exo.setAudioAttributes(
+                Media3AudioAttributes.Builder()
+                    .setUsage(C.USAGE_ASSISTANT)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                    .build(),
+                true
+            )
+            exo.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying && !started && gen == speakGen) {
+                        started = true
+                        Bus.log("⏱ потоковая озвучка началась за ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
+                        startBarge()
                     }
+                }
 
-                    override fun onPlayerError(error: PlaybackException) {
-                        if (gen != speakGen) return
-                        Bus.log("Потоковый нейроголос недоступен: ${error.errorCodeName}")
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_ENDED && gen == speakGen) {
                         streamPlayer = null
                         exo.release()
-                        if (!started) {
-                            Bus.log("Переключаюсь на системную озвучку")
-                            say(text)
-                        } else {
-                            afterSpeech()
-                        }
+                        finishNeuralItem()
                     }
-                })
-                exo.setMediaSource(mediaSource)
-                exo.playWhenReady = true
-                exo.prepare()
-            } catch (e: Exception) {
-                Bus.log("Потоковый плеер: ${e.message}")
-                streamPlayer = null
-                if (gen == speakGen) say(text)
-            }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (gen != speakGen) return
+                    Bus.log("Потоковый нейроголос недоступен: ${error.errorCodeName}")
+                    streamPlayer = null
+                    exo.release()
+                    if (!started) {
+                        Bus.log("Переключаюсь на системную озвучку")
+                        say(text)
+                    } else {
+                        finishNeuralItem()
+                    }
+                }
+            })
+            exo.setMediaSource(mediaSource)
+            exo.playWhenReady = true
+            exo.prepare()
+        } catch (e: Exception) {
+            Bus.log("Потоковый плеер: ${e.message}")
+            streamPlayer = null
+            if (gen == speakGen) say(text)
         }
     }
 
-    /** Режем длинный ответ на 2 части: первая предложение грузится и играет, пока качается остальное. */
-    private fun splitForTts(text: String): List<String> {
-        val t = text.trim()
-        if (t.length < 90) return listOf(t)
-        val m = Regex("[.!?…]\\s").find(t, 25) ?: return listOf(t)
-        val first = t.substring(0, m.range.first + 1).trim()
-        val rest = t.substring(m.range.last + 1).trim()
-        return if (rest.length < 3) listOf(t) else listOf(first, rest)
+    /** Complete a streamed phrase and drain the queue before returning to listening. */
+    private fun finishNeuralItem() {
+        if (neuralQueue.isNotEmpty()) {
+            playNextNeural()
+        } else {
+            neuralQueueActive = false
+            afterSpeech()
+        }
+    }
+
+    /** TextToSpeech is the fallback for a queued neural phrase. */
+    private fun finishTtsSpeech() = main.post {
+        if (neuralQueueActive) finishNeuralItem() else afterSpeech()
     }
 
     /** ИИ сервера недоступен: Википедия, иначе поиск в Google. */
@@ -283,18 +336,19 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun cancelAll() {
+        taskGeneration++
+        busy = false
         main.removeCallbacks(retryListening)
         retryPending = false
         awaiting = false
         followUp = false
         stopBarge()
+        neuralQueue.clear()
+        neuralQueueActive = false
         try { tts?.stop() } catch (_: Exception) { }
-        try { player?.stop(); player?.release() } catch (_: Exception) { }
-        player = null
         try { streamPlayer?.stop(); streamPlayer?.release() } catch (_: Exception) { }
         streamPlayer = null
         speakGen++
-        latch?.countDown()
         speaking = false
         rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
         listening = false
@@ -352,9 +406,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         tts?.setSpeechRate(1.1f)
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { afterSpeech() }
+            override fun onDone(utteranceId: String?) { finishTtsSpeech() }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { afterSpeech() }
+            override fun onError(utteranceId: String?) { finishTtsSpeech() }
         })
         ttsReady = true
     }
@@ -644,40 +698,98 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun process(command: String) {
+        val generation = ++taskGeneration
         busy = true
         worker.execute {
             var history = ""
             var asked = false
             try {
-                val local = try { LocalCommands.tryHandle(this, command) } catch (e: Exception) { Bus.log("Локальная команда: ${e.message}"); null }
+                if (generation != taskGeneration) return@execute
+                val local = try { LocalCommands.tryHandle(this, command) }
+                catch (e: Exception) { Bus.log("Локальная команда: ${e.message}"); null }
+                if (generation != taskGeneration) return@execute
                 if (local != null) {
-                    if (local.isNotBlank()) { Bus.log("Кумар: $local"); say(local); if (local.trim().endsWith("?")) asked = true }
+                    if (local.isNotBlank()) {
+                        Bus.log("Кумар: $local")
+                        say(local)
+                        if (local.trim().endsWith("?")) asked = true
+                    }
                     val shown = if (local.isNotBlank()) local else LocalCommands.lastResult
                     if (shown.isNotBlank()) AssistantCard.answer(this, shown)
                     return@execute
                 }
                 for (step in 0 until 6) {
+                    if (generation != taskGeneration) break
                     val screen = if (Brain.prefs(this).getBoolean("share_screen_context", false)) {
                         KumarAccessibility.instance?.dump().orEmpty().take(1800)
                     } else ""
                     val t0 = SystemClock.elapsedRealtime()
-                    val response = try { Brain.ask(this, command, screen, step, history, Memory.context(this)) }
-                    catch (e: Exception) { Bus.log("Сервер недоступен: ${e.message}"); aiFallback(command); return@execute }
+                    val streamedText = StringBuilder()
+                    val speechBuffer = StringBuilder()
+                    val response = try {
+                        Brain.askStreaming(
+                            this, command, screen, step, history, Memory.context(this),
+                            isActive = { generation == taskGeneration },
+                            onDelta = { piece ->
+                                if (generation == taskGeneration) {
+                                    streamedText.append(piece)
+                                    speechBuffer.append(piece)
+                                    while (true) {
+                                        val current = speechBuffer.toString()
+                                        val boundary = Regex("[.!?][\"»)]*\\s*|\\n").find(current)
+                                        val cut: Int = if (boundary != null) boundary.range.last + 1
+                                            else if (speechBuffer.length >= 120) (current.lastIndexOf(' ', 119).takeIf { it > 40 } ?: -1)
+                                            else -1
+                                        if (cut <= 0) break
+                                        val ready = speechBuffer.substring(0, cut).trim()
+                                        speechBuffer.delete(0, cut)
+                                        if (ready.isNotBlank()) sayNeural(ready)
+                                    }
+                                }
+                            }
+                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this))
+                    } catch (e: Exception) {
+                        if (generation == taskGeneration) {
+                            Bus.log("Сервер недоступен: ${e.message}")
+                            aiFallback(command)
+                        }
+                        return@execute
+                    }
+                    if (generation != taskGeneration) return@execute
                     Bus.log("⏱ сервер ответил за ${SystemClock.elapsedRealtime() - t0} мс")
-                    if (response.optBoolean("ai_failed", false)) { aiFallback(command); return@execute }
+                    if (response.optBoolean("ai_failed", false)) {
+                        aiFallback(command)
+                        return@execute
+                    }
                     val phrase = response.optString("say")
+                    if (streamedText.isNotEmpty()) {
+                        val remaining = speechBuffer.toString().trim()
+                        if (remaining.isNotBlank()) sayNeural(remaining)
+                        if (phrase.startsWith(streamedText.toString()) && phrase.length > streamedText.length) {
+                            sayNeural(phrase.substring(streamedText.length).trim())
+                        }
+                    }
                     var overlayText = phrase
                     response.optJSONArray("remember")?.let { arr ->
-                        for (i in 0 until arr.length()) Memory.addFact(this, arr.optString(i))
+                        for (i in 0 until arr.length()) {
+                            if (generation != taskGeneration) return@execute
+                            Memory.addFact(this, arr.optString(i))
+                        }
                     }
                     if (phrase.isNotBlank()) Memory.addTurn(this, command, phrase)
                     val noActions = (response.optJSONArray("actions")?.length() ?: 0) == 0
                     if (convoOn() && noActions && phrase.isNotBlank() && !response.optBoolean("continue", false)) asked = true
                     if (phrase.trim().endsWith("?")) asked = true
-                    if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); sayNeural(phrase); AssistantCard.answer(this, phrase) }
+                    if (phrase.isNotBlank()) {
+                        Bus.log("Кумар: $phrase")
+                        if (streamedText.isEmpty()) sayNeural(phrase)
+                        AssistantCard.answer(this, phrase)
+                    }
                     val actions = response.optJSONArray("actions")
                     if (actions != null) {
-                        for (index in 0 until actions.length()) {
+                        if (actions.length() > 8) Bus.log("⚠️ Лишние действия ИИ отброшены (лимит 8).")
+                        for (index in 0 until minOf(actions.length(), 8)) {
+                            if (generation != taskGeneration) return@execute
                             val action = actions.optJSONObject(index) ?: continue
                             val result = Actions.run(this, action)
                             Bus.log("→ ${action.optString("type")}: $result")
@@ -687,20 +799,24 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         }
                     }
                     if (!response.optBoolean("continue", false)) break
-                    // No artificial pause: continue immediately after each action step.
                 }
             } catch (e: Exception) {
-                Bus.log("Ошибка: ${e.message}")
-                AssistantCard.error(this, e.message ?: "что-то сломалось")
-                Bubble.setState(Bubble.State.ERROR)
-                say("Сорян, братан, что-то сломалось")
+                if (generation == taskGeneration) {
+                    Bus.log("Ошибка: ${e.message}")
+                    AssistantCard.error(this, e.message ?: "что-то сломалось")
+                    Bubble.setState(Bubble.State.ERROR)
+                    say("Сорян, братан, что-то сломалось")
+                }
             } finally {
-                busy = false
-                followUp = asked
-                main.post {
-                    if (!speaking) {
-                        armFollowUp()
-                        if (keepListening()) listen() else endSession(3500L)
+                if (generation == taskGeneration) {
+                    busy = false
+                    followUp = asked
+                    main.post {
+                        if (generation != taskGeneration) return@post
+                        if (!speaking) {
+                            armFollowUp()
+                            if (keepListening()) listen() else endSession(3500L)
+                        }
                     }
                 }
             }
@@ -729,10 +845,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        taskGeneration++
+        busy = false
         running = false
         audioMon?.stop()
         audioMon = null
         stopBarge()
+        neuralQueue.clear()
+        neuralQueueActive = false
         Hud.hide()
         // The overlay must not remain visible after the foreground service is destroyed.
         Bubble.hide()
@@ -744,9 +864,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         rec?.let { old -> rec = null; try { old.destroy() } catch (_: Exception) { } }
         tts?.shutdown()
         worker.shutdownNow()
-        voiceExec.shutdownNow()
-        fetchExec.shutdownNow()
-        try { player?.release() } catch (_: Exception) { }
         try { streamPlayer?.release() } catch (_: Exception) { }
         streamPlayer = null
         Bus.log("Кумар остановлен")
