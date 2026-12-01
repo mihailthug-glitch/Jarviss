@@ -39,6 +39,9 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import org.webrtc.PeerConnection
+import org.webrtc.IceCandidate
+import org.webrtc.SessionDescription
 
 class MPalette(val dark: Boolean) {
     val bg = Color.rgb(12, 3, 7)
@@ -83,6 +86,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var fallbackRunnable: Runnable? = null
     private var typingRunnable: Runnable? = null
     private var lastMarkedReadId = ""
+    private var activeCallId: String? = null
+    private var callCallerId = 0L
+    private var callInitiator = false
+    private var remoteSdpReady = false
+    private var callEngine: KumarCallEngine? = null
+    private var callScreen: KumarCallScreen? = null
+    private val pendingIce = mutableListOf<IceCandidate>()
+    private val pendingSignals = mutableListOf<Pair<String, JSONObject>>()
     private val handler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private val wsClient = OkHttpClient.Builder()
@@ -443,6 +454,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             else "Kumar Messenger"
         info.addView(tv(subtitle, 10f, if (conv.optBoolean("online")) pal.ok else pal.muted))
         top.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(iconButton("☎", "Голосовой звонок") { startCall(false) }, LinearLayout.LayoutParams(dp(42), dp(42)))
+        top.addView(iconButton("▣", "Видеозвонок") { startCall(true) }, LinearLayout.LayoutParams(dp(42), dp(42)))
         top.addView(iconButton("⋮", "Информация о чате") { showConversationInfo() }, LinearLayout.LayoutParams(dp(42), dp(42)))
         root.addView(top)
 
