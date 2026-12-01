@@ -1285,14 +1285,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "call_invite" -> {
                 val id = event.optString("call_id")
                 val video = event.optBoolean("video")
+                val callerName = event.optString("caller_name").trim().ifBlank { "Пользователь Kumar" }
                 if (id.isBlank() || id == activeCallId || !pendingIncomingInviteIds.add(id)) return
                 handler.post {
                     if (id == activeCallId) {
                         pendingIncomingInviteIds.remove(id)
                         return@post
                     }
-                    dialog().setTitle(if (video) "Входящий видеозвонок" else "Входящий звонок")
-                        .setMessage("Принять вызов?")
+                    dialog().setTitle(if (video) "Видеозвонок от $callerName" else "Звонок от $callerName")
+                        .setMessage("Входящий вызов. Принять?")
                         .setPositiveButton("Принять") { _, _ ->
                             val required = if (video) arrayOf(
                                 android.Manifest.permission.RECORD_AUDIO,
