@@ -103,7 +103,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var callCallerId = 0L
     private var callInitiator = false
     private var remoteSdpReady = false
-    private var callEngine: KumarCallEngine? = null
+    private var callSession: KumarCallSession? = null
     private var callScreen: KumarCallScreen? = null
     private var callAudioRouter: KumarAudioRouter? = null
     private var iceRecoveryRunnable: Runnable? = null
@@ -862,18 +862,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callAudioRouter = KumarAudioRouter(ctx) { hasFocus ->
             handler.post {
                 if (!hasFocus) {
-                    restoreMicAfterFocus = callEngine?.isMicrophoneEnabled == true
-                    callEngine?.setMicrophoneEnabled(false)
+                    restoreMicAfterFocus = callSession?.isMicrophoneEnabled == true
+                    callSession?.setMicrophoneEnabled(false)
                     callScreen?.setMicrophoneEnabled(false)
                 } else if (restoreMicAfterFocus) {
-                    callEngine?.setMicrophoneEnabled(true)
+                    callSession?.setMicrophoneEnabled(true)
                     callScreen?.setMicrophoneEnabled(true)
                     restoreMicAfterFocus = false
                 }
             }
         }.also { it.start() }
-        val engine = try {
-            KumarCallEngine(ctx, ice,
+        val session = try {
+            KumarCallSession(ctx, ice,
                 onLocalIce = { candidate ->
                     sendCallSignal("ice", JSONObject().put("candidate", candidate.sdp).put("mid", candidate.sdpMid).put("mline", candidate.sdpMLineIndex))
                 },
@@ -900,23 +900,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             finishCall(true)
             return
         }
-        callEngine = engine
-        callScreen = KumarCallScreen(ctx, engine.eglContext,
-            onMic = { engine.setMicrophoneEnabled(it) },
-            onCamera = { engine.setCameraEnabled(it) },
-            onSwitchCamera = { engine.switchCamera() },
+        callSession = session
+        callScreen = KumarCallScreen(ctx, session.eglContext,
+            onMic = { session.setMicrophoneEnabled(it) },
+            onCamera = { session.setCameraEnabled(it) },
+            onSwitchCamera = { session.switchCamera() },
             onAddParticipant = { toast("Групповые WebRTC-звонки ещё подключаются. Пока доступен звонок один на один.") },
             onAudioRoute = { callAudioRouter?.nextRoute().orEmpty() },
-            onVideoQuality = { callEngine?.cycleVideoQuality().orEmpty() },
-            onAdaptiveVideo = { callEngine?.setAdaptiveVideoEnabled(!(callEngine?.isAdaptiveVideoEnabled ?: false)) ?: false },
+            onVideoQuality = { callSession?.cycleVideoQuality().orEmpty() },
+            onAdaptiveVideo = { callSession?.setAdaptiveVideoEnabled(!(callSession?.isAdaptiveVideoEnabled ?: false)) ?: false },
             onHangup = { finishCall(true) }
         ).also {
-            it.attachLocal(engine.localVideoTrack)
+            it.attachLocal(session.localVideoTrack)
             addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
         if (video) {
-            engine.setCameraEnabled(true)
-            callScreen?.setCameraEnabled(engine.isCameraEnabled)
+            session.setCameraEnabled(true)
+            callScreen?.setCameraEnabled(session.isCameraEnabled)
         }
         val queued = pendingSignals.toList()
         pendingSignals.clear()
@@ -937,7 +937,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun restartCallIce() {
         if (!callInitiator || activeCallId == null || iceRestartInProgress || socket == null) return
         iceRestartInProgress = true
-        callEngine?.createIceRestartOffer { offer ->
+        callSession?.createIceRestartOffer { offer ->
             if (offer == null) {
                 iceRestartInProgress = false
                 return@createIceRestartOffer
@@ -955,27 +955,27 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun createCallOffer() {
-        callEngine?.createOffer { offer ->
+        callSession?.createOffer { offer ->
             if (offer == null) { finishCall(true); return@createOffer }
             sendCallSignal("offer", JSONObject().put("sdp", offer.description).put("type", offer.type.canonicalForm()))
         }
     }
 
     private fun handleCallSignal(kind: String, data: JSONObject) {
-        val engine = callEngine
-        if (engine == null) { pendingSignals.add(kind to data); return }
+        val session = callSession
+        if (session == null) { pendingSignals.add(kind to data); return }
         when (kind) {
-            "offer" -> engine.setRemoteDescription(SessionDescription.Type.OFFER, data.optString("sdp")) { ok ->
+            "offer" -> session.setRemoteDescription(SessionDescription.Type.OFFER, data.optString("sdp")) { ok ->
                 if (ok) {
                     remoteSdpReady = true
                     pendingIce.toList().forEach(engine::addRemoteIce)
                     pendingIce.clear()
-                    engine.createAnswer { answer ->
+                    session.createAnswer { answer ->
                         if (answer != null) sendCallSignal("answer", JSONObject().put("sdp", answer.description).put("type", answer.type.canonicalForm()))
                     }
                 }
             }
-            "answer" -> engine.setRemoteDescription(SessionDescription.Type.ANSWER, data.optString("sdp")) { ok ->
+            "answer" -> session.setRemoteDescription(SessionDescription.Type.ANSWER, data.optString("sdp")) { ok ->
                 if (ok) {
                     remoteSdpReady = true
                     pendingIce.toList().forEach(engine::addRemoteIce)
@@ -984,7 +984,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             "ice" -> {
                 val candidate = IceCandidate(data.optString("mid"), data.optInt("mline"), data.optString("candidate"))
-                if (remoteSdpReady) engine.addRemoteIce(candidate) else pendingIce.add(candidate)
+                if (remoteSdpReady) session.addRemoteIce(candidate) else pendingIce.add(candidate)
             }
         }
     }
@@ -1010,8 +1010,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callScreen?.release()
         callScreen?.let { removeView(it) }
         callScreen = null
-        callEngine?.close()
-        callEngine = null
+        callSession?.close()
+        callSession = null
         callAudioRouter?.close()
         callAudioRouter = null
         pendingIce.clear()
