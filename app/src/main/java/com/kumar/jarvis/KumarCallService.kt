@@ -139,23 +139,34 @@ class KumarCallService : Service() {
         val base = apiBaseUrl ?: return
         val token = accessToken ?: return
         network.execute {
-            var connection: HttpURLConnection? = null
-            try {
-                connection = (URL(base + "/jarvis/messenger/call").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 5000
-                    readTimeout = 5000
-                    doOutput = true
-                    setRequestProperty("Authorization", "Bearer " + token)
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val body = org.json.JSONObject().put("action", "leave").put("call_id", id)
+                .toString().toByteArray(Charsets.UTF_8)
+            // A transient radio handoff must not leave the remote participant ringing.
+            for (attempt in 0 until 3) {
+                var connection: HttpURLConnection? = null
+                try {
+                    connection = (URL(base + "/jarvis/messenger/call").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                        doOutput = true
+                        setRequestProperty("Authorization", "Bearer " + token)
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    connection.outputStream.use { it.write(body) }
+                    val status = connection.responseCode
+                    if (status in 200..299 || status in 400..499) break
+                } catch (_: Exception) {
+                    // Retry below; the peer-side timeout remains the final fallback.
+                } finally {
+                    connection?.disconnect()
                 }
-                val body = org.json.JSONObject().put("action", "leave").put("call_id", id).toString()
-                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                connection.responseCode
-            } catch (_: Exception) {
-                // Peer-side timeout remains the fallback if the network is unavailable.
-            } finally {
-                connection?.disconnect()
+                if (attempt < 2) {
+                    try { Thread.sleep(500L * (attempt + 1)) } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
             }
         }
     }
