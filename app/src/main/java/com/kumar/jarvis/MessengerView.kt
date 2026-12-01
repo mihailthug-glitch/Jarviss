@@ -707,6 +707,157 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+
+    private fun startCall(video: Boolean) {
+        if (activeCallId != null) { toast("Звонок уже активен."); return }
+        if (socket == null) { connectRealtime(); toast("Подключаю канал. Повтори вызов через секунду."); return }
+        val permissions = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
+            else arrayOf(android.Manifest.permission.RECORD_AUDIO)
+        val missing = permissions.filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            (ctx as? Activity)?.requestPermissions(missing.toTypedArray(), 7421)
+            toast("Разреши доступ к микрофону и повтори вызов.")
+            return
+        }
+        val convId = activeConvId ?: run { toast("Сначала открой чат."); return }
+        callRequest(JSONObject().put("action", "start").put("conv_id", convId).put("video", video)) { data, error ->
+            if (error != null) { toast(error); return@callRequest }
+            val call = data?.optJSONObject("call") ?: return@callRequest
+            activeCallId = call.optString("id")
+            callInitiator = true
+            createCallMedia(call.optJSONArray("ice_servers"), video)
+        }
+    }
+
+    private fun callRequest(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
+        io.execute {
+            var connection: HttpURLConnection? = null
+            try {
+                val token = Auth.accessToken(ctx)
+                if (token.isBlank()) throw IllegalStateException("Войди в аккаунт Kumar.")
+                val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
+                connection = (URL("$base/jarvis/messenger/call").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 12000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = connection.responseCode
+                val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val json = if (raw.isBlank()) JSONObject() else JSONObject(raw)
+                if (code !in 200..299 || !json.optBoolean("ok")) throw IllegalStateException(json.optString("msg").ifBlank { "HTTP " + code })
+                handler.post { callback(json, null) }
+            } catch (e: Exception) {
+                handler.post { callback(null, e.message ?: "Ошибка звонка.") }
+            } finally { connection?.disconnect() }
+        }
+    }
+
+    private fun createCallMedia(servers: JSONArray?, video: Boolean) {
+        val ice = mutableListOf<PeerConnection.IceServer>()
+        for (i in 0 until (servers?.length() ?: 0)) {
+            val item = servers?.optJSONObject(i) ?: continue
+            val urls = item.optJSONArray("urls") ?: JSONArray().put(item.optString("urls"))
+            val values = (0 until urls.length()).map { urls.optString(it) }.filter { it.isNotBlank() }
+            if (values.isNotEmpty()) {
+                val builder = PeerConnection.IceServer.builder(values)
+                if (item.has("username")) builder.setUsername(item.optString("username"))
+                if (item.has("credential")) builder.setPassword(item.optString("credential"))
+                ice.add(builder.createIceServer())
+            }
+        }
+        val engine = try {
+            KumarCallEngine(ctx, ice,
+                onLocalIce = { candidate ->
+                    sendCallSignal("ice", JSONObject().put("candidate", candidate.sdp).put("mid", candidate.sdpMid).put("mline", candidate.sdpMLineIndex))
+                },
+                onRemoteVideo = { track -> handler.post { callScreen?.attachRemote(track) } },
+                onState = { state -> handler.post { callScreen?.setCallStatus(state.name) } },
+                onError = { message -> handler.post { toast(message) } }
+            )
+        } catch (e: Exception) {
+            toast("Не удалось запустить звонок: " + (e.message ?: "ошибка"))
+            finishCall(true)
+            return
+        }
+        callEngine = engine
+        callScreen = KumarCallScreen(ctx, engine.eglContext,
+            onMic = { engine.setMicrophoneEnabled(it) },
+            onCamera = { engine.setCameraEnabled(it) },
+            onSwitchCamera = { engine.switchCamera() },
+            onAddParticipant = { toast("Групповые WebRTC-звонки ещё подключаются. Пока доступен звонок один на один.") },
+            onHangup = { finishCall(true) }
+        ).also {
+            it.attachLocal(engine.localVideoTrack)
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        if (video) {
+            engine.setCameraEnabled(true)
+            callScreen?.setCameraEnabled(engine.isCameraEnabled)
+        }
+        val queued = pendingSignals.toList()
+        pendingSignals.clear()
+        queued.forEach { handleCallSignal(it.first, it.second) }
+    }
+
+    private fun createCallOffer() {
+        callEngine?.createOffer { offer ->
+            if (offer == null) { finishCall(true); return@createOffer }
+            sendCallSignal("offer", JSONObject().put("sdp", offer.description).put("type", offer.type.canonicalForm()))
+        }
+    }
+
+    private fun handleCallSignal(kind: String, data: JSONObject) {
+        val engine = callEngine
+        if (engine == null) { pendingSignals.add(kind to data); return }
+        when (kind) {
+            "offer" -> engine.setRemoteDescription(SessionDescription.Type.OFFER, data.optString("sdp")) { ok ->
+                if (ok) {
+                    remoteSdpReady = true
+                    pendingIce.toList().forEach(engine::addRemoteIce)
+                    pendingIce.clear()
+                    engine.createAnswer { answer ->
+                        if (answer != null) sendCallSignal("answer", JSONObject().put("sdp", answer.description).put("type", answer.type.canonicalForm()))
+                    }
+                }
+            }
+            "answer" -> engine.setRemoteDescription(SessionDescription.Type.ANSWER, data.optString("sdp")) { ok ->
+                if (ok) {
+                    remoteSdpReady = true
+                    pendingIce.toList().forEach(engine::addRemoteIce)
+                    pendingIce.clear()
+                }
+            }
+            "ice" -> {
+                val candidate = IceCandidate(data.optString("mid"), data.optInt("mline"), data.optString("candidate"))
+                if (remoteSdpReady) engine.addRemoteIce(candidate) else pendingIce.add(candidate)
+            }
+        }
+    }
+
+    private fun sendCallSignal(kind: String, data: JSONObject) {
+        val id = activeCallId ?: return
+        socket?.send(JSONObject().put("t", "call_signal").put("call_id", id).put("kind", kind).put("data", data).toString())
+    }
+
+    private fun finishCall(notify: Boolean) {
+        val id = activeCallId
+        activeCallId = null
+        if (notify && !id.isNullOrBlank()) callRequest(JSONObject().put("action", "leave").put("call_id", id)) { _, _ -> }
+        callScreen?.release()
+        callScreen?.let { removeView(it) }
+        callScreen = null
+        callEngine?.close()
+        callEngine = null
+        pendingIce.clear()
+        pendingSignals.clear()
+        remoteSdpReady = false
+        callInitiator = false
+    }
+
     private fun connectRealtime() {
         if (!screenVisible || socket != null || socketConnecting) return
         if (!Auth.isLoggedIn(ctx)) return
@@ -776,6 +927,35 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun handleRealtimeEvent(event: JSONObject) {
         when (event.optString("t")) {
             "hello" -> reconnectDelay = 2500L
+            "call_invite" -> {
+                val id = event.optString("call_id")
+                val video = event.optBoolean("video")
+                handler.post {
+                    dialog().setTitle(if (video) "Входящий видеозвонок" else "Входящий звонок")
+                        .setMessage("Принять вызов?")
+                        .setPositiveButton("Принять") { _, _ ->
+                            callRequest(JSONObject().put("action", "join").put("call_id", id)) { data, error ->
+                                if (error != null) { toast(error); return@callRequest }
+                                activeCallId = id
+                                callInitiator = false
+                                createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
+                            }
+                        }.setNegativeButton("Отклонить") { _, _ ->
+                            callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
+                        }.show()
+                }
+            }
+            "call_joined" -> {
+                if (callInitiator && event.optString("call_id") == activeCallId) createCallOffer()
+            }
+            "call_signal" -> {
+                if (event.optString("call_id") == activeCallId)
+                    handleCallSignal(event.optString("kind"), event.optJSONObject("data") ?: JSONObject())
+            }
+            "call_left", "call_ended" -> {
+                if (event.optString("call_id") == activeCallId) finishCall(false)
+            }
+            "call_error" -> toast(event.optString("msg", "Ошибка звонка."))
             "invalidate", "read", "typing", "conversation" -> {
                 val cid = event.optString("conv_id")
                 if (activeConvId != null && (cid.isBlank() || cid == activeConvId)) loadMessages(silent = true)
