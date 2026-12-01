@@ -82,6 +82,8 @@ class KumarCallScreen(
         setBackgroundColor(Color.rgb(10, 2, 6))
         remoteRenderer.init(eglContext, null)
         remoteRenderer.setEnableHardwareScaler(true)
+        remoteRenderer.setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+        remoteRenderer.setZOrderMediaOverlay(false)
         remoteRenderer.setMirror(false)
         addView(remoteRenderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
@@ -111,6 +113,10 @@ class KumarCallScreen(
 
         localRenderer.init(eglContext, null)
         localRenderer.setEnableHardwareScaler(true)
+        localRenderer.setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+        // Both renderers are SurfaceViews. Explicit overlay ordering is required for
+        // the local picture-in-picture to appear above the remote video on Android.
+        localRenderer.setZOrderMediaOverlay(true)
         localRenderer.setMirror(true)
         val localLp = LayoutParams(dp(112), dp(156), Gravity.END or Gravity.TOP).apply {
             setMargins(0, dp(112), dp(18), 0)
@@ -121,8 +127,8 @@ class KumarCallScreen(
         val bottom = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(16), dp(18), dp(16), dp(24))
-            background = shape(glass, dp(26), Color.rgb(105, 18, 39))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = shape(Color.argb(218, 37, 7, 16), dp(22), Color.rgb(105, 18, 39))
         }
         val primaryRow = LinearLayout(context).apply {
             gravity = Gravity.CENTER
@@ -132,54 +138,97 @@ class KumarCallScreen(
             gravity = Gravity.CENTER
             orientation = LinearLayout.HORIZONTAL
         }
-        micButton = control("🎙", "МИКРОФОН", true) {
+        micButton = control("🎙\\nМИКРОФОН", "Микрофон", true) {
             micOn = !micOn
             onMic(micOn)
-            micButton.text = if (micOn) "🎙\nМИКРОФОН ВКЛ" else "🔇\nМИКРОФОН ВЫКЛ"
+            micButton.text = if (micOn) "🎙\\nМИКРОФОН ВКЛ" else "🔇\\nМИКРОФОН ВЫКЛ"
             micButton.contentDescription = if (micOn) "Выключить микрофон" else "Включить микрофон"
-            micButton.background = shape(if (micOn) glass else red, dp(18), red)
+            micButton.background = shape(if (micOn) glass else red, dp(14), red)
         }
-        cameraButton = control("▣\nКАМЕРА ВЫКЛ", "КАМЕРА", false) {
+        cameraButton = control("▣\\nКАМЕРА ВЫКЛ", "Камера", false) {
             cameraOn = !cameraOn
             onCamera(cameraOn)
-            cameraButton.text = if (cameraOn) "▣\nКАМЕРА ВКЛ" else "▣\nКАМЕРА ВЫКЛ"
+            cameraButton.text = if (cameraOn) "▣\\nКАМЕРА ВКЛ" else "▣\\nКАМЕРА ВЫКЛ"
             cameraButton.contentDescription = if (cameraOn) "Выключить камеру" else "Включить камеру"
-            cameraButton.background = shape(if (cameraOn) glass else Color.rgb(65, 12, 24), dp(18), red)
+            cameraButton.background = shape(if (cameraOn) glass else Color.rgb(65, 12, 24), dp(14), red)
         }
         primaryRow.addView(micButton, weightLp())
         primaryRow.addView(cameraButton, weightLp())
-        primaryRow.addView(control("⇄\nКАМЕРЫ", "Сменить камеру", false, onSwitchCamera), weightLp())
-        primaryRow.addView(control("＋\nУЧАСТНИК", "Добавить участника", false, onAddParticipant), weightLp())
-        audioButton = control("◖))\nТЕЛЕФОН", "Маршрут звука", false) {
-            audioButton.text = "◖))\n" + onAudioRoute()
+        primaryRow.addView(control("⇄\\nКАМЕРЫ", "Сменить камеру", false, onSwitchCamera), weightLp())
+        primaryRow.addView(control("＋\\nУЧАСТНИК", "Добавить участника", false, onAddParticipant), weightLp())
+        audioButton = control("◖))\\nТЕЛЕФОН", "Маршрут звука", false) {
+            audioButton.text = "◖))\\n" + onAudioRoute()
         }
         secondaryRow.addView(audioButton, weightLp())
-        qualityButton = control("HD\nБАЛАНС", "Качество видео", false) {
-            qualityButton.text = "HD\n" + onVideoQuality()
+        qualityButton = control("HD\\nБАЛАНС", "Качество видео", false) {
+            qualityButton.text = "HD\\n" + onVideoQuality()
         }
         secondaryRow.addView(qualityButton, weightLp())
-        adaptiveButton = control("AUTO\nСЕТЬ", "Автоадаптация качества", true) {
+        adaptiveButton = control("AUTO\\nСЕТЬ", "Автоадаптация качества", true) {
             val enabled = onAdaptiveVideo()
-            adaptiveButton.text = if (enabled) "AUTO\nСЕТЬ ВКЛ" else "AUTO\nСЕТЬ ВЫКЛ"
-            adaptiveButton.background = shape(if (enabled) glass else Color.rgb(65, 12, 24), dp(18), red)
+            adaptiveButton.text = if (enabled) "AUTO\\nСЕТЬ ВКЛ" else "AUTO\\nСЕТЬ ВЫКЛ"
+            adaptiveButton.background = shape(if (enabled) glass else Color.rgb(65, 12, 24), dp(14), red)
         }
         secondaryRow.addView(adaptiveButton, weightLp())
-        bottom.addView(primaryRow)
-        bottom.addView(secondaryRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(8)
-        })
+        val controlsPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(primaryRow)
+            addView(secondaryRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            })
+        }
+        val compactBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val more = TextView(context).apply {
+            text = "⌃  УПРАВЛЕНИЕ"
+            textSize = 12f
+            setTextColor(textColor)
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            background = shape(glass, dp(16), red)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
         val hang = TextView(context).apply {
-            text = "✕   ЗАВЕРШИТЬ ЗВОНОК"
-            textSize = 14f
+            text = "✕  ЗАВЕРШИТЬ"
+            textSize = 13f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
-            background = shape(Color.rgb(220, 12, 43), dp(22), Color.rgb(255, 80, 105))
+            background = shape(Color.rgb(220, 12, 43), dp(16), Color.rgb(255, 80, 105))
+            setPadding(dp(18), dp(12), dp(18), dp(12))
             setOnClickListener { onHangup() }
         }
-        bottom.addView(hang, LayoutParams(LayoutParams.MATCH_PARENT, dp(58)).apply { topMargin = dp(14) })
+        compactBar.addView(more, LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(6) })
+        compactBar.addView(hang, LinearLayout.LayoutParams(0, dp(46), 1.15f).apply { leftMargin = dp(6) })
+        bottom.addView(controlsPanel)
+        bottom.addView(compactBar)
+        var controlsExpanded = false
+        val hideControls = Runnable {
+            controlsExpanded = false
+            controlsPanel.visibility = View.GONE
+            more.text = "⌃  УПРАВЛЕНИЕ"
+        }
+        fun toggleControls() {
+            controlsExpanded = !controlsExpanded
+            timerHandler.removeCallbacks(hideControls)
+            controlsPanel.visibility = if (controlsExpanded) View.VISIBLE else View.GONE
+            more.text = if (controlsExpanded) "⌄  СКРЫТЬ КНОПКИ" else "⌃  УПРАВЛЕНИЕ"
+            if (controlsExpanded) timerHandler.postDelayed(hideControls, 5000L)
+        }
+        more.setOnClickListener { toggleControls() }
+        remoteRenderer.setOnClickListener { if (!controlsExpanded) toggleControls() else {
+            timerHandler.removeCallbacks(hideControls)
+            timerHandler.postDelayed(hideControls, 5000L)
+        } }
+        localRenderer.setOnClickListener { if (!controlsExpanded) toggleControls() else {
+            timerHandler.removeCallbacks(hideControls)
+            timerHandler.postDelayed(hideControls, 5000L)
+        } }
         addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
-            setMargins(dp(12), 0, dp(12), dp(14))
+            setMargins(dp(14), 0, dp(14), dp(12))
         })
     }
 
