@@ -19,16 +19,29 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import org.webrtc.IceCandidate
+import org.webrtc.PeerConnection
 import org.webrtc.SessionDescription
+import org.webrtc.VideoTrack
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+/** UI callbacks are detachable; the media/signalling session remains owned by the service. */
+interface KumarCallUiListener {
+    fun onRemoteVideo(track: VideoTrack)
+    fun onPeerState(state: PeerConnection.PeerConnectionState)
+    fun onCallError(message: String)
+}
+
 /** Foreground-process protection and a persistent return-to-call notification. */
 class KumarCallService : Service() {
     private var callSession: KumarCallSession? = null
+    private var callUiListener: KumarCallUiListener? = null
+    private var lastRemoteVideo: VideoTrack? = null
+    private var lastPeerState = PeerConnection.PeerConnectionState.NEW
+    private var serviceIceRecoveryTask: Runnable? = null
     private var activeCallId: String? = null
     private var apiBaseUrl: String? = null
     private var accessToken: String? = null
@@ -57,6 +70,10 @@ class KumarCallService : Service() {
 
     inner class LocalBinder : Binder() {
         fun adoptSession(session: KumarCallSession) { this@KumarCallService.adoptSession(session) }
+        fun createSession(iceServers: List<PeerConnection.IceServer>): KumarCallSession {
+            return this@KumarCallService.createSession(iceServers)
+        }
+        fun setCallUiListener(listener: KumarCallUiListener?) { this@KumarCallService.setCallUiListener(listener) }
         fun clearSession(session: KumarCallSession?) { this@KumarCallService.clearSession(session) }
         fun setActiveCall(callId: String, baseUrl: String, token: String) { this@KumarCallService.setActiveCall(callId, baseUrl, token) }
         fun setSignalingListener(listener: ((JSONObject) -> Unit)?) { this@KumarCallService.signalingListener = listener }
@@ -143,6 +160,73 @@ class KumarCallService : Service() {
         }
     }
 
+    private fun setCallUiListener(listener: KumarCallUiListener?) {
+        callUiListener = listener
+        if (listener != null) {
+            lastRemoteVideo?.let(listener::onRemoteVideo)
+            listener.onPeerState(lastPeerState)
+        }
+    }
+
+    /** Create PeerConnection resources with application context; no Activity/View is captured. */
+    private fun createSession(iceServers: List<PeerConnection.IceServer>): KumarCallSession {
+        callSession?.close()
+        lastRemoteVideo = null
+        lastPeerState = PeerConnection.PeerConnectionState.NEW
+        val session = KumarCallSession(
+            applicationContext,
+            iceServers,
+            onLocalIce = { candidate ->
+                sendCallSignal("ice", JSONObject()
+                    .put("candidate", candidate.sdp)
+                    .put("mid", candidate.sdpMid)
+                    .put("mline", candidate.sdpMLineIndex))
+            },
+            onRemoteVideo = { track ->
+                handler.post {
+                    lastRemoteVideo = track
+                    callUiListener?.onRemoteVideo(track)
+                }
+            },
+            onState = { state ->
+                handler.post {
+                    lastPeerState = state
+                    when (state) {
+                        PeerConnection.PeerConnectionState.CONNECTED -> {
+                            iceRestartInProgress = false
+                            serviceIceRecoveryTask?.let(handler::removeCallbacks)
+                            serviceIceRecoveryTask = null
+                        }
+                        PeerConnection.PeerConnectionState.DISCONNECTED -> scheduleServiceIceRecovery(false)
+                        PeerConnection.PeerConnectionState.FAILED -> scheduleServiceIceRecovery(true)
+                        else -> Unit
+                    }
+                    callUiListener?.onPeerState(state)
+                }
+            },
+            onError = { message ->
+                handler.post { callUiListener?.onCallError(message) }
+            }
+        )
+        callSession = session
+        val queued = pendingRemoteSignals.toList()
+        pendingRemoteSignals.clear()
+        queued.forEach { (kind, data) -> handleRemoteSignal(kind, data) }
+        if (pendingCallJoined && callInitiator) createCallOffer(false)
+        return session
+    }
+
+    private fun scheduleServiceIceRecovery(immediate: Boolean) {
+        if (!callInitiator || callSession == null || iceRestartInProgress) return
+        serviceIceRecoveryTask?.let(handler::removeCallbacks)
+        val task = Runnable {
+            serviceIceRecoveryTask = null
+            restartIceNegotiation()
+        }
+        serviceIceRecoveryTask = task
+        handler.postDelayed(task, if (immediate) 0L else 3500L)
+    }
+
     private fun adoptSession(session: KumarCallSession) {
         if (callSession !== session) callSession?.close()
         callSession = session
@@ -163,6 +247,8 @@ class KumarCallService : Service() {
         if (session == null || callSession === session) {
             callSession?.close()
             callSession = null
+            lastRemoteVideo = null
+            lastPeerState = PeerConnection.PeerConnectionState.CLOSED
         }
     }
 
@@ -434,6 +520,8 @@ class KumarCallService : Service() {
     private fun closeSignaling() {
         reconnectTask?.let { handler.removeCallbacks(it) }
         reconnectTask = null
+        serviceIceRecoveryTask?.let(handler::removeCallbacks)
+        serviceIceRecoveryTask = null
         signalingSocket?.close(1000, "Call ended")
         signalingSocket = null
         signalingConnecting = false
@@ -456,6 +544,7 @@ class KumarCallService : Service() {
         apiBaseUrl = null
         accessToken = null
         clearSession(null)
+        callUiListener = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -504,6 +593,7 @@ class KumarCallService : Service() {
         apiBaseUrl = null
         accessToken = null
         signalingListener = null
+        callUiListener = null
         clearSession(null)
         network.shutdown()
         super.onDestroy()
