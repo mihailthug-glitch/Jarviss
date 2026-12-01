@@ -1,6 +1,8 @@
 package com.kumar.jarvis
 
 import android.app.AlertDialog
+import android.app.Activity
+import android.content.pm.PackageManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
