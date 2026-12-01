@@ -9,10 +9,12 @@ import android.view.View
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.TypedValue
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.webrtc.EglBase
+import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
 
@@ -36,6 +38,10 @@ class KumarCallScreen(
     private val muted = Color.rgb(191, 145, 155)
     private val remoteRenderer = SurfaceViewRenderer(context)
     private val localRenderer = SurfaceViewRenderer(context)
+    // SurfaceView must not carry its own background (it is drawn over the video), so the
+    // rounded border of the local picture-in-picture lives on this frame.
+    private val localFrame = FrameLayout(context)
+    private lateinit var remotePlaceholder: TextView
     private val micButton: TextView
     private val cameraButton: TextView
     private lateinit var audioButton: TextView
@@ -80,7 +86,12 @@ class KumarCallScreen(
 
     init {
         setBackgroundColor(Color.rgb(10, 2, 6))
-        remoteRenderer.init(eglContext, null)
+        remoteRenderer.init(eglContext, object : RendererCommon.RendererEvents {
+            override fun onFirstFrameRendered() { post { remotePlaceholder.visibility = View.GONE } }
+            override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
+                post { remotePlaceholder.visibility = View.GONE }
+            }
+        })
         remoteRenderer.setEnableHardwareScaler(true)
         remoteRenderer.setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
         remoteRenderer.setZOrderMediaOverlay(false)
@@ -94,6 +105,9 @@ class KumarCallScreen(
             )
         }
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        remotePlaceholder = label("ЖДЁМ ВИДЕО СОБЕСЕДНИКА\n(его камера выключена или ещё подключается)", 13f, muted, true)
+        addView(remotePlaceholder, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
         val top = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -113,16 +127,19 @@ class KumarCallScreen(
 
         localRenderer.init(eglContext, null)
         localRenderer.setEnableHardwareScaler(true)
-        localRenderer.setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+        localRenderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
         // Both renderers are SurfaceViews. Explicit overlay ordering is required for
         // the local picture-in-picture to appear above the remote video on Android.
         localRenderer.setZOrderMediaOverlay(true)
         localRenderer.setMirror(true)
+        localFrame.background = shape(Color.rgb(25, 7, 13), dp(16), red)
+        localFrame.setPadding(dp(2), dp(2), dp(2), dp(2))
+        localFrame.visibility = View.GONE // shown only while the camera is on
+        localFrame.addView(localRenderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         val localLp = LayoutParams(dp(112), dp(156), Gravity.END or Gravity.TOP).apply {
             setMargins(0, dp(112), dp(18), 0)
         }
-        localRenderer.background = shape(Color.rgb(25, 7, 13), dp(16), red)
-        addView(localRenderer, localLp)
+        addView(localFrame, localLp)
 
         val bottom = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -138,35 +155,29 @@ class KumarCallScreen(
             gravity = Gravity.CENTER
             orientation = LinearLayout.HORIZONTAL
         }
-        micButton = control("🎙\\nМИКРОФОН", "Микрофон", true) {
-            micOn = !micOn
+        micButton = control(micText(true), "Выключить микрофон", false) {
+            setMicrophoneEnabled(!micOn)
             onMic(micOn)
-            micButton.text = if (micOn) "🎙\\nМИКРОФОН ВКЛ" else "🔇\\nМИКРОФОН ВЫКЛ"
-            micButton.contentDescription = if (micOn) "Выключить микрофон" else "Включить микрофон"
-            micButton.background = shape(if (micOn) glass else red, dp(14), red)
         }
-        cameraButton = control("▣\\nКАМЕРА ВЫКЛ", "Камера", false) {
-            cameraOn = !cameraOn
+        cameraButton = control(cameraText(false), "Включить камеру", false) {
+            setCameraEnabled(!cameraOn)
             onCamera(cameraOn)
-            cameraButton.text = if (cameraOn) "▣\\nКАМЕРА ВКЛ" else "▣\\nКАМЕРА ВЫКЛ"
-            cameraButton.contentDescription = if (cameraOn) "Выключить камеру" else "Включить камеру"
-            cameraButton.background = shape(if (cameraOn) glass else Color.rgb(65, 12, 24), dp(14), red)
         }
         primaryRow.addView(micButton, weightLp())
         primaryRow.addView(cameraButton, weightLp())
-        primaryRow.addView(control("⇄\\nКАМЕРЫ", "Сменить камеру", false, onSwitchCamera), weightLp())
-        primaryRow.addView(control("＋\\nУЧАСТНИК", "Добавить участника", false, onAddParticipant), weightLp())
-        audioButton = control("◖))\\nТЕЛЕФОН", "Маршрут звука", false) {
-            audioButton.text = "◖))\\n" + onAudioRoute()
+        primaryRow.addView(control("⇄\nПОВОРОТ", "Сменить камеру", false, onSwitchCamera), weightLp())
+        primaryRow.addView(control("＋\nДОБАВИТЬ", "Добавить участника", false, onAddParticipant), weightLp())
+        audioButton = control("◖))\nЗВУК", "Маршрут звука", false) {
+            audioButton.text = "◖))\n" + onAudioRoute()
         }
         secondaryRow.addView(audioButton, weightLp())
-        qualityButton = control("HD\\nБАЛАНС", "Качество видео", false) {
-            qualityButton.text = "HD\\n" + onVideoQuality()
+        qualityButton = control("HD\nБАЛАНС", "Качество видео", false) {
+            qualityButton.text = "HD\n" + onVideoQuality()
         }
         secondaryRow.addView(qualityButton, weightLp())
-        adaptiveButton = control("AUTO\\nСЕТЬ", "Автоадаптация качества", true) {
+        adaptiveButton = control("AUTO\nСЕТЬ ВКЛ", "Автоадаптация качества", false) {
             val enabled = onAdaptiveVideo()
-            adaptiveButton.text = if (enabled) "AUTO\\nСЕТЬ ВКЛ" else "AUTO\\nСЕТЬ ВЫКЛ"
+            adaptiveButton.text = if (enabled) "AUTO\nСЕТЬ ВКЛ" else "AUTO\nСЕТЬ ВЫКЛ"
             adaptiveButton.background = shape(if (enabled) glass else Color.rgb(65, 12, 24), dp(14), red)
         }
         secondaryRow.addView(adaptiveButton, weightLp())
@@ -223,7 +234,7 @@ class KumarCallScreen(
             timerHandler.removeCallbacks(hideControls)
             timerHandler.postDelayed(hideControls, 5000L)
         } }
-        localRenderer.setOnClickListener { if (!controlsExpanded) toggleControls() else {
+        localFrame.setOnClickListener { if (!controlsExpanded) toggleControls() else {
             timerHandler.removeCallbacks(hideControls)
             timerHandler.postDelayed(hideControls, 5000L)
         } }
@@ -282,22 +293,27 @@ class KumarCallScreen(
             }
         }
     }
+    private fun micText(on: Boolean) = if (on) "🎙\nМИК" else "🔇\nМИК ВЫКЛ"
+    private fun cameraText(on: Boolean) = if (on) "▣\nКАМЕРА" else "▣\nКАМ ВЫКЛ"
+
     fun setMicrophoneEnabled(enabled: Boolean) {
         micOn = enabled
-        micButton.text = if (enabled) "🎙\nМИКРОФОН ВКЛ" else "🔇\nМИКРОФОН ВЫКЛ"
+        micButton.text = micText(enabled)
         micButton.contentDescription = if (enabled) "Выключить микрофон" else "Включить микрофон"
-        micButton.background = shape(if (enabled) glass else red, dp(18), red)
+        micButton.background = shape(if (enabled) glass else red, dp(14), red)
     }
     fun setCameraEnabled(enabled: Boolean) {
         cameraOn = enabled
-        cameraButton.text = if (enabled) "▣\nКАМЕРА ВКЛ" else "▣\nКАМЕРА ВЫКЛ"
+        cameraButton.text = cameraText(enabled)
         cameraButton.contentDescription = if (enabled) "Выключить камеру" else "Включить камеру"
-        cameraButton.background = shape(if (enabled) glass else Color.rgb(65, 12, 24), dp(18), red)
+        cameraButton.background = shape(if (enabled) glass else Color.rgb(65, 12, 24), dp(14), red)
+        localFrame.visibility = if (enabled) View.VISIBLE else View.GONE
     }
     fun attachRemote(track: VideoTrack?) {
         remoteTrack?.removeSink(remoteRenderer)
         remoteTrack = track
         track?.addSink(remoteRenderer)
+        if (track == null) remotePlaceholder.visibility = View.VISIBLE
     }
     fun attachLocal(track: VideoTrack?) {
         localTrack?.removeSink(localRenderer)
@@ -322,10 +338,13 @@ class KumarCallScreen(
             text = symbol
             contentDescription = description
             gravity = Gravity.CENTER
-            textSize = 10f
+            maxLines = 2
+            includeFontPadding = false
+            setPadding(dp(2), dp(4), dp(2), dp(4))
+            setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, TypedValue.COMPLEX_UNIT_SP)
             setTextColor(textColor)
             typeface = Typeface.DEFAULT_BOLD
-            background = shape(if (active) red else glass, dp(18), red)
+            background = shape(if (active) red else glass, dp(14), red)
             setOnClickListener { action() }
         }
     private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(context).apply {

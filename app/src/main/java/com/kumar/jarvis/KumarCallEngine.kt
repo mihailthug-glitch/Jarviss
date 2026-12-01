@@ -66,6 +66,25 @@ class KumarCallEngine(
     }
     private var closed = false
 
+    /** Camera problems used to vanish silently (null handler): report them so the user sees why there is no video. */
+    private val cameraEvents = object : CameraVideoCapturer.CameraEventsHandler {
+        override fun onCameraError(errorDescription: String?) {
+            Log.w("KumarCall", "camera error: $errorDescription")
+            onError("Камера: ${errorDescription ?: "ошибка"}")
+        }
+        override fun onCameraDisconnected() {
+            Log.w("KumarCall", "camera disconnected")
+            onError("Камера отключилась")
+        }
+        override fun onCameraFreezed(errorDescription: String?) {
+            Log.w("KumarCall", "camera froze: $errorDescription")
+            onError("Камера зависла")
+        }
+        override fun onCameraOpening(cameraName: String?) { Log.i("KumarCall", "camera opening: $cameraName") }
+        override fun onFirstFrameAvailable() { Log.i("KumarCall", "camera first frame") }
+        override fun onCameraClosed() { Log.i("KumarCall", "camera closed") }
+    }
+
     val eglContext get() = egl.eglBaseContext
     val localVideoTrack get() = videoTrack
     val isMicrophoneEnabled get() = audioTrack.enabled()
@@ -141,7 +160,7 @@ class KumarCallEngine(
             ?: enumerator.deviceNames.firstOrNull()
             ?: return null
         frontCamera = enumerator.isFrontFacing(name)
-        return enumerator.createCapturer(name, null)
+        return enumerator.createCapturer(name, cameraEvents)
     }
 
     enum class VideoQuality(val label: String, val bitrate: Int, val fps: Int, val scale: Double) {
