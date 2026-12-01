@@ -33,6 +33,7 @@ interface KumarCallUiListener {
     fun onRemoteVideo(track: VideoTrack)
     fun onPeerState(state: PeerConnection.PeerConnectionState)
     fun onCallError(message: String)
+    fun onMicrophoneChanged(enabled: Boolean)
 }
 
 /** Foreground-process protection and a persistent return-to-call notification. */
@@ -42,6 +43,8 @@ class KumarCallService : Service() {
     private var lastRemoteVideo: VideoTrack? = null
     private var lastPeerState = PeerConnection.PeerConnectionState.NEW
     private var serviceIceRecoveryTask: Runnable? = null
+    private var audioRouter: KumarAudioRouter? = null
+    private var restoreMicAfterFocus = false
     private var activeCallId: String? = null
     private var apiBaseUrl: String? = null
     private var accessToken: String? = null
@@ -74,6 +77,8 @@ class KumarCallService : Service() {
             return this@KumarCallService.createSession(iceServers)
         }
         fun setCallUiListener(listener: KumarCallUiListener?) { this@KumarCallService.setCallUiListener(listener) }
+        fun nextAudioRoute(): String = this@KumarCallService.audioRouter?.nextRoute().orEmpty()
+        fun currentAudioRoute(): String = this@KumarCallService.audioRouter?.routeLabel.orEmpty()
         fun clearSession(session: KumarCallSession?) { this@KumarCallService.clearSession(session) }
         fun setActiveCall(callId: String, baseUrl: String, token: String) { this@KumarCallService.setActiveCall(callId, baseUrl, token) }
         fun setSignalingListener(listener: ((JSONObject) -> Unit)?) { this@KumarCallService.signalingListener = listener }
@@ -171,6 +176,21 @@ class KumarCallService : Service() {
     /** Create PeerConnection resources with application context; no Activity/View is captured. */
     private fun createSession(iceServers: List<PeerConnection.IceServer>): KumarCallSession {
         callSession?.close()
+        audioRouter?.close()
+        audioRouter = KumarAudioRouter(applicationContext) { hasFocus ->
+            handler.post {
+                val sessionNow = callSession
+                if (!hasFocus) {
+                    restoreMicAfterFocus = sessionNow?.isMicrophoneEnabled == true
+                    sessionNow?.setMicrophoneEnabled(false)
+                } else if (restoreMicAfterFocus) {
+                    sessionNow?.setMicrophoneEnabled(true)
+                    restoreMicAfterFocus = false
+                }
+                callUiListener?.onMicrophoneChanged(sessionNow?.isMicrophoneEnabled == true)
+            }
+        }.also { it.start() }
+        restoreMicAfterFocus = false
         lastRemoteVideo = null
         lastPeerState = PeerConnection.PeerConnectionState.NEW
         val session = KumarCallSession(
@@ -247,6 +267,9 @@ class KumarCallService : Service() {
         if (session == null || callSession === session) {
             callSession?.close()
             callSession = null
+            audioRouter?.close()
+            audioRouter = null
+            restoreMicAfterFocus = false
             lastRemoteVideo = null
             lastPeerState = PeerConnection.PeerConnectionState.CLOSED
         }
@@ -522,6 +545,9 @@ class KumarCallService : Service() {
         reconnectTask = null
         serviceIceRecoveryTask?.let(handler::removeCallbacks)
         serviceIceRecoveryTask = null
+        audioRouter?.close()
+        audioRouter = null
+        restoreMicAfterFocus = false
         signalingSocket?.close(1000, "Call ended")
         signalingSocket = null
         signalingConnecting = false
