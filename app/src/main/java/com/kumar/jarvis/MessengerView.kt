@@ -148,6 +148,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     init {
         build()
+        registerCallActionReceiver()
+        checkServer()
+    }
+
+    private fun registerCallActionReceiver() {
+        if (callActionReceiverRegistered) return
         try {
             val filter = IntentFilter(KumarCallService.ACTION_HANGUP_EVENT)
             if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -158,14 +164,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             callActionReceiverRegistered = true
         } catch (_: Exception) { }
-        checkServer()
+    }
+
+    private fun unregisterCallActionReceiver() {
+        if (!callActionReceiverRegistered) return
+        try { ctx.unregisterReceiver(callActionReceiver) } catch (_: Exception) { }
+        callActionReceiverRegistered = false
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        registerCallActionReceiver()
     }
 
     override fun onDetachedFromWindow() {
-        if (callActionReceiverRegistered) {
-            try { ctx.unregisterReceiver(callActionReceiver) } catch (_: Exception) { }
-            callActionReceiverRegistered = false
-        }
+        // Keep the receiver alive while a call is active: tab navigation detaches this view,
+        // but the foreground call notification must still be able to end the session.
+        if (activeCallId == null) unregisterCallActionReceiver()
         super.onDetachedFromWindow()
     }
 
@@ -982,6 +997,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         stopCallForeground()
         activeCallId = null
         callConnected = false
+        if (!isAttachedToWindow) unregisterCallActionReceiver()
         cancelCallSetupTimeout()
         if (notify && !id.isNullOrBlank()) callRequest(JSONObject().put("action", "leave").put("call_id", id)) { _, _ -> }
         callScreen?.release()
