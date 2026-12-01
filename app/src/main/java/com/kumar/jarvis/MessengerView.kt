@@ -4,6 +4,8 @@ import android.app.AlertDialog
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.content.Context
+import android.content.ClipboardManager
+import android.content.ClipData
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.content.ServiceConnection
@@ -773,7 +775,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             .put("idempotency_key", UUID.randomUUID().toString())
         apiRequest(body) { _, error ->
             input.isEnabled = true
-            if (error != null) toast(error) else {
+            if (error != null) showDiagnosticError(error) else {
                 input.setText("")
                 loadMessages(silent = true)
             }
@@ -847,17 +849,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun apiRequest(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
         if (!Auth.isLoggedIn(ctx)) {
-            handler.post { callback(null, "Войди в аккаунт в настройках приложения.") }
+            handler.post { callback(null, "Сессия отсутствует.\nВойди в аккаунт в настройках приложения.") }
             return
         }
         io.execute {
             var connection: HttpURLConnection? = null
+            val startedAt = System.currentTimeMillis()
+            var endpoint = "не определён"
+            val action = body.optString("action").ifBlank {
+                if (body.optBoolean("view")) "view:${body.optString("section", "list")}" else "unknown"
+            }
             try {
                 val token = Auth.accessToken(ctx)
                 if (token.isBlank()) throw IllegalStateException("Сессия истекла. Войди в аккаунт заново.")
                 val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
                 if (!base.startsWith("https://")) throw IllegalStateException("Для Messenger требуется HTTPS.")
-                connection = (URL("$base/jarvis/messenger").openConnection() as HttpURLConnection).apply {
+                endpoint = "$base/jarvis/messenger"
+                connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 10000
                     readTimeout = 15000
@@ -870,20 +878,78 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val status = connection.responseCode
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                val json = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
-                if (status !in 200..299 || !json.optBoolean("ok", true)) {
-                    throw IllegalStateException(json.optString("msg").ifBlank { "HTTP $status" })
+                val json = try {
+                    if (raw.trim().startsWith("{")) JSONObject(raw) else null
+                } catch (_: Exception) { null }
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (status !in 200..299) {
+                    val serverMessage = json?.optString("msg")?.takeIf { it.isNotBlank() }
+                        ?: raw.trim().take(500).ifBlank { "Сервер не прислал текст ошибки." }
+                    val hint = when (status) {
+                        400 -> "Сервер отклонил параметры запроса."
+                        401 -> "Авторизация не принята. Перезайди в аккаунт."
+                        403 -> "Недостаточно прав для этого действия."
+                        404 -> "Маршрут или запрошенный ресурс не найден."
+                        408 -> "Сервер не успел обработать запрос."
+                        429 -> "Слишком много запросов. Подожди немного."
+                        in 500..599 -> "Внутренняя ошибка сервера."
+                        else -> "HTTP-ошибка при обращении к серверу."
+                    }
+                    throw IllegalStateException(
+                        "Не удалось выполнить действие Messenger.\n\n" +
+                        "Причина: $hint\nHTTP: $status\nДействие: $action\n" +
+                        "Адрес: $endpoint\nВремя ответа: ${elapsed} мс\n" +
+                        "Ответ сервера: $serverMessage"
+                    )
+                }
+                if (json == null) {
+                    throw IllegalStateException(
+                        "Сервер вернул некорректный JSON.\nHTTP: $status\nДействие: $action\n" +
+                        "Адрес: $endpoint\nВремя ответа: ${elapsed} мс\n" +
+                        "Начало ответа: ${raw.trim().take(500).ifBlank { "(пусто)" }}"
+                    )
+                }
+                if (!json.optBoolean("ok", true)) {
+                    val serverMessage = json.optString("msg").ifBlank { "Сервер вернул ok=false." }
+                    throw IllegalStateException(
+                        "Сервер отклонил действие.\nHTTP: $status\nДействие: $action\n" +
+                        "Адрес: $endpoint\nВремя ответа: ${elapsed} мс\nПричина: $serverMessage"
+                    )
                 }
                 handler.post { callback(json, null) }
             } catch (e: Exception) {
-                val message = e.message?.take(180) ?: "Нет связи с сервером."
-                handler.post { callback(null, message) }
+                val message = e.message?.take(900) ?: "Нет связи с сервером."
+                val diagnostic = if (message.contains("HTTP:") || message.contains("Адрес:")) message else {
+                    val elapsed = System.currentTimeMillis() - startedAt
+                    val kind = when (e) {
+                        is java.net.SocketTimeoutException -> "Тайм-аут соединения или ответа."
+                        is java.net.UnknownHostException -> "Не удалось найти сервер по адресу."
+                        is javax.net.ssl.SSLException -> "Ошибка защищённого HTTPS-соединения."
+                        else -> "Сетевая или клиентская ошибка: ${e.javaClass.simpleName}."
+                    }
+                    "$kind\nДействие: $action\nАдрес: $endpoint\n" +
+                    "Время до ошибки: ${elapsed} мс\nПодробности: $message"
+                }
+                handler.post { callback(null, diagnostic) }
             } finally {
                 connection?.disconnect()
             }
         }
     }
 
+    private fun showDiagnosticError(report: String) {
+        val safeReport = report.take(1400)
+        dialog()
+            .setTitle("Диагностика Messenger")
+            .setMessage(safeReport)
+            .setPositiveButton("КОПИРОВАТЬ ОТЧЁТ") { _, _ ->
+                val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Kumar Messenger diagnostic", safeReport))
+                toast("Отчёт скопирован. Токены и пароли не включены.")
+            }
+            .setNegativeButton("ЗАКРЫТЬ", null)
+            .show()
+    }
 
     private fun startCall(video: Boolean) {
         if (activeCallId != null) { toast("Звонок уже активен."); return }
