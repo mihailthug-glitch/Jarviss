@@ -209,10 +209,16 @@ class KumarCallEngine(
                         if (closed) return@post
                         val now = android.os.SystemClock.elapsedRealtime()
                         val path = localType.ifBlank { "?" } + " → " + remoteType.ifBlank { "?" }
+                        val quality = when {
+                            !hasSucceededPair -> "ПОДКЛЮЧЕНИЕ"
+                            (rtt > 0.35) || loss > 0.08 || jitter > 0.05 || (available > 0 && available < 250000.0) -> "СЛАБАЯ"
+                            (rtt > 0.18) || loss > 0.025 || jitter > 0.03 || (available > 0 && available < 700000.0) -> "СРЕДНЯЯ"
+                            else -> "ХОРОШАЯ"
+                        }
                         networkDiagnostics = if (!hasSucceededPair) {
-                            "СЕТЬ • СОЕДИНЕНИЕ НЕ ВЫБРАНО"
+                            "СЕТЬ • $quality"
                         } else {
-                            "СЕТЬ • $path  |  RTT ${(rtt * 1000).toInt()} мс  |  ПОТЕРИ ${String.format(java.util.Locale.US, "%.1f", loss * 100)}%  |  JITTER ${(jitter * 1000).toInt()} мс"
+                            "СЕТЬ • $quality • $path | RTT ${(rtt * 1000).toInt()} мс | ПОТЕРИ ${String.format(java.util.Locale.US, "%.1f", loss * 100)}% | JITTER ${(jitter * 1000).toInt()} мс | ${(available / 1000).toInt()} Кбит/с"
                         }
                         if (now - lastDiagnosticsLogAt >= 15000L) {
                             lastDiagnosticsLogAt = now
