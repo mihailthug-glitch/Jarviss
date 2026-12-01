@@ -677,7 +677,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); sayNeural(phrase); AssistantCard.answer(this, phrase) }
                     val actions = response.optJSONArray("actions")
                     if (actions != null) {
-                        for (index in 0 until actions.length()) {
+                        if (actions.length() > 8) Bus.log("⚠️ Лишние действия ИИ отброшены (лимит 8).")
+                        for (index in 0 until minOf(actions.length(), 8)) {
                             val action = actions.optJSONObject(index) ?: continue
                             val result = Actions.run(this, action)
                             Bus.log("→ ${action.optString("type")}: $result")
