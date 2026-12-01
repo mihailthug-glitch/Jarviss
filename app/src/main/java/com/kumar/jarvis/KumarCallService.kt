@@ -271,11 +271,18 @@ class KumarCallService : Service() {
     }
 
     private fun scheduleServiceIceRecovery(immediate: Boolean) {
-        if (!callInitiator || callSession == null || iceRestartInProgress) return
+        if (callSession == null || iceRestartInProgress) return
         serviceIceRecoveryTask?.let(handler::removeCallbacks)
         val task = Runnable {
             serviceIceRecoveryTask = null
-            restartIceNegotiation()
+            if (callInitiator) {
+                restartIceNegotiation()
+            } else if (lastPeerState == PeerConnection.PeerConnectionState.DISCONNECTED ||
+                lastPeerState == PeerConnection.PeerConnectionState.FAILED
+            ) {
+                // The offerer owns ICE restart negotiation. Ask it to create a fresh offer.
+                sendCallSignal("ice_restart_request", JSONObject())
+            }
         }
         serviceIceRecoveryTask = task
         handler.postDelayed(task, if (immediate) 0L else 3500L)
@@ -522,6 +529,9 @@ class KumarCallService : Service() {
             return
         }
         when (kind) {
+            "ice_restart_request" -> {
+                if (callInitiator) restartIceNegotiation()
+            }
             "offer" -> session.setRemoteDescription(
                 SessionDescription.Type.OFFER, data.optString("sdp")
             ) { ok ->
