@@ -1018,7 +1018,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val encoded = URLEncoder.encode(ticket, "UTF-8")
                 val request = Request.Builder().url("$wsBase/jarvis/messenger/ws?ticket=$encoded").build()
                 handler.post {
-                    if (!screenVisible) {
+                    // The Messenger tab may be hidden while a call is active.
+                    // Keep the authenticated signalling socket reconnectable until hangup.
+                    if (!screenVisible && activeCallId == null) {
                         socketConnecting = false
                         return@post
                     }
