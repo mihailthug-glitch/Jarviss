@@ -103,6 +103,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var typingRunnable: Runnable? = null
     private var lastMarkedReadId = ""
     private var activeCallId: String? = null
+    private val pendingIncomingInviteIds = mutableSetOf<String>()
     private var callCallerId = 0L
     private var callInitiator = false
     private var remoteSdpReady = false
@@ -1284,7 +1285,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "call_invite" -> {
                 val id = event.optString("call_id")
                 val video = event.optBoolean("video")
+                if (id.isBlank() || id == activeCallId || !pendingIncomingInviteIds.add(id)) return
                 handler.post {
+                    if (id == activeCallId || !screenVisible) {
+                        pendingIncomingInviteIds.remove(id)
+                        return@post
+                    }
                     dialog().setTitle(if (video) "Входящий видеозвонок" else "Входящий звонок")
                         .setMessage("Принять вызов?")
                         .setPositiveButton("Принять") { _, _ ->
@@ -1297,24 +1303,32 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             }
                             if (missing.isNotEmpty()) {
                                 (ctx as? Activity)?.requestPermissions(missing.toTypedArray(), 7421)
+                                pendingIncomingInviteIds.remove(id)
                                 callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
                                 toast("Не хватает разрешения на микрофон или камеру. Разреши доступ и попроси перезвонить.")
                             } else if (startCallForeground(video)) {
                                 callRequest(JSONObject().put("action", "join").put("call_id", id)) { data, error ->
                                     if (error != null) {
+                                        pendingIncomingInviteIds.remove(id)
                                         stopCallForeground()
                                         toast(error)
                                         return@callRequest
                                     }
+                                    pendingIncomingInviteIds.remove(id)
                                     activeCallId = id
                                     callInitiator = false
                                     syncActiveCallWithService()
                                     armCallSetupTimeout()
                                     createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
                                 }
+                            } else {
+                                pendingIncomingInviteIds.remove(id)
                             }
                         }.setNegativeButton("Отклонить") { _, _ ->
+                            pendingIncomingInviteIds.remove(id)
                             callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
+                        }.setOnCancelListener {
+                            pendingIncomingInviteIds.remove(id)
                         }.show()
                 }
             }
@@ -1331,7 +1345,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     }
                     "call_signal" -> if (event.optString("call_id") == activeCallId)
                         handleCallSignal(event.optString("kind"), event.optJSONObject("data") ?: JSONObject())
-                    "call_left", "call_ended" -> if (event.optString("call_id") == activeCallId) finishCall(false)
+                    "call_left", "call_ended" -> {
+                        val endedId = event.optString("call_id")
+                        pendingIncomingInviteIds.remove(endedId)
+                        if (endedId == activeCallId) finishCall(false)
+                    }
                     "call_error" -> toast(event.optString("msg", "Ошибка звонка."))
                 }
             }
