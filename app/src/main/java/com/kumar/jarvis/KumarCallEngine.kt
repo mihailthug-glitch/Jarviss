@@ -56,6 +56,7 @@ class KumarCallEngine(
     private var measuredAvailableBps = 0.0
     @Volatile private var statsRequestInFlight = false
     private var lastDiagnosticsLogAt = 0L
+    @Volatile private var networkDiagnostics = "СЕТЬ • СБОР ДАННЫХ"
     private val statsTask = object : Runnable {
         override fun run() {
             if (closed) return
@@ -70,6 +71,7 @@ class KumarCallEngine(
     val isMicrophoneEnabled get() = audioTrack.enabled()
     val isCameraEnabled get() = cameraEnabled
     val currentVideoQuality get() = videoQuality.label
+    val currentNetworkDiagnostics get() = networkDiagnostics
 
     init {
         synchronized(KumarCallEngine::class.java) {
@@ -206,6 +208,12 @@ class KumarCallEngine(
                     statsHandler.post {
                         if (closed) return@post
                         val now = android.os.SystemClock.elapsedRealtime()
+                        val path = localType.ifBlank { "?" } + " → " + remoteType.ifBlank { "?" }
+                        networkDiagnostics = if (!hasSucceededPair) {
+                            "СЕТЬ • СОЕДИНЕНИЕ НЕ ВЫБРАНО"
+                        } else {
+                            "СЕТЬ • $path  |  RTT ${(rtt * 1000).toInt()} мс  |  ПОТЕРИ ${String.format(java.util.Locale.US, "%.1f", loss * 100)}%  |  JITTER ${(jitter * 1000).toInt()} мс"
+                        }
                         if (now - lastDiagnosticsLogAt >= 15000L) {
                             lastDiagnosticsLogAt = now
                             val path = localType.ifBlank { "unknown" } + ">" + remoteType.ifBlank { "unknown" }
