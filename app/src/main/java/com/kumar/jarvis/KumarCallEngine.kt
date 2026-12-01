@@ -70,6 +70,7 @@ class KumarCallEngine(
         audioTrack = factory.createAudioTrack("kumar-audio", audioSource)
         videoSource = factory.createVideoSource(false)
         videoTrack = factory.createVideoTrack("kumar-video", videoSource)
+        videoTrack.setEnabled(false)
         camera = createCamera()
         val config = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -130,16 +131,24 @@ class KumarCallEngine(
             surfaceTextureHelper = helper
             capturer.initialize(helper, appContext, videoSource.capturerObserver)
             try {
+                capturer.initialize(helper, appContext, videoSource.capturerObserver)
                 capturer.startCapture(1280, 720, 30)
                 cameraEnabled = true
                 videoTrack.setEnabled(true)
             } catch (e: Exception) {
+                try { capturer.stopCapture() } catch (_: Exception) {}
+                helper.dispose()
+                surfaceTextureHelper = null
+                videoTrack.setEnabled(false)
+                cameraEnabled = false
                 onError("Не удалось включить камеру: ${e.message ?: "ошибка"}")
             }
         } else {
             try { capturer?.stopCapture() } catch (_: Exception) {}
             videoTrack.setEnabled(false)
             cameraEnabled = false
+            surfaceTextureHelper?.dispose()
+            surfaceTextureHelper = null
         }
     }
 
