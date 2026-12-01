@@ -245,6 +245,7 @@ class MainActivity : Activity() {
         val permissions = card()
         add(permissions, label("СОСТОЯНИЕ РАЗРЕШЕНИЙ", 11f, cyan, true), 0)
         addSwitch(permissions, "permission_mic", "Микрофон", "Нужен для голосовых команд.", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { requestRuntimePermission(Manifest.permission.RECORD_AUDIO, "микрофон") }
+        addSwitch(permissions, "permission_contacts", "Контакты", "Нужны только для поиска номера по имени при звонке или открытии чата.", checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) { requestRuntimePermission(Manifest.permission.READ_CONTACTS, "контакты") }
         addSwitch(permissions, "permission_a11y", "Управление приложениями", "Нужно для нажатий, прокрутки и блокировки экрана.", isAccessibilityEnabled()) { openAccessibilitySettings() }
         addSwitch(permissions, "permission_overlay", "Поверх других окон", "Нужно для плавающей кнопки и карточек.", Settings.canDrawOverlays(this)) { openOverlaySettings() }
         addSwitch(permissions, "permission_notifications", "Уведомления", "Нужно для кнопок управления в шторке.", Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) { if (Build.VERSION.SDK_INT >= 33) requestRuntimePermission(Manifest.permission.POST_NOTIFICATIONS, "уведомления") }
@@ -347,6 +348,7 @@ class MainActivity : Activity() {
             "bubble_enabled" to (p.getBoolean("bubble_enabled", true) && Settings.canDrawOverlays(this)),
             "neural_voice" to p.getBoolean("neural_voice", true),
             "permission_mic" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
+            "permission_contacts" to (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED),
             "permission_a11y" to isAccessibilityEnabled(),
             "permission_overlay" to Settings.canDrawOverlays(this),
             "permission_notifications" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
