@@ -54,11 +54,7 @@ object MessengerPrefs {
     fun p(ctx: Context) = ctx.getSharedPreferences("kumar_messenger", Context.MODE_PRIVATE)
     fun theme(ctx: Context) = p(ctx).getString("theme", "system") ?: "system"
     fun textScale(ctx: Context) = p(ctx).getFloat("text_scale", 1f)
-    fun isDark(ctx: Context): Boolean = true /* Blood Glass is intentionally dark. */\n    private fun legacyIsDark(ctx: Context): Boolean = when (theme(ctx)) {
-        "dark" -> true
-        "light" -> false
-        else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    }
+    fun isDark(ctx: Context): Boolean = true
 }
 
 /** Настоящий клиент Kumar Messenger. REST хранит состояние, WebSocket сообщает об изменениях. */
