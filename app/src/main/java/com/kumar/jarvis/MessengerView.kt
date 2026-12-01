@@ -761,7 +761,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun stopCallForeground() {
         try {
-            ctx.startService(Intent(ctx, KumarCallService::class.java).setAction(KumarCallService.ACTION_STOP))
+            ctx.stopService(Intent(ctx, KumarCallService::class.java))
         } catch (_: Exception) { }
     }
 
@@ -1078,7 +1078,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     dialog().setTitle(if (video) "Входящий видеозвонок" else "Входящий звонок")
                         .setMessage("Принять вызов?")
                         .setPositiveButton("Принять") { _, _ ->
-                            if (startCallForeground(video)) {
+                            val required = if (video) arrayOf(
+                                android.Manifest.permission.RECORD_AUDIO,
+                                android.Manifest.permission.CAMERA
+                            ) else arrayOf(android.Manifest.permission.RECORD_AUDIO)
+                            val missing = required.filter {
+                                ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+                            }
+                            if (missing.isNotEmpty()) {
+                                (ctx as? Activity)?.requestPermissions(missing.toTypedArray(), 7421)
+                                callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
+                                toast("Не хватает разрешения на микрофон или камеру. Разреши доступ и попроси перезвонить.")
+                            } else if (startCallForeground(video)) {
                                 callRequest(JSONObject().put("action", "join").put("call_id", id)) { data, error ->
                                     if (error != null) {
                                         stopCallForeground()
