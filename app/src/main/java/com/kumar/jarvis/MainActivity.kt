@@ -27,6 +27,8 @@ import android.widget.Switch
 import android.widget.TextView
 
 class MainActivity : Activity() {
+    private var messengerView: MessengerView? = null
+    private var openMessengerTab: (() -> Unit)? = null
     companion object { private const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app" }
     private lateinit var logView: TextView
     private lateinit var url: EditText
@@ -280,7 +282,7 @@ class MainActivity : Activity() {
         setup.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
         permissions.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
         // --- Нижняя навигация: ИИ Kumar / Messenger. Обе вкладки живут постоянно, сервис помощника не затрагивается. ---
-        val messenger = MessengerView(this)
+        val messenger = MessengerView(this).also { messengerView = it }
         val content = FrameLayout(this)
         content.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(messenger, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -326,11 +328,13 @@ class MainActivity : Activity() {
             messenger.setScreenVisible(idx == 1)
             window.statusBarColor = if (idx == 1) messenger.palette().bg else bg
         }
+        openMessengerTab = { if (current != 1) select(1, false) }
         messenger.onPalette = { paint(); if (current == 1) window.statusBarColor = it.bg }
         tabAi.setOnClickListener { if (current != 0) select(0, true) }
         tabMsg.setOnClickListener { if (current != 1) select(1, true) }
         setContentView(frame)
         select(current, false)
+        consumeIncomingCallIntent(intent)
         Bus.listener = { line -> runOnUiThread { log(line); refreshDashboard() } }
         refreshDashboard()
         window.decorView.post { showPermissionWizardIfNeeded() }
@@ -478,6 +482,18 @@ class MainActivity : Activity() {
                 refreshDashboard()
             }
         }
+    }
+
+    private fun consumeIncomingCallIntent(source: Intent?) {
+        if (source?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) != true) return
+        openMessengerTab?.invoke()
+        messengerView?.handleIncomingCallPush(source)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeIncomingCallIntent(intent)
     }
 
     override fun onResume() {
