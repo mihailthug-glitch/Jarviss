@@ -277,6 +277,7 @@ class KumarCallService : Service() {
         if (callSession !== session) callSession?.close()
         callSession = session
         ensureAudioRouter()
+        lastPeerState = PeerConnection.PeerConnectionState.NEW
         remoteSdpReady = false
         session.setLocalIceListener { candidate ->
             sendCallSignal("ice", JSONObject()
