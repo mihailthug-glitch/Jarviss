@@ -21,6 +21,7 @@ class KumarCallSession(
     onState: (PeerConnection.PeerConnectionState) -> Unit,
     onError: (String) -> Unit
 ) {
+    @Volatile private var localIceListener: ((IceCandidate) -> Unit)? = onLocalIce
     private val media = KumarCallEngine(
         context = context,
         iceServers = iceServers,
@@ -30,7 +31,6 @@ class KumarCallSession(
         onError = onError
     )
     private var closed = false
-    @Volatile private var localIceListener: ((IceCandidate) -> Unit)? = onLocalIce
 
     val eglContext get() = media.eglContext
     val localVideoTrack get() = media.localVideoTrack
