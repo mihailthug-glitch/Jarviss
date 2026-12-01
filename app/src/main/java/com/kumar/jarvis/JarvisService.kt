@@ -724,8 +724,30 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         KumarAccessibility.instance?.dump().orEmpty().take(1800)
                     } else ""
                     val t0 = SystemClock.elapsedRealtime()
+                    val streamedText = StringBuilder()
+                    val speechBuffer = StringBuilder()
                     val response = try {
-                        Brain.ask(this, command, screen, step, history, Memory.context(this))
+                        Brain.askStreaming(
+                            this, command, screen, step, history, Memory.context(this),
+                            isActive = { generation == taskGeneration },
+                            onDelta = { piece ->
+                                if (generation == taskGeneration) {
+                                    streamedText.append(piece)
+                                    speechBuffer.append(piece)
+                                    while (true) {
+                                        val current = speechBuffer.toString()
+                                        val boundary = Regex("[.!?][\"»)]*\\s*|\\n").find(current)
+                                        val cut = if (boundary != null) boundary.range.last + 1
+                                            else if (speechBuffer.length >= 120) current.lastIndexOf(' ', 119).takeIf { it > 40 }
+                                            else -1
+                                        if (cut <= 0) break
+                                        val ready = speechBuffer.substring(0, cut).trim()
+                                        speechBuffer.delete(0, cut)
+                                        if (ready.isNotBlank()) sayNeural(ready)
+                                    }
+                                }
+                            }
+                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this))
                     } catch (e: Exception) {
                         if (generation == taskGeneration) {
                             Bus.log("Сервер недоступен: ${e.message}")
@@ -740,6 +762,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         return@execute
                     }
                     val phrase = response.optString("say")
+                    if (streamedText.isNotEmpty()) {
+                        val remaining = speechBuffer.toString().trim()
+                        if (remaining.isNotBlank()) sayNeural(remaining)
+                        if (phrase.startsWith(streamedText.toString()) && phrase.length > streamedText.length) {
+                            sayNeural(phrase.substring(streamedText.length).trim())
+                        }
+                    }
                     var overlayText = phrase
                     response.optJSONArray("remember")?.let { arr ->
                         for (i in 0 until arr.length()) {
@@ -753,7 +782,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (phrase.trim().endsWith("?")) asked = true
                     if (phrase.isNotBlank()) {
                         Bus.log("Кумар: $phrase")
-                        sayNeural(phrase)
+                        if (streamedText.isEmpty()) sayNeural(phrase)
                         AssistantCard.answer(this, phrase)
                     }
                     val actions = response.optJSONArray("actions")
