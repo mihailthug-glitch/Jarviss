@@ -37,17 +37,17 @@ class MainActivity : Activity() {
     private val switchHandlers = mutableMapOf<String, (Boolean) -> Unit>()
     private var permissionWizardRunning = false
     private var permissionWizardStep = 0
-    private val bg = Color.rgb(8, 11, 18)
-    private val panel = Color.rgb(20, 27, 40)
-    private val cyan = Color.rgb(111, 226, 244)
-    private val silver = Color.rgb(226, 235, 247)
-    private val muted = Color.rgb(151, 166, 188)
+    private val bg = Color.rgb(12, 3, 7)
+    private val panel = Color.argb(226, 42, 8, 17)
+    private val cyan = Color.rgb(225, 28, 52)
+    private val silver = Color.rgb(255, 232, 235)
+    private val muted = Color.rgb(190, 145, 153)
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(16), dp(16), dp(16))
-        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(panel, Color.rgb(29, 39, 57))).apply {
-            cornerRadius = dp(20).toFloat(); setStroke(dp(1), Color.rgb(65, 86, 113))
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.argb(232, 56, 9, 20), Color.argb(218, 24, 5, 11))).apply {
+            cornerRadius = dp(20).toFloat(); setStroke(dp(1), Color.argb(180, 145, 25, 45))
         }
     }
     private fun label(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
@@ -60,14 +60,14 @@ class MainActivity : Activity() {
     private fun button(s: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
         text = s; isAllCaps = false; textSize = 14f; setTextColor(if (primary) Color.BLACK else silver)
         background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-            if (primary) intArrayOf(cyan, Color.rgb(180, 248, 255)) else intArrayOf(Color.rgb(48, 62, 84), Color.rgb(35, 46, 65))).apply { cornerRadius = dp(15).toFloat() }
+            if (primary) intArrayOf(Color.rgb(205, 18, 48), Color.rgb(105, 5, 23)) else intArrayOf(Color.argb(235, 72, 15, 29), Color.argb(220, 34, 8, 16))).apply { cornerRadius = dp(15).toFloat() }
         setOnClickListener { action() }
     }
     private fun edit(h: String, v: String, secret: Boolean = false) = EditText(this).apply {
         hint = h; setText(v); textSize = 14f; setTextColor(Color.WHITE); setHintTextColor(muted)
         inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI
         setPadding(dp(12), dp(10), dp(12), dp(10))
-        background = GradientDrawable().apply { setColor(Color.rgb(11, 16, 25)); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Color.rgb(65, 86, 113)) }
+        background = GradientDrawable().apply { setColor(Color.argb(225, 24, 5, 12)); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Color.rgb(115, 24, 43)) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -79,8 +79,8 @@ class MainActivity : Activity() {
         }
         val scroll = ScrollView(this).apply { isFillViewport = true; addView(root) }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(label("◆ JARVISS", 19f, silver, true), LinearLayout.LayoutParams(0, dp(40), 1f))
-        head.addView(label("DIAMOND EDITION", 10f, cyan, true))
+        head.addView(label("◆ KUMAR", 19f, silver, true), LinearLayout.LayoutParams(0, dp(40), 1f))
+        head.addView(label("BLOOD GLASS", 10f, cyan, true))
         add(root, head, 0)
 
         val updateBox = card().apply { visibility = View.GONE }
@@ -256,6 +256,29 @@ class MainActivity : Activity() {
         add(logs, label("СИСТЕМНЫЙ ЖУРНАЛ", 11f, cyan, true), 0)
         logView = label("💎 Кумар готов к настройке.", 12f, silver)
         add(logs, logView, 8); add(root, logs, 12)
+
+        // Компактная главная: дополнительные панели открываются отдельно.
+        val quickMenu = card()
+        add(quickMenu, label("БЫСТРЫЙ ДОСТУП", 11f, cyan, true), 0)
+        add(quickMenu, button("◈  РАЗРЕШЕНИЯ И ДОСТУПЫ", true) { showPanel("permissions") }, 10)
+        add(quickMenu, button("⚙  НАСТРОЙКИ KUMAR") { showPanel("settings") }, 8)
+        add(root, quickMenu, 12)
+        setup.visibility = View.GONE
+        permissions.visibility = View.GONE
+        logs.visibility = View.GONE
+        setup.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
+        permissions.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
+        fun showPanel(which: String) {
+            val home = which == "home"
+            hero.visibility = if (home) View.VISIBLE else View.GONE
+            controls.visibility = if (home) View.VISIBLE else View.GONE
+            quickMenu.visibility = if (home) View.VISIBLE else View.GONE
+            setup.visibility = if (which == "settings") View.VISIBLE else View.GONE
+            permissions.visibility = if (which == "permissions") View.VISIBLE else View.GONE
+            logs.visibility = if (which == "settings") View.VISIBLE else View.GONE
+            if (home) window.statusBarColor = bg
+        }
+
         // --- Нижняя навигация: ИИ Kumar / Messenger. Обе вкладки живут постоянно, сервис помощника не затрагивается. ---
         val messenger = MessengerView(this)
         val content = FrameLayout(this)
