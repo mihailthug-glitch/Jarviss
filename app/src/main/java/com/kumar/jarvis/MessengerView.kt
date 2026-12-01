@@ -968,7 +968,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "offer" -> session.setRemoteDescription(SessionDescription.Type.OFFER, data.optString("sdp")) { ok ->
                 if (ok) {
                     remoteSdpReady = true
-                    pendingIce.toList().forEach(engine::addRemoteIce)
+                    pendingIce.toList().forEach(session::addRemoteIce)
                     pendingIce.clear()
                     session.createAnswer { answer ->
                         if (answer != null) sendCallSignal("answer", JSONObject().put("sdp", answer.description).put("type", answer.type.canonicalForm()))
@@ -978,7 +978,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "answer" -> session.setRemoteDescription(SessionDescription.Type.ANSWER, data.optString("sdp")) { ok ->
                 if (ok) {
                     remoteSdpReady = true
-                    pendingIce.toList().forEach(engine::addRemoteIce)
+                    pendingIce.toList().forEach(session::addRemoteIce)
                     pendingIce.clear()
                 }
             }
