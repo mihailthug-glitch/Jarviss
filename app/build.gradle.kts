@@ -48,6 +48,6 @@ android {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("io.github.webrtc-sdk:android:150.7871.04")
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
 }
