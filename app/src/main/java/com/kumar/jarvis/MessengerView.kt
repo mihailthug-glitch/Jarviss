@@ -393,7 +393,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun openDm(target: Long) {
-        if (target == 0L || target == Long.MIN_VALUE || kotlin.math.abs(target) > 1_000_000_000_000_000L) {
+        if (target <= 0L) {
             toast("У пользователя некорректный Kumar ID.")
             return
         }
