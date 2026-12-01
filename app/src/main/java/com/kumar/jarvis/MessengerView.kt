@@ -97,6 +97,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var iceRecoveryRunnable: Runnable? = null
     private var iceRestartInProgress = false
     private var callSetupTimeout: Runnable? = null
+    private var callConnected = false
     private val pendingCallWire = ArrayDeque<String>()
     private val pendingIce = mutableListOf<IceCandidate>()
     private val pendingSignals = mutableListOf<Pair<String, JSONObject>>()
@@ -801,6 +802,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     callScreen?.setCallStatus(state.name)
                     when (state) {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
+                            callConnected = true
                             iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
                             iceRecoveryRunnable = null
                             iceRestartInProgress = false
@@ -920,6 +922,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun finishCall(notify: Boolean) {
         val id = activeCallId
         activeCallId = null
+        callConnected = false
         cancelCallSetupTimeout()
         if (notify && !id.isNullOrBlank()) callRequest(JSONObject().put("action", "leave").put("call_id", id)) { _, _ -> }
         callScreen?.release()
@@ -943,7 +946,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         cancelCallSetupTimeout()
         val task = Runnable {
             callSetupTimeout = null
-            if (activeCallId != null && callEngine?.connectionState != PeerConnection.PeerConnectionState.CONNECTED) {
+            if (activeCallId != null && !callConnected) {
                 toast("Не удалось установить соединение за 45 секунд. Завершаю вызов.")
                 finishCall(true)
             }
