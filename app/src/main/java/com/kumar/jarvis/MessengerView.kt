@@ -1223,22 +1223,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         }.show()
                 }
             }
-            "call_joined" -> {
-                if (activeCallId != null && callService != null && !fromCallService) return
-                if (callInitiator && event.optString("call_id") == activeCallId) createCallOffer()
-            }
-            "call_signal" -> {
-                if (activeCallId != null && !fromCallService) return
-                if (event.optString("call_id") == activeCallId)
-                    handleCallSignal(event.optString("kind"), event.optJSONObject("data") ?: JSONObject())
-            }
-            "call_left", "call_ended" -> {
-                if (activeCallId != null && !fromCallService) return
-                if (event.optString("call_id") == activeCallId) finishCall(false)
-            }
-            "call_error" -> {
-                if (activeCallId != null && !fromCallService) return
-                toast(event.optString("msg", "Ошибка звонка."))
+            "call_joined", "call_signal", "call_left", "call_ended", "call_error" -> {
+                if (!fromCallService && event.optString("call_id") == activeCallId) {
+                    // Forward the main Messenger socket event as a safety net while the
+                    // service-owned socket is connecting. The service deduplicates both paths.
+                    callService?.acceptSignalingEvent(event)
+                    if (callService != null) return
+                }
+                when (event.optString("t")) {
+                    "call_joined" -> {
+                        if (callInitiator && event.optString("call_id") == activeCallId) createCallOffer()
+                    }
+                    "call_signal" -> if (event.optString("call_id") == activeCallId)
+                        handleCallSignal(event.optString("kind"), event.optJSONObject("data") ?: JSONObject())
+                    "call_left", "call_ended" -> if (event.optString("call_id") == activeCallId) finishCall(false)
+                    "call_error" -> toast(event.optString("msg", "Ошибка звонка."))
+                }
             }
             "invalidate", "read", "typing", "conversation" -> {
                 val cid = event.optString("conv_id")
