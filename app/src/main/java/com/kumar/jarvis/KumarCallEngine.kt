@@ -166,6 +166,7 @@ class KumarCallEngine(
                     var available = 0.0
                     var rtt = 0.0
                     var loss = 0.0
+                    var hasLossSample = false
                     var hasSucceededPair = false
                     report.statsMap.values.forEach { stat ->
                         val values = stat.members
@@ -177,8 +178,11 @@ class KumarCallEngine(
                             if (sampleRtt > 0.0 && (rtt == 0.0 || sampleRtt < rtt)) rtt = sampleRtt
                         }
                         if (stat.type == "remote-inbound-rtp") {
-                            val sampleLoss = values["fractionLost"]?.toString()?.toDoubleOrNull() ?: 0.0
-                            loss = maxOf(loss, sampleLoss)
+                            val sampleLoss = values["fractionLost"]?.toString()?.toDoubleOrNull()
+                            if (sampleLoss != null) {
+                                hasLossSample = true
+                                loss = maxOf(loss, sampleLoss)
+                            }
                         }
                     }
                     statsHandler.post {
@@ -188,7 +192,7 @@ class KumarCallEngine(
                             (rtt > 0.35) || loss > 0.08
                         // Missing stats are not evidence of a healthy network. Upgrade only
                         // after the selected ICE pair reports usable bitrate, RTT and low loss.
-                        val healthy = hasSucceededPair && available >= 1500000.0 &&
+                        val healthy = hasSucceededPair && hasLossSample && available >= 1500000.0 &&
                             rtt > 0.0 && rtt < 0.18 && loss < 0.025
                         if (poor) {
                             lowNetworkSamples++
