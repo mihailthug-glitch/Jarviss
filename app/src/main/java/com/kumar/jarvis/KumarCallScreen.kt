@@ -43,6 +43,7 @@ class KumarCallScreen(
     private lateinit var adaptiveButton: TextView
     private val status: TextView
     private val diagnostics: TextView
+    private val timerHandler = Handler(Looper.getMainLooper())
     private val diagnosticsTask = object : Runnable {
         override fun run() {
             if (!isAttachedToWindow) return
@@ -50,7 +51,6 @@ class KumarCallScreen(
             timerHandler.postDelayed(this, 2000L)
         }
     }
-    private val timerHandler = Handler(Looper.getMainLooper())
     private var connectedAt = 0L
     private val callTimer = object : Runnable {
         override fun run() {
@@ -91,7 +91,7 @@ class KumarCallScreen(
         top.addView(label("KUMAR // SECURE CALL", 11f, red, true))
         status = label("СОЕДИНЕНИЕ...", 13f, textColor, true)
         top.addView(status)
-        diagnostics = label("СЕТЬ • СБОР ДАННЫХ", 10f, muted, false)
+        diagnostics = label("СЕТЬ • СБОР ДАННЫХ", 9f, muted, false).apply { maxLines = 2 }
         top.addView(diagnostics)
         val topLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
             setMargins(dp(16), dp(20), dp(16), 0)
@@ -168,7 +168,17 @@ class KumarCallScreen(
         addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
             setMargins(dp(12), 0, dp(12), dp(14))
         })
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        timerHandler.removeCallbacks(diagnosticsTask)
         timerHandler.post(diagnosticsTask)
+    }
+
+    override fun onDetachedFromWindow() {
+        timerHandler.removeCallbacks(diagnosticsTask)
+        super.onDetachedFromWindow()
     }
 
     fun setCallStatus(value: String) {
