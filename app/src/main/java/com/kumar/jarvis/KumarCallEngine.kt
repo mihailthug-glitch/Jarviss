@@ -53,6 +53,7 @@ class KumarCallEngine(
     private var lowNetworkSamples = 0
     private var goodNetworkSamples = 0
     private var measuredAvailableBps = 0.0
+    @Volatile private var statsRequestInFlight = false
     private val statsTask = object : Runnable {
         override fun run() {
             if (closed) return
@@ -151,53 +152,69 @@ class KumarCallEngine(
         adaptiveEnabled = enabled
         lowNetworkSamples = 0
         goodNetworkSamples = 0
+        applyVideoQuality()
         return adaptiveEnabled
     }
 
     private fun collectNetworkStats() {
-        if (closed || !adaptiveEnabled || !cameraEnabled) return
-        peer.getStats(object : RTCStatsCollectorCallback {
-            override fun onStatsDelivered(report: org.webrtc.RTCStatsReport) {
-                var available = 0.0
-                var rtt = 0.0
-                var loss = 0.0
-                report.statsMap.values.forEach { stat ->
-                    val values = stat.members
-                    if (stat.type == "candidate-pair" && values["state"]?.toString() == "succeeded") {
-                        available = values["availableOutgoingBitrate"]?.toString()?.toDoubleOrNull() ?: available
-                        rtt = values["currentRoundTripTime"]?.toString()?.toDoubleOrNull() ?: rtt
+        if (closed || !adaptiveEnabled || !cameraEnabled || statsRequestInFlight) return
+        statsRequestInFlight = true
+        try {
+            peer.getStats(object : RTCStatsCollectorCallback {
+                override fun onStatsDelivered(report: org.webrtc.RTCStatsReport) {
+                    statsRequestInFlight = false
+                    var available = 0.0
+                    var rtt = 0.0
+                    var loss = 0.0
+                    var hasSucceededPair = false
+                    report.statsMap.values.forEach { stat ->
+                        val values = stat.members
+                        if (stat.type == "candidate-pair" && values["state"]?.toString() == "succeeded") {
+                            hasSucceededPair = true
+                            val outgoing = values["availableOutgoingBitrate"]?.toString()?.toDoubleOrNull() ?: 0.0
+                            if (outgoing > available) available = outgoing
+                            val sampleRtt = values["currentRoundTripTime"]?.toString()?.toDoubleOrNull() ?: 0.0
+                            if (sampleRtt > 0.0 && (rtt == 0.0 || sampleRtt < rtt)) rtt = sampleRtt
+                        }
+                        if (stat.type == "remote-inbound-rtp") {
+                            val sampleLoss = values["fractionLost"]?.toString()?.toDoubleOrNull() ?: 0.0
+                            loss = maxOf(loss, sampleLoss)
+                        }
                     }
-                    if (stat.type == "remote-inbound-rtp") {
-                        loss = values["fractionLost"]?.toString()?.toDoubleOrNull() ?: loss
+                    statsHandler.post {
+                        if (closed || !adaptiveEnabled) return@post
+                        measuredAvailableBps = available
+                        val poor = (available > 0.0 && available < 650000.0) ||
+                            (rtt > 0.35) || loss > 0.08
+                        // Missing stats are not evidence of a healthy network. Upgrade only
+                        // after the selected ICE pair reports usable bitrate, RTT and low loss.
+                        val healthy = hasSucceededPair && available >= 1500000.0 &&
+                            rtt > 0.0 && rtt < 0.18 && loss < 0.025
+                        if (poor) {
+                            lowNetworkSamples++
+                            goodNetworkSamples = 0
+                        } else if (healthy) {
+                            goodNetworkSamples++
+                            lowNetworkSamples = 0
+                        } else {
+                            lowNetworkSamples = 0
+                            goodNetworkSamples = 0
+                        }
+                        if (lowNetworkSamples >= 2 && videoQuality != VideoQuality.DATA_SAVER) {
+                            videoQuality = VideoQuality.DATA_SAVER
+                            applyVideoQuality()
+                            lowNetworkSamples = 0
+                        } else if (goodNetworkSamples >= 3 && videoQuality != VideoQuality.HIGH) {
+                            videoQuality = if (videoQuality == VideoQuality.DATA_SAVER) VideoQuality.BALANCED else VideoQuality.HIGH
+                            applyVideoQuality()
+                            goodNetworkSamples = 0
+                        }
                     }
                 }
-                statsHandler.post {
-                    if (closed || !adaptiveEnabled) return@post
-                    measuredAvailableBps = available
-                    val poor = (available > 0 && available < 650000.0) || rtt > 0.35 || loss > 0.08
-                    val healthy = (available > 1500000.0 || available == 0.0) && (rtt == 0.0 || rtt < 0.18) && loss < 0.025
-                    if (poor) {
-                        lowNetworkSamples++
-                        goodNetworkSamples = 0
-                    } else if (healthy) {
-                        goodNetworkSamples++
-                        lowNetworkSamples = 0
-                    } else {
-                        lowNetworkSamples = 0
-                        goodNetworkSamples = 0
-                    }
-                    if (lowNetworkSamples >= 2 && videoQuality != VideoQuality.DATA_SAVER) {
-                        videoQuality = VideoQuality.DATA_SAVER
-                        applyVideoQuality()
-                        lowNetworkSamples = 0
-                    } else if (goodNetworkSamples >= 3 && videoQuality != VideoQuality.HIGH) {
-                        videoQuality = if (videoQuality == VideoQuality.DATA_SAVER) VideoQuality.BALANCED else VideoQuality.HIGH
-                        applyVideoQuality()
-                        goodNetworkSamples = 0
-                    }
-                }
-            }
-        })
+            })
+        } catch (_: Exception) {
+            statsRequestInFlight = false
+        }
     }
 
     fun cycleVideoQuality(): String {
