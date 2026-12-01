@@ -607,6 +607,7 @@ class KumarCallService : Service() {
         if (notifyServer) sendLeaveRequest()
         closeSignaling()
         activeCallId = null
+        activeCallVideo = false
         apiBaseUrl = null
         accessToken = null
         clearSession(null)
