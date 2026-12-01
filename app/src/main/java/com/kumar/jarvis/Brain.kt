@@ -60,6 +60,91 @@ object Brain {
         } finally { c.disconnect() }
     }
 
+
+    /**
+     * Server-sent events: text deltas arrive before the final action JSON.
+     * Returns null only when the streaming route is unavailable, allowing legacy fallback.
+     */
+    fun askStreaming(
+        ctx: Context,
+        text: String,
+        screen: String,
+        step: Int,
+        history: String,
+        memory: String = "",
+        isActive: () -> Boolean = { true },
+        onDelta: (String) -> Unit
+    ): JSONObject? {
+        val p = prefs(ctx)
+        val base = (p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
+        val endpoint = try { URL(base) } catch (_: Exception) { null }
+        if (endpoint == null || endpoint.protocol != "https" || endpoint.host.isNullOrBlank()) return null
+        val token = Auth.accessToken(ctx)
+        if (token.isBlank()) return JSONObject().put("say", "Сначала войди в аккаунт в настройках приложения.")
+        val c = URL("$base/jarvis_stream").openConnection() as HttpURLConnection
+        try {
+            c.instanceFollowRedirects = false
+            c.requestMethod = "POST"
+            c.connectTimeout = 6000
+            c.readTimeout = 1000
+            c.doOutput = true
+            c.setRequestProperty("Accept", "text/event-stream")
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            c.setRequestProperty("Authorization", "Bearer $token")
+            val body = JSONObject()
+                .put("text", text.take(500))
+                .put("screen", screen.take(1800))
+                .put("step", step.coerceIn(0, 5))
+                .put("history", history.take(1000))
+                .put("memory", memory.take(2400))
+            c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = c.responseCode
+            if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")
+            if (code == 401) {
+                Auth.expireAccess(ctx)
+                return ask(ctx, text, screen, step, history, memory)
+            }
+            if (code == 404 || code == 405 || code == 501 || code >= 500) return null
+            if (code != 200) return JSONObject().put("say", "Ошибка потокового сервера: $code")
+            val reader = java.io.BufferedReader(java.io.InputStreamReader(c.inputStream, Charsets.UTF_8))
+            var eventName = ""
+            var finalResult: JSONObject? = null
+            while (isActive()) {
+                val line = try {
+                    reader.readLine()
+                } catch (_: java.net.SocketTimeoutException) {
+                    if (!isActive()) break
+                    continue
+                } ?: break
+                if (line.startsWith("event:")) {
+                    eventName = line.substringAfter(':').trim()
+                } else if (line.startsWith("data:")) {
+                    val payload = try { JSONObject(line.substringAfter(':').trim()) } catch (_: Exception) { continue }
+                    when (eventName) {
+                        "delta" -> {
+                            val piece = payload.optString("text")
+                            if (piece.isNotEmpty() && isActive()) onDelta(piece)
+                        }
+                        "final" -> {
+                            finalResult = payload
+                            break
+                        }
+                        "error" -> {
+                            return JSONObject().put("say", "Поток ответа оборвался. Повтори команду.")
+                        }
+                    }
+                }
+            }
+            return if (isActive()) finalResult else JSONObject().put("cancelled", true)
+        } catch (_: java.net.SocketTimeoutException) {
+            return if (isActive()) null else JSONObject().put("cancelled", true)
+        } catch (_: Exception) {
+            return if (isActive()) null else JSONObject().put("cancelled", true)
+        } finally {
+            c.disconnect()
+        }
+    }
+
     /** Нейроголос с сервера (MP3). null — недоступно, тогда говорит системный голос. */
     fun tts(ctx: Context, text: String): java.io.File? {
         val base = (prefs(ctx).getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
