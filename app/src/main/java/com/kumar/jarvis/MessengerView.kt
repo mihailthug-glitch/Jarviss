@@ -944,6 +944,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun armCallSetupTimeout() {
         cancelCallSetupTimeout()
+        callConnected = false
         val task = Runnable {
             callSetupTimeout = null
             if (activeCallId != null && !callConnected) {
