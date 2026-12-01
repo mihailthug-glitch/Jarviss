@@ -447,7 +447,13 @@ class KumarCallService : Service() {
         val session = callSession ?: return
         if (iceRestart && iceRestartInProgress) return
         if (!iceRestart && initialOfferCreated) return
-        if (iceRestart) iceRestartInProgress = true else initialOfferCreated = true
+        if (iceRestart) {
+            iceRestartInProgress = true
+            // ICE candidates gathered for the new generation must wait for its matching SDP answer.
+            remoteSdpReady = false
+        } else {
+            initialOfferCreated = true
+        }
         val callback: (SessionDescription?) -> Unit = { offer ->
             if (offer != null) {
                 sendCallSignal("offer", JSONObject()
