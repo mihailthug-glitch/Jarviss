@@ -62,9 +62,10 @@ class KumarCallScreen(
         }
     }
     private var connectedAt = 0L
+    private var callIsConnected = false
     private val callTimer = object : Runnable {
         override fun run() {
-            if (connectedAt == 0L) return
+            if (!callIsConnected || connectedAt == 0L) return
             val elapsed = ((SystemClock.elapsedRealtime() - connectedAt) / 1000L).coerceAtLeast(0L)
             val minutes = elapsed / 60L
             val seconds = elapsed % 60L
@@ -192,10 +193,42 @@ class KumarCallScreen(
     }
 
     fun setCallStatus(value: String) {
-        status.text = value.uppercase()
-        if (value.equals("CONNECTED", ignoreCase = true) && connectedAt == 0L) {
-            connectedAt = SystemClock.elapsedRealtime()
-            timerHandler.post(callTimer)
+        when (value.uppercase()) {
+            "CONNECTED" -> {
+                callIsConnected = true
+                if (connectedAt == 0L) connectedAt = SystemClock.elapsedRealtime()
+                status.setTextColor(Color.rgb(115, 235, 166))
+                timerHandler.removeCallbacks(callTimer)
+                timerHandler.post(callTimer)
+            }
+            "DISCONNECTED" -> {
+                callIsConnected = false
+                timerHandler.removeCallbacks(callTimer)
+                status.text = "СВЯЗЬ ПРЕРВАНА • ВОССТАНАВЛИВАЕМ"
+                status.setTextColor(Color.rgb(255, 194, 92))
+            }
+            "FAILED" -> {
+                callIsConnected = false
+                timerHandler.removeCallbacks(callTimer)
+                status.text = "ПЕРЕЗАПУСК СОЕДИНЕНИЯ"
+                status.setTextColor(Color.rgb(255, 92, 112))
+            }
+            "CONNECTING", "NEW" -> {
+                callIsConnected = false
+                timerHandler.removeCallbacks(callTimer)
+                status.text = "УСТАНАВЛИВАЕМ СОЕДИНЕНИЕ"
+                status.setTextColor(textColor)
+            }
+            "CLOSED" -> {
+                callIsConnected = false
+                timerHandler.removeCallbacks(callTimer)
+                status.text = "ЗВОНОК ЗАВЕРШЁН"
+                status.setTextColor(muted)
+            }
+            else -> {
+                status.text = value.uppercase()
+                status.setTextColor(textColor)
+            }
         }
     }
     fun setMicrophoneEnabled(enabled: Boolean) {
@@ -220,6 +253,7 @@ class KumarCallScreen(
     }
     fun release() {
         connectedAt = 0L
+        callIsConnected = false
         timerHandler.removeCallbacks(callTimer)
         timerHandler.removeCallbacks(diagnosticsTask)
         remoteTrack?.removeSink(remoteRenderer)
