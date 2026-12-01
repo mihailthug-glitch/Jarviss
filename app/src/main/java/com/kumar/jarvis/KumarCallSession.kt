@@ -37,6 +37,7 @@ class KumarCallSession(
     val isMicrophoneEnabled get() = !closed && media.isMicrophoneEnabled
     val isCameraEnabled get() = !closed && media.isCameraEnabled
     val isAdaptiveVideoEnabled get() = !closed && media.isAdaptiveVideoEnabled
+    val networkDiagnostics get() = if (closed) "СЕТЬ • ЗВОНОК ЗАВЕРШЁН" else media.currentNetworkDiagnostics
 
     /** Rebinds ICE delivery to the foreground service after the session is adopted. */
     fun setLocalIceListener(listener: ((IceCandidate) -> Unit)?) {
