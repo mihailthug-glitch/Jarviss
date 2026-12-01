@@ -39,6 +39,7 @@ class KumarCallEngine(
     private val videoSource: VideoSource
     private val videoTrack: VideoTrack
     private val camera: CameraVideoCapturer?
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private val peer: PeerConnection
     private var cameraEnabled = false
     private var frontCamera = true
@@ -126,6 +127,7 @@ class KumarCallEngine(
                 return
             }
             val helper = SurfaceTextureHelper.create("KumarCamera", egl.eglBaseContext)
+            surfaceTextureHelper = helper
             capturer.initialize(helper, appContext, videoSource.capturerObserver)
             try {
                 capturer.startCapture(1280, 720, 30)
@@ -198,6 +200,8 @@ class KumarCallEngine(
         closed = true
         try { camera?.stopCapture() } catch (_: Exception) {}
         camera?.dispose()
+        surfaceTextureHelper?.dispose()
+        surfaceTextureHelper = null
         peer.close()
         peer.dispose()
         audioTrack.dispose()
