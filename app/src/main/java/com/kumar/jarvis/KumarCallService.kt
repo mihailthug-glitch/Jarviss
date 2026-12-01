@@ -18,6 +18,8 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
+import org.webrtc.IceCandidate
+import org.webrtc.SessionDescription
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -42,6 +44,10 @@ class KumarCallService : Service() {
     private var reconnectDelay = 2500L
     private var reconnectTask: Runnable? = null
     private val pendingSignals = ArrayDeque<String>()
+    private val pendingRemoteSignals = ArrayDeque<Pair<String, JSONObject>>()
+    private val pendingRemoteIce = mutableListOf<IceCandidate>()
+    private var remoteSdpReady = false
+    private var callInitiator = false
     private var signalingListener: ((JSONObject) -> Unit)? = null
 
     inner class LocalBinder : Binder() {
@@ -49,6 +55,7 @@ class KumarCallService : Service() {
         fun clearSession(session: KumarCallSession?) { this@KumarCallService.clearSession(session) }
         fun setActiveCall(callId: String, baseUrl: String, token: String) { this@KumarCallService.setActiveCall(callId, baseUrl, token) }
         fun setSignalingListener(listener: ((JSONObject) -> Unit)?) { this@KumarCallService.signalingListener = listener }
+        fun setCallInitiator(initiator: Boolean) { this@KumarCallService.callInitiator = initiator }
         fun sendCallSignal(kind: String, data: JSONObject) { this@KumarCallService.sendCallSignal(kind, data) }
         fun endCall(notifyServer: Boolean = false) { this@KumarCallService.endCall(notifyServer) }
     }
@@ -132,6 +139,16 @@ class KumarCallService : Service() {
     private fun adoptSession(session: KumarCallSession) {
         if (callSession !== session) callSession?.close()
         callSession = session
+        remoteSdpReady = false
+        session.setLocalIceListener { candidate ->
+            sendCallSignal("ice", JSONObject()
+                .put("candidate", candidate.sdp)
+                .put("mid", candidate.sdpMid)
+                .put("mline", candidate.sdpMLineIndex))
+        }
+        val queued = pendingRemoteSignals.toList()
+        pendingRemoteSignals.clear()
+        queued.forEach { (kind, data) -> handleRemoteSignal(kind, data) }
     }
 
     private fun clearSession(session: KumarCallSession?) {
@@ -232,7 +249,82 @@ class KumarCallService : Service() {
     }
 
     private fun dispatchSignalingEvent(event: JSONObject) {
-        signalingListener?.invoke(event)
+        when (event.optString("t")) {
+            "hello" -> {
+                if (callInitiator && callSession != null) restartIceNegotiation()
+            }
+            "call_joined" -> {
+                if (callInitiator && event.optString("call_id") == activeCallId) createCallOffer(false)
+            }
+            "call_signal" -> {
+                if (event.optString("call_id") == activeCallId) {
+                    handleRemoteSignal(
+                        event.optString("kind"),
+                        event.optJSONObject("data") ?: JSONObject()
+                    )
+                }
+            }
+            "call_left", "call_ended", "call_error" -> signalingListener?.invoke(event)
+        }
+    }
+
+    /** SDP and ICE negotiation stay with the foreground service, not the Messenger screen. */
+    private fun createCallOffer(iceRestart: Boolean) {
+        val session = callSession ?: return
+        val create = if (iceRestart) session::createIceRestartOffer else session::createOffer
+        create { offer ->
+            if (offer != null) {
+                sendCallSignal("offer", JSONObject()
+                    .put("sdp", offer.description)
+                    .put("type", offer.type.canonicalForm()))
+            }
+        }
+    }
+
+    private fun restartIceNegotiation() {
+        if (!callInitiator || callSession == null) return
+        createCallOffer(true)
+    }
+
+    private fun handleRemoteSignal(kind: String, data: JSONObject) {
+        val session = callSession
+        if (session == null) {
+            if (pendingRemoteSignals.size >= 256) pendingRemoteSignals.removeFirst()
+            pendingRemoteSignals.addLast(kind to JSONObject(data.toString()))
+            return
+        }
+        when (kind) {
+            "offer" -> session.setRemoteDescription(
+                SessionDescription.Type.OFFER, data.optString("sdp")
+            ) { ok ->
+                if (!ok) return@setRemoteDescription
+                remoteSdpReady = true
+                pendingRemoteIce.toList().forEach(session::addRemoteIce)
+                pendingRemoteIce.clear()
+                session.createAnswer { answer ->
+                    if (answer != null) sendCallSignal("answer", JSONObject()
+                        .put("sdp", answer.description)
+                        .put("type", answer.type.canonicalForm()))
+                }
+            }
+            "answer" -> session.setRemoteDescription(
+                SessionDescription.Type.ANSWER, data.optString("sdp")
+            ) { ok ->
+                if (!ok) return@setRemoteDescription
+                remoteSdpReady = true
+                pendingRemoteIce.toList().forEach(session::addRemoteIce)
+                pendingRemoteIce.clear()
+            }
+            "ice" -> {
+                val candidate = IceCandidate(
+                    data.optString("mid"),
+                    data.optInt("mline"),
+                    data.optString("candidate")
+                )
+                if (remoteSdpReady) session.addRemoteIce(candidate)
+                else if (pendingRemoteIce.size < 512) pendingRemoteIce.add(candidate)
+            }
+        }
     }
 
     private fun sendCallSignal(kind: String, data: JSONObject) {
@@ -272,6 +364,10 @@ class KumarCallService : Service() {
         signalingSocket = null
         signalingConnecting = false
         pendingSignals.clear()
+        pendingRemoteSignals.clear()
+        pendingRemoteIce.clear()
+        remoteSdpReady = false
+        callInitiator = false
     }
 
     private fun endCall(notifyServer: Boolean) {
