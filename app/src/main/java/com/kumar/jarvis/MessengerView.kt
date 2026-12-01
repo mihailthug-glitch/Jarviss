@@ -89,7 +89,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val callActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == KumarCallService.ACTION_HANGUP_EVENT && activeCallId != null) {
-                finishCall(true)
+                finishCall(false)
                 toast("Звонок завершён из уведомления.")
             }
         }
@@ -112,6 +112,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             callService = service as? KumarCallService.LocalBinder
             callSession?.let { callService?.adoptSession(it) }
+            syncActiveCallWithService()
         }
         override fun onServiceDisconnected(name: ComponentName?) { callService = null }
     }
@@ -174,6 +175,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 Context.BIND_AUTO_CREATE
             )
         } catch (_: Exception) { callServiceBindingRequested = false }
+    }
+
+    private fun syncActiveCallWithService() {
+        val id = activeCallId ?: return
+        val token = Auth.accessToken(ctx)
+        if (token.isBlank()) return
+        val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL)
+            ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
+        if (!base.startsWith("https://")) return
+        callService?.setActiveCall(id, base, token)
     }
 
     private fun registerCallActionReceiver() {
@@ -818,6 +829,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 return@callRequest
             }
             activeCallId = call.optString("id")
+            syncActiveCallWithService()
             callInitiator = true
             armCallSetupTimeout()
             createCallMedia(call.optJSONArray("ice_servers"), video)
@@ -838,7 +850,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun stopCallForeground() {
         try {
-            callService?.endCall()
+            callService?.endCall(notifyServer = false)
             ctx.stopService(Intent(ctx, KumarCallService::class.java))
         } catch (_: Exception) { }
     }
@@ -1181,6 +1193,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                                         return@callRequest
                                     }
                                     activeCallId = id
+                                    syncActiveCallWithService()
                                     callInitiator = false
                                     armCallSetupTimeout()
                                     createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
