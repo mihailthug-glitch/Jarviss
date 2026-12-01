@@ -343,6 +343,10 @@ class KumarCallService : Service() {
             initialOfferCreated = false
             remoteSdpReady = false
             iceRestartInProgress = false
+            synchronized(pendingLocalIceDuringRestart) {
+                pendingLocalIceDuringRestart.clear()
+                bufferLocalIceForRestart = false
+            }
         }
         activeCallId = callId
         apiBaseUrl = normalizedBase
@@ -686,7 +690,6 @@ class KumarCallService : Service() {
         remoteSdpReady = false
         callInitiator = false
         iceRestartInProgress = false
-        bufferLocalIceForRestart = false
         lastIceRestartRequestHandledAt = 0L
         pendingCallJoined = false
         initialOfferCreated = false
