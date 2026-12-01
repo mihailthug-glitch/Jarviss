@@ -43,6 +43,7 @@ class KumarCallService : Service() {
     private var lastRemoteVideo: VideoTrack? = null
     private var lastPeerState = PeerConnection.PeerConnectionState.NEW
     private var serviceIceRecoveryTask: Runnable? = null
+    private var iceRestartTimeoutTask: Runnable? = null
     private var callSetupTimeoutTask: Runnable? = null
     private var audioRouter: KumarAudioRouter? = null
     private var restoreMicAfterFocus = false
@@ -283,6 +284,12 @@ class KumarCallService : Service() {
             ) {
                 // The offerer owns ICE restart negotiation. Ask it to create a fresh offer.
                 sendCallSignal("ice_restart_request", JSONObject())
+                val retry = Runnable {
+                    serviceIceRecoveryTask = null
+                    scheduleServiceIceRecovery(false)
+                }
+                serviceIceRecoveryTask = retry
+                handler.postDelayed(retry, 8000L)
             }
         }
         serviceIceRecoveryTask = task
@@ -459,6 +466,7 @@ class KumarCallService : Service() {
             iceRestartInProgress = true
             // ICE candidates gathered for the new generation must wait for its matching SDP answer.
             remoteSdpReady = false
+            armIceRestartTimeout()
         } else {
             initialOfferCreated = true
         }
@@ -468,8 +476,13 @@ class KumarCallService : Service() {
                     .put("sdp", offer.description)
                     .put("type", offer.type.canonicalForm()))
             } else {
-                if (iceRestart) iceRestartInProgress = false
-                else initialOfferCreated = false
+                if (iceRestart) {
+                    iceRestartInProgress = false
+                    cancelIceRestartTimeout()
+                    scheduleServiceIceRecovery(false)
+                } else {
+                    initialOfferCreated = false
+                }
             }
         }
         if (iceRestart) session.createIceRestartOffer(callback) else session.createOffer(callback)
@@ -517,6 +530,25 @@ class KumarCallService : Service() {
         }
     }
 
+    private fun armIceRestartTimeout() {
+        cancelIceRestartTimeout()
+        val callId = activeCallId
+        val task = Runnable {
+            iceRestartTimeoutTask = null
+            if (activeCallId == callId && iceRestartInProgress) {
+                iceRestartInProgress = false
+                scheduleServiceIceRecovery(false)
+            }
+        }
+        iceRestartTimeoutTask = task
+        handler.postDelayed(task, 12_000L)
+    }
+
+    private fun cancelIceRestartTimeout() {
+        iceRestartTimeoutTask?.let(handler::removeCallbacks)
+        iceRestartTimeoutTask = null
+    }
+
     private fun restartIceNegotiation() {
         if (!callInitiator || callSession == null || !initialOfferCreated || iceRestartInProgress) return
         createCallOffer(true)
@@ -560,6 +592,7 @@ class KumarCallService : Service() {
                 if (!ok) return@setRemoteDescription
                 remoteSdpReady = true
                 iceRestartInProgress = false
+                cancelIceRestartTimeout()
                 pendingRemoteIce.toList().forEach(session::addRemoteIce)
                 pendingRemoteIce.clear()
             }
@@ -610,6 +643,7 @@ class KumarCallService : Service() {
         reconnectTask = null
         serviceIceRecoveryTask?.let(handler::removeCallbacks)
         serviceIceRecoveryTask = null
+        cancelIceRestartTimeout()
         cancelServiceCallSetupTimeout()
         audioRouter?.close()
         audioRouter = null
