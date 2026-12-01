@@ -945,7 +945,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             return
         }
         callSession = session
-        if (callService == null) callService?.adoptSession(session)
         callScreen = KumarCallScreen(ctx, session.eglContext,
             onMic = { session.setMicrophoneEnabled(it) },
             onCamera = { session.setCameraEnabled(it) },
