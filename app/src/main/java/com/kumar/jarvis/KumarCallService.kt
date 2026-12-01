@@ -43,6 +43,7 @@ class KumarCallService : Service() {
     private var lastRemoteVideo: VideoTrack? = null
     private var lastPeerState = PeerConnection.PeerConnectionState.NEW
     private var serviceIceRecoveryTask: Runnable? = null
+    private var callSetupTimeoutTask: Runnable? = null
     private var audioRouter: KumarAudioRouter? = null
     private var restoreMicAfterFocus = false
     private var activeCallId: String? = null
@@ -217,6 +218,7 @@ class KumarCallService : Service() {
                     lastPeerState = state
                     when (state) {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
+                            cancelServiceCallSetupTimeout()
                             iceRestartInProgress = false
                             serviceIceRecoveryTask?.let(handler::removeCallbacks)
                             serviceIceRecoveryTask = null
@@ -238,6 +240,26 @@ class KumarCallService : Service() {
         queued.forEach { (kind, data) -> handleRemoteSignal(kind, data) }
         if (pendingCallJoined && callInitiator) createCallOffer(false)
         return session
+    }
+
+    private fun armServiceCallSetupTimeout() {
+        cancelServiceCallSetupTimeout()
+        val callId = activeCallId ?: return
+        val task = Runnable {
+            callSetupTimeoutTask = null
+            if (activeCallId == callId && lastPeerState != PeerConnection.PeerConnectionState.CONNECTED) {
+                callUiListener?.onCallError("Не удалось установить соединение за 45 секунд.")
+                signalingListener?.invoke(JSONObject().put("t", "call_ended").put("call_id", callId))
+                endCall(notifyServer = true)
+            }
+        }
+        callSetupTimeoutTask = task
+        handler.postDelayed(task, 45_000L)
+    }
+
+    private fun cancelServiceCallSetupTimeout() {
+        callSetupTimeoutTask?.let(handler::removeCallbacks)
+        callSetupTimeoutTask = null
     }
 
     private fun scheduleServiceIceRecovery(immediate: Boolean) {
@@ -292,7 +314,10 @@ class KumarCallService : Service() {
         activeCallId = callId
         apiBaseUrl = normalizedBase
         accessToken = token
-        if (changed) connectSignaling()
+        if (changed) {
+            armServiceCallSetupTimeout()
+            connectSignaling()
+        }
     }
 
     /** The foreground service owns the call-only WebSocket, independently of MessengerView. */
@@ -550,6 +575,7 @@ class KumarCallService : Service() {
         reconnectTask = null
         serviceIceRecoveryTask?.let(handler::removeCallbacks)
         serviceIceRecoveryTask = null
+        cancelServiceCallSetupTimeout()
         audioRouter?.close()
         audioRouter = null
         restoreMicAfterFocus = false
@@ -625,6 +651,7 @@ class KumarCallService : Service() {
         accessToken = null
         signalingListener = null
         callUiListener = null
+        cancelServiceCallSetupTimeout()
         clearSession(null)
         network.shutdown()
         super.onDestroy()
