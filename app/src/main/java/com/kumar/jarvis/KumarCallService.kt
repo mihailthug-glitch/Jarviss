@@ -67,6 +67,7 @@ class KumarCallService : Service() {
     private var remoteSdpReady = false
     private var callInitiator = false
     private var iceRestartInProgress = false
+    private var lastIceRestartRequestHandledAt = 0L
     private var hasSignalingConnected = false
     private var pendingCallJoined = false
     private var initialOfferCreated = false
@@ -530,7 +531,11 @@ class KumarCallService : Service() {
         }
         when (kind) {
             "ice_restart_request" -> {
-                if (callInitiator) restartIceNegotiation()
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (callInitiator && now - lastIceRestartRequestHandledAt >= 5000L) {
+                    lastIceRestartRequestHandledAt = now
+                    restartIceNegotiation()
+                }
             }
             "offer" -> {
                 // A restart offer replaces the remote ICE generation. Queue candidates until it is applied.
@@ -618,6 +623,7 @@ class KumarCallService : Service() {
         remoteSdpReady = false
         callInitiator = false
         iceRestartInProgress = false
+        lastIceRestartRequestHandledAt = 0L
         pendingCallJoined = false
         initialOfferCreated = false
         hasSignalingConnected = false
