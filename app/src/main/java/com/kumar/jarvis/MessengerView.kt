@@ -1176,7 +1176,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun handleRealtimeEvent(event: JSONObject, fromCallService: Boolean = false) {
         when (event.optString("t")) {
-            "hello" -> reconnectDelay = 2500L
+            "hello" -> {
+                reconnectDelay = 2500L
+                if (fromCallService && activeCallId != null && callInitiator) scheduleIceRecovery(true)
+            }
             "call_invite" -> {
                 val id = event.optString("call_id")
                 val video = event.optBoolean("video")
