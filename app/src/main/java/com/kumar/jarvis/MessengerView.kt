@@ -966,7 +966,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun scheduleIceRecovery(immediate: Boolean) {
-        if (!callInitiator || activeCallId == null || iceRestartInProgress) return
+        if (!callInitiator || activeCallId == null || (iceRestartInProgress && callService == null)) return
         iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
         val task = Runnable {
             iceRecoveryRunnable = null
@@ -979,7 +979,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun restartCallIce() {
         if (!callInitiator || activeCallId == null || iceRestartInProgress) return
         callService?.let {
-            iceRestartInProgress = true
             it.restartIce()
             return
         }
