@@ -112,7 +112,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val callServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             callService = service as? KumarCallService.LocalBinder
-            callSession?.let { callService?.adoptSession(it) }
+            callSession?.let {
+                callService?.adoptSession(it)
+                callAudioRouter?.close()
+                callAudioRouter = null
+            }
             callUiListener?.let { callService?.setCallUiListener(it) }
             syncActiveCallWithService()
         }
