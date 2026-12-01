@@ -82,6 +82,13 @@ object Brain {
         val token = Auth.accessToken(ctx)
         if (token.isBlank()) return JSONObject().put("say", "Сначала войди в аккаунт в настройках приложения.")
         val c = URL("$base/jarvis_stream").openConnection() as HttpURLConnection
+        val streamedText = StringBuilder()
+        fun partialResult(): JSONObject = JSONObject()
+            .put("say", streamedText.toString())
+            .put("actions", org.json.JSONArray())
+            .put("remember", "")
+            .put("continue", false)
+            .put("stream_error", true)
         try {
             c.instanceFollowRedirects = false
             c.requestMethod = "POST"
@@ -123,23 +130,36 @@ object Brain {
                     when (eventName) {
                         "delta" -> {
                             val piece = payload.optString("text")
-                            if (piece.isNotEmpty() && isActive()) onDelta(piece)
+                            if (piece.isNotEmpty() && isActive()) {
+                                streamedText.append(piece)
+                                onDelta(piece)
+                            }
                         }
                         "final" -> {
                             finalResult = payload
                             break
                         }
                         "error" -> {
-                            return JSONObject().put("say", "Поток ответа оборвался. Повтори команду.")
+                            return if (streamedText.isNotEmpty()) partialResult()
+                            else JSONObject().put("say", "Поток ответа оборвался. Повтори команду.")
                         }
                     }
                 }
             }
-            return if (isActive()) finalResult else JSONObject().put("cancelled", true)
+            if (!isActive()) return JSONObject().put("cancelled", true)
+            return finalResult ?: if (streamedText.isNotEmpty()) partialResult() else null
         } catch (_: java.net.SocketTimeoutException) {
-            return if (isActive()) null else JSONObject().put("cancelled", true)
+            return when {
+                !isActive() -> JSONObject().put("cancelled", true)
+                streamedText.isNotEmpty() -> partialResult()
+                else -> null
+            }
         } catch (_: Exception) {
-            return if (isActive()) null else JSONObject().put("cancelled", true)
+            return when {
+                !isActive() -> JSONObject().put("cancelled", true)
+                streamedText.isNotEmpty() -> partialResult()
+                else -> null
+            }
         } finally {
             c.disconnect()
         }
