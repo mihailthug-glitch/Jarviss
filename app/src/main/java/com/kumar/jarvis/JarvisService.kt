@@ -45,7 +45,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = Executors.newFixedThreadPool(2)
     private var rec: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -54,6 +54,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var listening = false
     private var retryPending = false
     @Volatile private var busy = false
+    @Volatile private var taskGeneration = 0
     private var audioMon: AudioDeviceMonitor? = null
     private var followUp = false
     private var awaitingUntil = 0L
@@ -120,11 +121,24 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             muteSoft()
             val inst = SpeechRecognizer.createSpeechRecognizer(this)
             bargeRec = inst
-            fun check(b: Bundle?): Boolean {
+            fun check(b: Bundle?, finalResult: Boolean = false): Boolean {
                 val list = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return false
-                if (list.any { BARGE.containsMatchIn(it) }) {
+                val heard = list.firstOrNull()?.trim().orEmpty()
+                if (heard.isBlank()) return false
+                if (BARGE.containsMatchIn(heard)) {
                     Bus.log("Перебил: «Кумар, стоп»")
                     stopBarge(); cancelAll(); return true
+                }
+                val wake = WAKE.find(heard)
+                if (wake != null) {
+                    val command = heard.substring(wake.range.last + 1).trim(' ', ',', '.', '!', '?', ':')
+                    // Wait for a final result when the recognizer has heard only the wake word.
+                    if (command.isNotBlank() || finalResult) {
+                        Bus.log(if (command.isBlank()) "Перебил ответ словом активации" else "Перебил ответ новой командой: $command")
+                        interruptSpeechForCommand()
+                        handle(listOf(heard))
+                        return true
+                    }
                 }
                 return false
             }
@@ -141,7 +155,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 override fun onEndOfSpeech() {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onPartialResults(partialResults: Bundle?) { check(partialResults) }
-                override fun onResults(results: Bundle?) { if (!check(results)) again() }
+                override fun onResults(results: Bundle?) { if (!check(results, true)) again() }
                 override fun onError(error: Int) { again() }
             })
             inst.startListening(
@@ -152,6 +166,21 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             )
         } catch (e: Exception) { bargeRec = null; Bus.log("Перебивание: ${e.message}") }
+    }
+
+    /** Stop only the current answer, preserving the service so a new spoken command can run. */
+    private fun interruptSpeechForCommand() {
+        taskGeneration++
+        busy = false
+        neuralQueue.clear()
+        neuralQueueActive = false
+        speakGen++
+        try { tts?.stop() } catch (_: Exception) { }
+        try { streamPlayer?.stop(); streamPlayer?.release() } catch (_: Exception) { }
+        streamPlayer = null
+        speaking = false
+        stopBarge()
+        unmuteBeeps()
     }
 
     private fun neuralOn() = Brain.prefs(this).getBoolean("neural_voice", true)
@@ -306,6 +335,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun cancelAll() {
+        taskGeneration++
+        busy = false
         main.removeCallbacks(retryListening)
         retryPending = false
         awaiting = false
@@ -666,41 +697,69 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun process(command: String) {
+        val generation = ++taskGeneration
         busy = true
         worker.execute {
             var history = ""
             var asked = false
             try {
-                val local = try { LocalCommands.tryHandle(this, command) } catch (e: Exception) { Bus.log("Локальная команда: ${e.message}"); null }
+                if (generation != taskGeneration) return@execute
+                val local = try { LocalCommands.tryHandle(this, command) }
+                catch (e: Exception) { Bus.log("Локальная команда: ${e.message}"); null }
+                if (generation != taskGeneration) return@execute
                 if (local != null) {
-                    if (local.isNotBlank()) { Bus.log("Кумар: $local"); say(local); if (local.trim().endsWith("?")) asked = true }
+                    if (local.isNotBlank()) {
+                        Bus.log("Кумар: $local")
+                        say(local)
+                        if (local.trim().endsWith("?")) asked = true
+                    }
                     val shown = if (local.isNotBlank()) local else LocalCommands.lastResult
                     if (shown.isNotBlank()) AssistantCard.answer(this, shown)
                     return@execute
                 }
                 for (step in 0 until 6) {
+                    if (generation != taskGeneration) break
                     val screen = if (Brain.prefs(this).getBoolean("share_screen_context", false)) {
                         KumarAccessibility.instance?.dump().orEmpty().take(1800)
                     } else ""
                     val t0 = SystemClock.elapsedRealtime()
-                    val response = try { Brain.ask(this, command, screen, step, history, Memory.context(this)) }
-                    catch (e: Exception) { Bus.log("Сервер недоступен: ${e.message}"); aiFallback(command); return@execute }
+                    val response = try {
+                        Brain.ask(this, command, screen, step, history, Memory.context(this))
+                    } catch (e: Exception) {
+                        if (generation == taskGeneration) {
+                            Bus.log("Сервер недоступен: ${e.message}")
+                            aiFallback(command)
+                        }
+                        return@execute
+                    }
+                    if (generation != taskGeneration) return@execute
                     Bus.log("⏱ сервер ответил за ${SystemClock.elapsedRealtime() - t0} мс")
-                    if (response.optBoolean("ai_failed", false)) { aiFallback(command); return@execute }
+                    if (response.optBoolean("ai_failed", false)) {
+                        aiFallback(command)
+                        return@execute
+                    }
                     val phrase = response.optString("say")
                     var overlayText = phrase
                     response.optJSONArray("remember")?.let { arr ->
-                        for (i in 0 until arr.length()) Memory.addFact(this, arr.optString(i))
+                        for (i in 0 until arr.length()) {
+                            if (generation != taskGeneration) return@execute
+                            Memory.addFact(this, arr.optString(i))
+                        }
                     }
                     if (phrase.isNotBlank()) Memory.addTurn(this, command, phrase)
                     val noActions = (response.optJSONArray("actions")?.length() ?: 0) == 0
                     if (convoOn() && noActions && phrase.isNotBlank() && !response.optBoolean("continue", false)) asked = true
                     if (phrase.trim().endsWith("?")) asked = true
-                    if (phrase.isNotBlank()) { Bus.log("Кумар: $phrase"); sayNeural(phrase); AssistantCard.answer(this, phrase) }
+                    if (phrase.isNotBlank()) {
+                        Bus.log("Кумар: $phrase")
+                        sayNeural(phrase)
+                        AssistantCard.answer(this, phrase)
+                    }
                     val actions = response.optJSONArray("actions")
                     if (actions != null) {
                         if (actions.length() > 8) Bus.log("⚠️ Лишние действия ИИ отброшены (лимит 8).")
                         for (index in 0 until minOf(actions.length(), 8)) {
+                            if (generation != taskGeneration) return@execute
                             val action = actions.optJSONObject(index) ?: continue
                             val result = Actions.run(this, action)
                             Bus.log("→ ${action.optString("type")}: $result")
@@ -710,20 +769,24 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         }
                     }
                     if (!response.optBoolean("continue", false)) break
-                    // No artificial pause: continue immediately after each action step.
                 }
             } catch (e: Exception) {
-                Bus.log("Ошибка: ${e.message}")
-                AssistantCard.error(this, e.message ?: "что-то сломалось")
-                Bubble.setState(Bubble.State.ERROR)
-                say("Сорян, братан, что-то сломалось")
+                if (generation == taskGeneration) {
+                    Bus.log("Ошибка: ${e.message}")
+                    AssistantCard.error(this, e.message ?: "что-то сломалось")
+                    Bubble.setState(Bubble.State.ERROR)
+                    say("Сорян, братан, что-то сломалось")
+                }
             } finally {
-                busy = false
-                followUp = asked
-                main.post {
-                    if (!speaking) {
-                        armFollowUp()
-                        if (keepListening()) listen() else endSession(3500L)
+                if (generation == taskGeneration) {
+                    busy = false
+                    followUp = asked
+                    main.post {
+                        if (generation != taskGeneration) return@post
+                        if (!speaking) {
+                            armFollowUp()
+                            if (keepListening()) listen() else endSession(3500L)
+                        }
                     }
                 }
             }
@@ -752,6 +815,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        taskGeneration++
+        busy = false
         running = false
         audioMon?.stop()
         audioMon = null
