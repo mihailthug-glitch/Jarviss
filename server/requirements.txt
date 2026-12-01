@@ -1,8 +1,0 @@
-fastapi>=0.110
-uvicorn>=0.29
-httpx>=0.27
-pydantic>=2.6
-numpy>=1.26
-num2words>=0.5.13
-# torch ставится отдельно (CPU-сборка), см. Dockerfile:
-#   pip install torch --index-url https://download.pytorch.org/whl/cpu
