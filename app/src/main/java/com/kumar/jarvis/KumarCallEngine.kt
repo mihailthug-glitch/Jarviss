@@ -129,7 +129,6 @@ class KumarCallEngine(
             }
             val helper = SurfaceTextureHelper.create("KumarCamera", egl.eglBaseContext)
             surfaceTextureHelper = helper
-            capturer.initialize(helper, appContext, videoSource.capturerObserver)
             try {
                 capturer.initialize(helper, appContext, videoSource.capturerObserver)
                 capturer.startCapture(1280, 720, 30)
