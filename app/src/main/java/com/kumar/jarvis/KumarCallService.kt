@@ -65,6 +65,7 @@ class KumarCallService : Service() {
     private val pendingSignals = ArrayDeque<String>()
     private val pendingRemoteSignals = ArrayDeque<Pair<String, JSONObject>>()
     private val pendingRemoteIce = mutableListOf<IceCandidate>()
+    private val pendingLocalIceDuringRestart = mutableListOf<IceCandidate>()
     private var remoteSdpReady = false
     private var callInitiator = false
     private var iceRestartInProgress = false
@@ -212,10 +213,13 @@ class KumarCallService : Service() {
             applicationContext,
             iceServers,
             onLocalIce = { candidate ->
-                sendCallSignal("ice", JSONObject()
-                    .put("candidate", candidate.sdp)
-                    .put("mid", candidate.sdpMid)
-                    .put("mline", candidate.sdpMLineIndex))
+                if (iceRestartInProgress) {
+                    if (pendingLocalIceDuringRestart.size < 512) {
+                        pendingLocalIceDuringRestart.add(candidate)
+                    }
+                } else {
+                    sendLocalIceCandidate(candidate)
+                }
             },
             onRemoteVideo = { track ->
                 handler.post {
@@ -476,8 +480,13 @@ class KumarCallService : Service() {
                 sendCallSignal("offer", JSONObject()
                     .put("sdp", offer.description)
                     .put("type", offer.type.canonicalForm()))
+                if (iceRestart && pendingLocalIceDuringRestart.isNotEmpty()) {
+                    pendingLocalIceDuringRestart.toList().forEach(::sendLocalIceCandidate)
+                    pendingLocalIceDuringRestart.clear()
+                }
             } else {
                 if (iceRestart) {
+                    pendingLocalIceDuringRestart.clear()
                     iceRestartInProgress = false
                     cancelIceRestartTimeout()
                     scheduleServiceIceRecovery(false)
@@ -609,6 +618,13 @@ class KumarCallService : Service() {
         }
     }
 
+    private fun sendLocalIceCandidate(candidate: IceCandidate) {
+        sendCallSignal("ice", JSONObject()
+            .put("candidate", candidate.sdp)
+            .put("mid", candidate.sdpMid)
+            .put("mline", candidate.sdpMLineIndex))
+    }
+
     private fun sendCallSignal(kind: String, data: JSONObject) {
         val id = activeCallId ?: return
         val wire = JSONObject().put("t", "call_signal").put("call_id", id)
@@ -655,6 +671,7 @@ class KumarCallService : Service() {
         pendingSignals.clear()
         pendingRemoteSignals.clear()
         pendingRemoteIce.clear()
+        pendingLocalIceDuringRestart.clear()
         remoteSdpReady = false
         callInitiator = false
         iceRestartInProgress = false
