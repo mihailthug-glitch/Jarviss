@@ -102,7 +102,11 @@ class KumarCallScreen(
             setPadding(dp(16), dp(18), dp(16), dp(24))
             background = shape(glass, dp(26), Color.rgb(105, 18, 39))
         }
-        val row = LinearLayout(context).apply {
+        val primaryRow = LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val secondaryRow = LinearLayout(context).apply {
             gravity = Gravity.CENTER
             orientation = LinearLayout.HORIZONTAL
         }
@@ -118,25 +122,28 @@ class KumarCallScreen(
             cameraButton.text = if (cameraOn) "▣\nКАМЕРА ВКЛ" else "▣\nКАМЕРА ВЫКЛ"
             cameraButton.background = shape(if (cameraOn) glass else Color.rgb(65, 12, 24), dp(18), red)
         }
-        row.addView(micButton, weightLp())
-        row.addView(cameraButton, weightLp())
-        row.addView(control("⇄\nКАМЕРЫ", "Сменить камеру", false, onSwitchCamera), weightLp())
-        row.addView(control("＋\nУЧАСТНИК", "Добавить участника", false, onAddParticipant), weightLp())
+        primaryRow.addView(micButton, weightLp())
+        primaryRow.addView(cameraButton, weightLp())
+        primaryRow.addView(control("⇄\nКАМЕРЫ", "Сменить камеру", false, onSwitchCamera), weightLp())
+        primaryRow.addView(control("＋\nУЧАСТНИК", "Добавить участника", false, onAddParticipant), weightLp())
         audioButton = control("◖))\nТЕЛЕФОН", "Маршрут звука", false) {
             audioButton.text = "◖))\n" + onAudioRoute()
         }
-        row.addView(audioButton, weightLp())
+        secondaryRow.addView(audioButton, weightLp())
         qualityButton = control("HD\nБАЛАНС", "Качество видео", false) {
             qualityButton.text = "HD\n" + onVideoQuality()
         }
-        row.addView(qualityButton, weightLp())
+        secondaryRow.addView(qualityButton, weightLp())
         adaptiveButton = control("AUTO\nСЕТЬ", "Автоадаптация качества", true) {
             val enabled = onAdaptiveVideo()
             adaptiveButton.text = if (enabled) "AUTO\nСЕТЬ ВКЛ" else "AUTO\nСЕТЬ ВЫКЛ"
             adaptiveButton.background = shape(if (enabled) glass else Color.rgb(65, 12, 24), dp(18), red)
         }
-        row.addView(adaptiveButton, weightLp())
-        bottom.addView(row)
+        secondaryRow.addView(adaptiveButton, weightLp())
+        bottom.addView(primaryRow)
+        bottom.addView(secondaryRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
         val hang = TextView(context).apply {
             text = "✕   ЗАВЕРШИТЬ ЗВОНОК"
             textSize = 14f
