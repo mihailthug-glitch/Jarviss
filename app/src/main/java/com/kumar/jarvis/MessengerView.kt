@@ -1218,7 +1218,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 }
             }
             "call_joined" -> {
-                if (activeCallId != null && !fromCallService) return
+                if (activeCallId != null && callService != null && !fromCallService) return
                 if (callInitiator && event.optString("call_id") == activeCallId) createCallOffer()
             }
             "call_signal" -> {
