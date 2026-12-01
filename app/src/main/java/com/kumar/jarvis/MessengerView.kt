@@ -96,6 +96,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var callAudioRouter: KumarAudioRouter? = null
     private var iceRecoveryRunnable: Runnable? = null
     private var iceRestartInProgress = false
+    private var callSetupTimeout: Runnable? = null
     private val pendingCallWire = ArrayDeque<String>()
     private val pendingIce = mutableListOf<IceCandidate>()
     private val pendingSignals = mutableListOf<Pair<String, JSONObject>>()
@@ -157,7 +158,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             connectRealtime()
             startFallbackRefresh()
         } else {
-            stopRealtime()
+            // Keep signalling alive while a call is active, even when the user switches tabs.
+            if (activeCallId == null) stopRealtime()
             stopFallbackRefresh()
         }
     }
@@ -730,6 +732,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val call = data?.optJSONObject("call") ?: return@callRequest
             activeCallId = call.optString("id")
             callInitiator = true
+            armCallSetupTimeout()
             createCallMedia(call.optJSONArray("ice_servers"), video)
         }
     }
@@ -801,6 +804,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
                             iceRecoveryRunnable = null
                             iceRestartInProgress = false
+                            cancelCallSetupTimeout()
                         }
                         PeerConnection.PeerConnectionState.DISCONNECTED -> scheduleIceRecovery(false)
                         PeerConnection.PeerConnectionState.FAILED -> scheduleIceRecovery(true)
@@ -916,6 +920,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun finishCall(notify: Boolean) {
         val id = activeCallId
         activeCallId = null
+        cancelCallSetupTimeout()
         if (notify && !id.isNullOrBlank()) callRequest(JSONObject().put("action", "leave").put("call_id", id)) { _, _ -> }
         callScreen?.release()
         callScreen?.let { removeView(it) }
@@ -934,8 +939,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         pendingCallWire.clear()
     }
 
+    private fun armCallSetupTimeout() {
+        cancelCallSetupTimeout()
+        val task = Runnable {
+            callSetupTimeout = null
+            if (activeCallId != null && callEngine?.connectionState != PeerConnection.PeerConnectionState.CONNECTED) {
+                toast("Не удалось установить соединение за 45 секунд. Завершаю вызов.")
+                finishCall(true)
+            }
+        }
+        callSetupTimeout = task
+        handler.postDelayed(task, 45_000L)
+    }
+
+    private fun cancelCallSetupTimeout() {
+        callSetupTimeout?.let { handler.removeCallbacks(it) }
+        callSetupTimeout = null
+    }
+
     private fun connectRealtime() {
-        if (!screenVisible || socket != null || socketConnecting) return
+        if ((!screenVisible && activeCallId == null) || socket != null || socketConnecting) return
         if (!Auth.isLoggedIn(ctx)) return
         socketConnecting = true
         io.execute {
@@ -974,7 +997,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                                 if (socket === webSocket) {
                                     flushPendingCallWire()
                                     if (activeCallId != null && callInitiator) scheduleIceRecovery(true)
-                                    loadCurrentScreen()
+                                    if (screenVisible) loadCurrentScreen()
                                 }
                             }
                         }
@@ -1027,6 +1050,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                                 if (error != null) { toast(error); return@callRequest }
                                 activeCallId = id
                                 callInitiator = false
+                                armCallSetupTimeout()
                                 createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
                             }
                         }.setNegativeButton("Отклонить") { _, _ ->
@@ -1054,7 +1078,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun scheduleReconnect() {
-        if (!screenVisible) return
+        if (!screenVisible && activeCallId == null) return
         reconnectRunnable?.let { handler.removeCallbacks(it) }
         val delay = reconnectDelay
         reconnectDelay = (reconnectDelay * 2).coerceAtMost(30000L)
