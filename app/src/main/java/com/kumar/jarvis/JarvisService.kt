@@ -403,7 +403,28 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             return
         }
         tts?.language = Locale("ru", "RU")
-        tts?.setSpeechRate(1.1f)
+        // Prefer an installed Russian male voice. If the engine does not expose gender,
+        // lower pitch gives the system fallback a deeper, less synthetic character.
+        try {
+            val engine = tts
+            val maleVoice = engine?.voices
+                ?.filter { it.locale.language.equals("ru", true) }
+                ?.firstOrNull { voice ->
+                    voice.features.any { it.equals("male", true) } ||
+                        voice.name.contains("male", true) ||
+                        voice.name.contains("man", true)
+                }
+            if (maleVoice != null) {
+                engine.setVoice(maleVoice)
+                Bus.log("Выбран мужской голос TTS: ${maleVoice.name}")
+            } else {
+                Bus.log("Мужской русский голос не найден в движке Android. Использую низкий тембр.")
+            }
+            engine?.setPitch(0.78f)
+        } catch (e: Exception) {
+            Bus.log("Не удалось выбрать мужской TTS: ${e.message}")
+        }
+        tts?.setSpeechRate(0.96f)
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) { finishTtsSpeech() }
