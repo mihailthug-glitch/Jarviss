@@ -29,10 +29,6 @@ import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -65,14 +61,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var retriedOnce = false
     private var useNetworkRecognizerFallback = false
     private var recognizerModeLogged = false
-    private val voiceExec = Executors.newSingleThreadExecutor()
-    private val fetchExec = Executors.newFixedThreadPool(2)
     @Volatile private var speakGen = 0
     private val neuralQueue = java.util.ArrayDeque<String>()
     private var neuralQueueActive = false
-    @Volatile private var player: MediaPlayer? = null
     @Volatile private var streamPlayer: ExoPlayer? = null
-    private var latch: CountDownLatch? = null
     private var bargeRec: SpeechRecognizer? = null
     private var bargeRestarts = 0
     private var lastPartial = ""
@@ -286,16 +278,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (neuralQueueActive) finishNeuralItem() else afterSpeech()
     }
 
-    /** Режем длинный ответ на 2 части: первая предложение грузится и играет, пока качается остальное. */
-    private fun splitForTts(text: String): List<String> {
-        val t = text.trim()
-        if (t.length < 90) return listOf(t)
-        val m = Regex("[.!?…]\\s").find(t, 25) ?: return listOf(t)
-        val first = t.substring(0, m.range.first + 1).trim()
-        val rest = t.substring(m.range.last + 1).trim()
-        return if (rest.length < 3) listOf(t) else listOf(first, rest)
-    }
-
     /** ИИ сервера недоступен: Википедия, иначе поиск в Google. */
     private fun aiFallback(command: String) {
         val wiki = try { Brain.wikiAnswer(command) } catch (_: Exception) { null }
@@ -332,12 +314,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         neuralQueue.clear()
         neuralQueueActive = false
         try { tts?.stop() } catch (_: Exception) { }
-        try { player?.stop(); player?.release() } catch (_: Exception) { }
-        player = null
         try { streamPlayer?.stop(); streamPlayer?.release() } catch (_: Exception) { }
         streamPlayer = null
         speakGen++
-        latch?.countDown()
         speaking = false
         rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
         listening = false
@@ -790,9 +769,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         rec?.let { old -> rec = null; try { old.destroy() } catch (_: Exception) { } }
         tts?.shutdown()
         worker.shutdownNow()
-        voiceExec.shutdownNow()
-        fetchExec.shutdownNow()
-        try { player?.release() } catch (_: Exception) { }
         try { streamPlayer?.release() } catch (_: Exception) { }
         streamPlayer = null
         Bus.log("Кумар остановлен")
