@@ -43,12 +43,15 @@ class KumarCallEngine(
     private val peer: PeerConnection
     private var cameraEnabled = false
     private var frontCamera = true
+    private var videoQuality = VideoQuality.BALANCED
+    private var videoSender: org.webrtc.RtpSender? = null
     private var closed = false
 
     val eglContext get() = egl.eglBaseContext
     val localVideoTrack get() = videoTrack
     val isMicrophoneEnabled get() = audioTrack.enabled()
     val isCameraEnabled get() = cameraEnabled
+    val currentVideoQuality get() = videoQuality.label
 
     init {
         synchronized(KumarCallEngine::class.java) {
@@ -101,7 +104,8 @@ class KumarCallEngine(
             }
         }) ?: throw IllegalStateException("Не удалось создать WebRTC-соединение")
         peer.addTrack(audioTrack, listOf("kumar-media"))
-        peer.addTrack(videoTrack, listOf("kumar-media"))
+        videoSender = peer.addTrack(videoTrack, listOf("kumar-media"))
+        applyVideoQuality()
     }
 
     private fun createCamera(): CameraVideoCapturer? {
@@ -111,6 +115,37 @@ class KumarCallEngine(
             ?: return null
         frontCamera = enumerator.isFrontFacing(name)
         return enumerator.createCapturer(name, null)
+    }
+
+    enum class VideoQuality(val label: String, val bitrate: Int, val fps: Int, val scale: Double) {
+        DATA_SAVER("ЭКОНОМ", 350000, 15, 2.0),
+        BALANCED("БАЛАНС", 900000, 24, 1.0),
+        HIGH("ВЫСОКОЕ", 1800000, 30, 1.0)
+    }
+
+    fun cycleVideoQuality(): String {
+        videoQuality = when (videoQuality) {
+            VideoQuality.DATA_SAVER -> VideoQuality.BALANCED
+            VideoQuality.BALANCED -> VideoQuality.HIGH
+            VideoQuality.HIGH -> VideoQuality.DATA_SAVER
+        }
+        applyVideoQuality()
+        return videoQuality.label
+    }
+
+    private fun applyVideoQuality() {
+        val sender = videoSender ?: return
+        try {
+            val parameters = sender.parameters
+            parameters.encodings.forEach { encoding ->
+                encoding.maxBitrateBps = videoQuality.bitrate
+                encoding.maxFramerate = videoQuality.fps
+                encoding.scaleResolutionDownBy = videoQuality.scale
+            }
+            sender.parameters = parameters
+        } catch (error: Exception) {
+            onError("Не удалось изменить качество видео")
+        }
     }
 
     fun setMicrophoneEnabled(enabled: Boolean) {
@@ -131,7 +166,7 @@ class KumarCallEngine(
             surfaceTextureHelper = helper
             try {
                 capturer.initialize(helper, appContext, videoSource.capturerObserver)
-                capturer.startCapture(1280, 720, 30)
+                capturer.startCapture(960, 540, 24)
                 cameraEnabled = true
                 videoTrack.setEnabled(true)
             } catch (e: Exception) {
@@ -223,6 +258,7 @@ class KumarCallEngine(
         closed = true
         try { camera?.stopCapture() } catch (_: Exception) {}
         camera?.dispose()
+        videoSender = null
         surfaceTextureHelper?.dispose()
         surfaceTextureHelper = null
         peer.close()

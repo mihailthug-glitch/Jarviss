@@ -22,6 +22,7 @@ class KumarCallScreen(
     private val onSwitchCamera: () -> Unit,
     private val onAddParticipant: () -> Unit,
     private val onAudioRoute: () -> String,
+    private val onVideoQuality: () -> String,
     private val onHangup: () -> Unit
 ) : FrameLayout(context) {
     private val red = Color.rgb(224, 18, 49)
@@ -33,6 +34,7 @@ class KumarCallScreen(
     private val micButton: TextView
     private val cameraButton: TextView
     private lateinit var audioButton: TextView
+    private lateinit var qualityButton: TextView
     private val status: TextView
     private var micOn = true
     private var cameraOn = false
@@ -107,6 +109,10 @@ class KumarCallScreen(
             audioButton.text = "◖))\n" + onAudioRoute()
         }
         row.addView(audioButton, weightLp())
+        qualityButton = control("HD\nБАЛАНС", "Качество видео", false) {
+            qualityButton.text = "HD\n" + onVideoQuality()
+        }
+        row.addView(qualityButton, weightLp())
         bottom.addView(row)
         val hang = TextView(context).apply {
             text = "✕   ЗАВЕРШИТЬ ЗВОНОК"

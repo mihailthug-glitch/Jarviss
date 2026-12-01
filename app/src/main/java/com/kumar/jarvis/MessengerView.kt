@@ -808,6 +808,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             onSwitchCamera = { engine.switchCamera() },
             onAddParticipant = { toast("Групповые WebRTC-звонки ещё подключаются. Пока доступен звонок один на один.") },
             onAudioRoute = { callAudioRouter?.nextRoute().orEmpty() },
+            onVideoQuality = { callEngine?.cycleVideoQuality().orEmpty() },
             onHangup = { finishCall(true) }
         ).also {
             it.attachLocal(engine.localVideoTrack)
