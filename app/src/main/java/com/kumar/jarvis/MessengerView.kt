@@ -1,7 +1,18 @@
 package com.kumar.jarvis
 
 import android.app.AlertDialog
+import android.app.Activity
+import android.content.pm.PackageManager
 import android.content.Context
+import android.content.ClipboardManager
+import android.content.ClipData
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.content.ServiceConnection
+import android.content.ComponentName
+import android.os.IBinder
+import android.content.Intent
+import android.media.AudioManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -37,6 +48,9 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import org.webrtc.PeerConnection
+import org.webrtc.IceCandidate
+import org.webrtc.SessionDescription
 
 class MPalette(val dark: Boolean) {
     val bg = Color.rgb(12, 3, 7)
@@ -74,6 +88,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var messagesScroll: ScrollView? = null
     private var chatInput: EditText? = null
     private var screenVisible = false
+    private val callActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == KumarCallService.ACTION_HANGUP_EVENT && activeCallId != null) {
+                finishCall(false)
+                toast("Звонок завершён из уведомления.")
+            }
+        }
+    }
+    private var callActionReceiverRegistered = false
     private var socket: WebSocket? = null
     private var socketConnecting = false
     private var reconnectDelay = 2500L
@@ -81,6 +104,44 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var fallbackRunnable: Runnable? = null
     private var typingRunnable: Runnable? = null
     private var lastMarkedReadId = ""
+    private var activeCallId: String? = null
+    private val pendingIncomingInviteIds = mutableSetOf<String>()
+    private var callCallerId = 0L
+    private var callInitiator = false
+    private var remoteSdpReady = false
+    private var callSession: KumarCallSession? = null
+    private var callUiListener: KumarCallUiListener? = null
+    private var callService: KumarCallService.LocalBinder? = null
+    private val callServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            callService = service as? KumarCallService.LocalBinder
+            val binder = callService
+            if (binder != null) {
+                val serviceSession = binder.activeSession()
+                if (callSession != null && serviceSession !== callSession) {
+                    callService?.adoptSession(callSession!!)
+                    callAudioRouter?.close()
+                    callAudioRouter = null
+                } else if (callSession == null && binder.activeCallId() != null && serviceSession != null) {
+                    restoreActiveCallFromService(binder, serviceSession)
+                }
+                callUiListener?.let { callService?.setCallUiListener(it) }
+            }
+            syncActiveCallWithService()
+        }
+        override fun onServiceDisconnected(name: ComponentName?) { callService = null }
+    }
+    private var callServiceBindingRequested = false
+    private var callScreen: KumarCallScreen? = null
+    private var callAudioRouter: KumarAudioRouter? = null
+    private var callServiceWaitStartedAt = 0L
+    private var iceRecoveryRunnable: Runnable? = null
+    private var iceRestartInProgress = false
+    private var callSetupTimeout: Runnable? = null
+    private var callConnected = false
+    private val pendingCallWire = ArrayDeque<String>()
+    private val pendingIce = mutableListOf<IceCandidate>()
+    private val pendingSignals = mutableListOf<Pair<String, JSONObject>>()
     private val handler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private val wsClient = OkHttpClient.Builder()
@@ -116,7 +177,114 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     init {
         build()
+        registerCallActionReceiver()
+        bindCallService()
         checkServer()
+    }
+
+    private fun bindCallService() {
+        if (callServiceBindingRequested) return
+        try {
+            callServiceBindingRequested = ctx.bindService(
+                Intent(ctx, KumarCallService::class.java),
+                callServiceConnection,
+                Context.BIND_AUTO_CREATE
+            )
+        } catch (_: Exception) { callServiceBindingRequested = false }
+    }
+
+    private fun syncActiveCallWithService() {
+        val id = activeCallId ?: return
+        val token = Auth.accessToken(ctx)
+        if (token.isBlank()) return
+        val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL)
+            ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
+        if (!base.startsWith("https://")) return
+        callService?.setSignalingListener { event ->
+            handler.post { handleRealtimeEvent(event, fromCallService = true) }
+        }
+        callService?.setCallInitiator(callInitiator)
+        callService?.setActiveCall(id, base, token)
+    }
+
+    /** Rebuild only the call surface after Activity/View recreation; keep the service PeerConnection. */
+    private fun restoreActiveCallFromService(
+        binder: KumarCallService.LocalBinder,
+        session: KumarCallSession
+    ) {
+        val id = binder.activeCallId() ?: return
+        activeCallId = id
+        callInitiator = binder.activeCallInitiator()
+        callSession = session
+        callConnected = binder.activePeerState() == PeerConnection.PeerConnectionState.CONNECTED
+        val listener = object : KumarCallUiListener {
+            override fun onRemoteVideo(track: org.webrtc.VideoTrack) {
+                handler.post { callScreen?.attachRemote(track) }
+            }
+            override fun onPeerState(state: PeerConnection.PeerConnectionState) {
+                handler.post { handleCallPeerState(state) }
+            }
+            override fun onCallError(message: String) { handler.post { toast(message) } }
+            override fun onMicrophoneChanged(enabled: Boolean) {
+                handler.post { callScreen?.setMicrophoneEnabled(enabled) }
+            }
+        }
+        callUiListener = listener
+        binder.setCallUiListener(listener)
+        val video = binder.activeCallVideo()
+        callScreen = KumarCallScreen(ctx, session.eglContext,
+            onMic = { session.setMicrophoneEnabled(it) },
+            onCamera = { session.setCameraEnabled(it) },
+            onSwitchCamera = { session.switchCamera() },
+            onAddParticipant = { toast("Групповые WebRTC-звонки пока не поддерживаются.") },
+            onAudioRoute = { binder.nextAudioRoute() },
+            onVideoQuality = { session.cycleVideoQuality() },
+            onAdaptiveVideo = { session.setAdaptiveVideoEnabled(!session.isAdaptiveVideoEnabled) },
+            onDiagnostics = { session.networkDiagnostics },
+            onHangup = { finishCall(true) }
+        ).also {
+            it.attachLocal(session.localVideoTrack)
+            it.setMicrophoneEnabled(session.isMicrophoneEnabled)
+            it.setCameraEnabled(session.isCameraEnabled)
+            it.setCallStatus(binder.activePeerState().name)
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        if (video && !session.isCameraEnabled) session.setCameraEnabled(true)
+        if (callConnected) cancelCallSetupTimeout() else armCallSetupTimeout()
+    }
+
+    private fun registerCallActionReceiver() {
+        if (callActionReceiverRegistered) return
+        try {
+            val filter = IntentFilter(KumarCallService.ACTION_HANGUP_EVENT)
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                ctx.registerReceiver(callActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                ctx.registerReceiver(callActionReceiver, filter)
+            }
+            callActionReceiverRegistered = true
+        } catch (_: Exception) { }
+    }
+
+    private fun unregisterCallActionReceiver() {
+        if (!callActionReceiverRegistered) return
+        try { ctx.unregisterReceiver(callActionReceiver) } catch (_: Exception) { }
+        callActionReceiverRegistered = false
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        registerCallActionReceiver()
+        callUiListener?.let { callService?.setCallUiListener(it) }
+    }
+
+    override fun onDetachedFromWindow() {
+        // Keep the receiver alive while a call is active: tab navigation detaches this view,
+        // but the foreground call notification must still be able to end the session.
+        if (activeCallId == null) unregisterCallActionReceiver()
+        callService?.setCallUiListener(null)
+        super.onDetachedFromWindow()
     }
 
     fun palette() = pal
@@ -131,6 +299,21 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    fun handleIncomingCallPush(intent: Intent?) {
+        if (intent?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) != true) return
+        val callId = intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_CALL_ID).orEmpty()
+        if (callId.isBlank()) return
+        val event = JSONObject()
+            .put("t", "call_invite")
+            .put("call_id", callId)
+            .put("conv_id", intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_CONVERSATION_ID).orEmpty())
+            .put("caller_name", intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_CALLER_NAME).orEmpty())
+            .put("video", intent.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_VIDEO, false))
+            .put("replayed", true)
+        handleRealtimeEvent(event)
+        intent.removeExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH)
+    }
+
     fun setScreenVisible(visible: Boolean) {
         if (screenVisible == visible) return
         screenVisible = visible
@@ -139,7 +322,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             connectRealtime()
             startFallbackRefresh()
         } else {
-            stopRealtime()
+            // Messenger remains attached to the main activity. Keep realtime alive while
+            // another in-app tab is selected so incoming calls can still be surfaced.
+            // Android background delivery after the process is stopped requires push (FCM).
             stopFallbackRefresh()
         }
     }
@@ -149,9 +334,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun build() {
+        // Rebuilding the Messenger surface (for example after a palette/settings change)
+        // must never detach an active call UI from its live WebRTC session.
         removeAllViews()
         setBackgroundColor(pal.bg)
         if (activeConvId == null) buildHomeScreen() else buildChatScreen()
+        callScreen?.let { screen ->
+            if (activeCallId != null && screen.parent == null) {
+                addView(screen, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            }
+        }
     }
 
     private fun buildHomeScreen() {
@@ -393,7 +585,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun openDm(target: Long) {
-        if (target <= 0L) {
+        if (target == 0L || target == Long.MIN_VALUE || kotlin.math.abs(target) > 1_000_000_000_000_000L) {
             toast("У пользователя некорректный Kumar ID.")
             return
         }
@@ -441,6 +633,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             else "Kumar Messenger"
         info.addView(tv(subtitle, 10f, if (conv.optBoolean("online")) pal.ok else pal.muted))
         top.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(iconButton("☎", "Голосовой звонок") { startCall(false) }, LinearLayout.LayoutParams(dp(42), dp(42)))
+        top.addView(iconButton("▣", "Видеозвонок") { startCall(true) }, LinearLayout.LayoutParams(dp(42), dp(42)))
         top.addView(iconButton("⋮", "Информация о чате") { showConversationInfo() }, LinearLayout.LayoutParams(dp(42), dp(42)))
         root.addView(top)
 
@@ -581,7 +775,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             .put("idempotency_key", UUID.randomUUID().toString())
         apiRequest(body) { _, error ->
             input.isEnabled = true
-            if (error != null) toast(error) else {
+            if (error != null) showDiagnosticError(error) else {
                 input.setText("")
                 loadMessages(silent = true)
             }
@@ -655,17 +849,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun apiRequest(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
         if (!Auth.isLoggedIn(ctx)) {
-            handler.post { callback(null, "Войди в аккаунт в настройках приложения.") }
+            handler.post { callback(null, "Сессия отсутствует.\nВойди в аккаунт в настройках приложения.") }
             return
         }
         io.execute {
             var connection: HttpURLConnection? = null
+            val startedAt = System.currentTimeMillis()
+            var endpoint = "не определён"
+            val action = body.optString("action").ifBlank {
+                if (body.optBoolean("view")) "view:${body.optString("section", "list")}" else "unknown"
+            }
             try {
                 val token = Auth.accessToken(ctx)
                 if (token.isBlank()) throw IllegalStateException("Сессия истекла. Войди в аккаунт заново.")
                 val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
                 if (!base.startsWith("https://")) throw IllegalStateException("Для Messenger требуется HTTPS.")
-                connection = (URL("$base/jarvis/messenger").openConnection() as HttpURLConnection).apply {
+                endpoint = "$base/jarvis/messenger"
+                connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 10000
                     readTimeout = 15000
@@ -678,22 +878,423 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val status = connection.responseCode
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                val json = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
-                if (status !in 200..299 || !json.optBoolean("ok", true)) {
-                    throw IllegalStateException(json.optString("msg").ifBlank { "HTTP $status" })
+                val json = try {
+                    if (raw.trim().startsWith("{")) JSONObject(raw) else null
+                } catch (_: Exception) { null }
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (status !in 200..299) {
+                    val serverMessage = json?.optString("msg")?.takeIf { it.isNotBlank() }
+                        ?: raw.trim().take(500).ifBlank { "Сервер не прислал текст ошибки." }
+                    val hint = when (status) {
+                        400 -> "Сервер отклонил параметры запроса."
+                        401 -> "Авторизация не принята. Перезайди в аккаунт."
+                        403 -> "Недостаточно прав для этого действия."
+                        404 -> "Маршрут или запрошенный ресурс не найден."
+                        408 -> "Сервер не успел обработать запрос."
+                        429 -> "Слишком много запросов. Подожди немного."
+                        in 500..599 -> "Внутренняя ошибка сервера."
+                        else -> "HTTP-ошибка при обращении к серверу."
+                    }
+                    throw IllegalStateException(
+                        "Не удалось выполнить действие Messenger.\n\n" +
+                        "Причина: $hint\nHTTP: $status\nДействие: $action\n" +
+                        "Адрес: $endpoint\nВремя ответа: ${elapsed} мс\n" +
+                        "Ответ сервера: $serverMessage"
+                    )
+                }
+                if (json == null) {
+                    throw IllegalStateException(
+                        "Сервер вернул некорректный JSON.\nHTTP: $status\nДействие: $action\n" +
+                        "Адрес: $endpoint\nВремя ответа: ${elapsed} мс\n" +
+                        "Начало ответа: ${raw.trim().take(500).ifBlank { "(пусто)" }}"
+                    )
+                }
+                if (!json.optBoolean("ok", true)) {
+                    val serverMessage = json.optString("msg").ifBlank { "Сервер вернул ok=false." }
+                    throw IllegalStateException(
+                        "Сервер отклонил действие.\nHTTP: $status\nДействие: $action\n" +
+                        "Адрес: $endpoint\nВремя ответа: ${elapsed} мс\nПричина: $serverMessage"
+                    )
                 }
                 handler.post { callback(json, null) }
             } catch (e: Exception) {
-                val message = e.message?.take(180) ?: "Нет связи с сервером."
-                handler.post { callback(null, message) }
+                val message = e.message?.take(900) ?: "Нет связи с сервером."
+                val diagnostic = if (message.contains("HTTP:") || message.contains("Адрес:")) message else {
+                    val elapsed = System.currentTimeMillis() - startedAt
+                    val kind = when (e) {
+                        is java.net.SocketTimeoutException -> "Тайм-аут соединения или ответа."
+                        is java.net.UnknownHostException -> "Не удалось найти сервер по адресу."
+                        is javax.net.ssl.SSLException -> "Ошибка защищённого HTTPS-соединения."
+                        else -> "Сетевая или клиентская ошибка: ${e.javaClass.simpleName}."
+                    }
+                    "$kind\nДействие: $action\nАдрес: $endpoint\n" +
+                    "Время до ошибки: ${elapsed} мс\nПодробности: $message"
+                }
+                handler.post { callback(null, diagnostic) }
             } finally {
                 connection?.disconnect()
             }
         }
     }
 
+    private fun showDiagnosticError(report: String) {
+        val safeReport = report.take(1400)
+        dialog()
+            .setTitle("Диагностика Messenger")
+            .setMessage(safeReport)
+            .setPositiveButton("КОПИРОВАТЬ ОТЧЁТ") { _, _ ->
+                val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Kumar Messenger diagnostic", safeReport))
+                toast("Отчёт скопирован. Токены и пароли не включены.")
+            }
+            .setNegativeButton("ЗАКРЫТЬ", null)
+            .show()
+    }
+
+    private fun startCall(video: Boolean) {
+        if (activeCallId != null) { toast("Звонок уже активен."); return }
+        if (socket == null) { connectRealtime(); toast("Подключаю канал. Повтори вызов через секунду."); return }
+        val permissions = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
+            else arrayOf(android.Manifest.permission.RECORD_AUDIO)
+        val missing = permissions.filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            (ctx as? Activity)?.requestPermissions(missing.toTypedArray(), 7421)
+            toast(if (video) "Разреши доступ к микрофону и камере и повтори вызов." else "Разреши доступ к микрофону и повтори вызов.")
+            return
+        }
+        val convId = activeConvId ?: run { toast("Сначала открой чат."); return }
+        if (!startCallForeground(video)) return
+        callRequest(JSONObject().put("action", "start").put("conv_id", convId).put("video", video)) { data, error ->
+            if (error != null) {
+                stopCallForeground()
+                toast(error)
+                return@callRequest
+            }
+            val call = data?.optJSONObject("call") ?: run {
+                stopCallForeground()
+                toast("Сервер не вернул данные звонка.")
+                return@callRequest
+            }
+            activeCallId = call.optString("id")
+            callInitiator = true
+            syncActiveCallWithService()
+            armCallSetupTimeout()
+            createCallMedia(call.optJSONArray("ice_servers"), video)
+        }
+    }
+
+    private fun startCallForeground(video: Boolean): Boolean {
+        return try {
+            val action = if (video) KumarCallService.ACTION_START_VIDEO else KumarCallService.ACTION_START_VOICE
+            val intent = Intent(ctx, KumarCallService::class.java).setAction(action)
+            if (android.os.Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
+            true
+        } catch (e: Exception) {
+            toast("Не удалось включить режим активного звонка: ${e.message ?: "ошибка Android"}")
+            false
+        }
+    }
+
+    private fun stopCallForeground() {
+        try {
+            callService?.endCall(notifyServer = false)
+            ctx.stopService(Intent(ctx, KumarCallService::class.java))
+        } catch (_: Exception) { }
+    }
+
+    private fun callRequest(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
+        io.execute {
+            var connection: HttpURLConnection? = null
+            try {
+                val token = Auth.accessToken(ctx)
+                if (token.isBlank()) throw IllegalStateException("Войди в аккаунт Kumar.")
+                val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
+                connection = (URL("$base/jarvis/messenger/call").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 12000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = connection.responseCode
+                val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                // Some reverse proxies return a plain integer/body for 404 or 5xx.
+                // Never feed that response to JSONObject: it throws the confusing
+                // "Value 404 of type java.lang.Integer" parse error.
+                val json = if (raw.trimStart().startsWith("{")) {
+                    try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                } else JSONObject()
+                if (code !in 200..299 || !json.optBoolean("ok")) {
+                    val serverMessage = json.optString("msg").ifBlank { "" }
+                    val message = when (code) {
+                        404 -> "Сервер пока не поддерживает звонки (HTTP 404). Нужно обновить backend Kumar и перезапустить сервер."
+                        401 -> "Сессия истекла. Выйди из аккаунта и войди снова."
+                        403 -> "Нет доступа к звонкам в этом чате."
+                        409 -> serverMessage.ifBlank { "В этом чате уже идёт звонок." }
+                        429 -> "Слишком много попыток. Подожди немного."
+                        in 500..599 -> "Ошибка сервера звонков (HTTP $code). Попробуй позже."
+                        else -> serverMessage.ifBlank { "Ошибка запуска звонка (HTTP $code)." }
+                    }
+                    throw IllegalStateException(message)
+                }
+                handler.post { callback(json, null) }
+            } catch (e: Exception) {
+                handler.post { callback(null, e.message ?: "Ошибка звонка.") }
+            } finally { connection?.disconnect() }
+        }
+    }
+
+    private fun createCallMedia(servers: JSONArray?, video: Boolean) {
+        if (callService == null) {
+            if (callServiceWaitStartedAt == 0L) callServiceWaitStartedAt = android.os.SystemClock.elapsedRealtime()
+            bindCallService()
+            if (android.os.SystemClock.elapsedRealtime() - callServiceWaitStartedAt < 4000L) {
+                handler.postDelayed({
+                    if (activeCallId != null && callSession == null) createCallMedia(servers, video)
+                }, 150L)
+                return
+            }
+        }
+        callServiceWaitStartedAt = 0L
+        val ice = mutableListOf<PeerConnection.IceServer>()
+        for (i in 0 until (servers?.length() ?: 0)) {
+            val item = servers?.optJSONObject(i) ?: continue
+            val urls = item.optJSONArray("urls") ?: JSONArray().put(item.optString("urls"))
+            val values = (0 until urls.length()).map { urls.optString(it) }.filter { it.isNotBlank() }
+            if (values.isNotEmpty()) {
+                val builder = PeerConnection.IceServer.builder(values)
+                if (item.has("username")) builder.setUsername(item.optString("username"))
+                if (item.has("credential")) builder.setPassword(item.optString("credential"))
+                ice.add(builder.createIceServer())
+            }
+        }
+        // Normally the foreground service owns audio focus and routing.
+        // Keep a local fallback only if Android has not bound the service yet.
+        if (callService == null) {
+            var restoreMicAfterFocus = false
+            callAudioRouter = KumarAudioRouter(ctx) { hasFocus ->
+                handler.post {
+                    if (!hasFocus) {
+                        restoreMicAfterFocus = callSession?.isMicrophoneEnabled == true
+                        callSession?.setMicrophoneEnabled(false)
+                        callScreen?.setMicrophoneEnabled(false)
+                    } else if (restoreMicAfterFocus) {
+                        callSession?.setMicrophoneEnabled(true)
+                        callScreen?.setMicrophoneEnabled(true)
+                        restoreMicAfterFocus = false
+                    }
+                }
+            }.also { it.start() }
+        }
+        val uiListener = object : KumarCallUiListener {
+            override fun onRemoteVideo(track: org.webrtc.VideoTrack) {
+                handler.post { callScreen?.attachRemote(track) }
+            }
+            override fun onPeerState(state: PeerConnection.PeerConnectionState) {
+                handler.post { handleCallPeerState(state) }
+            }
+            override fun onCallError(message: String) {
+                handler.post { toast(message) }
+            }
+            override fun onMicrophoneChanged(enabled: Boolean) {
+                handler.post { callScreen?.setMicrophoneEnabled(enabled) }
+            }
+        }
+        callUiListener = uiListener
+        callService?.setCallUiListener(uiListener)
+        val session = try {
+            callService?.createSession(ice) ?: KumarCallSession(ctx, ice,
+                onLocalIce = { candidate ->
+                    sendCallSignal("ice", JSONObject().put("candidate", candidate.sdp).put("mid", candidate.sdpMid).put("mline", candidate.sdpMLineIndex))
+                },
+                onRemoteVideo = { track -> handler.post { callScreen?.attachRemote(track) } },
+                onState = { state -> handler.post { handleCallPeerState(state) } },
+                onError = { message -> handler.post { toast(message) } }
+            )
+        } catch (e: Exception) {
+            toast("Не удалось запустить звонок: " + (e.message ?: "ошибка"))
+            finishCall(true)
+            return
+        }
+        callSession = session
+        callScreen = KumarCallScreen(ctx, session.eglContext,
+            onMic = { session.setMicrophoneEnabled(it) },
+            onCamera = { session.setCameraEnabled(it) },
+            onSwitchCamera = { session.switchCamera() },
+            onAddParticipant = { toast("Групповые WebRTC-звонки ещё подключаются. Пока доступен звонок один на один.") },
+            onAudioRoute = { callService?.nextAudioRoute()?.takeIf { it.isNotBlank() } ?: callAudioRouter?.nextRoute().orEmpty() },
+            onVideoQuality = { callSession?.cycleVideoQuality().orEmpty() },
+            onAdaptiveVideo = { callSession?.setAdaptiveVideoEnabled(!(callSession?.isAdaptiveVideoEnabled ?: false)) ?: false },
+            onDiagnostics = { session.networkDiagnostics },
+            onHangup = { finishCall(true) }
+        ).also {
+            it.attachLocal(session.localVideoTrack)
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+        if (video) {
+            session.setCameraEnabled(true)
+            callScreen?.setCameraEnabled(session.isCameraEnabled)
+        }
+        val queued = pendingSignals.toList()
+        pendingSignals.clear()
+        queued.forEach { handleCallSignal(it.first, it.second) }
+    }
+
+    private fun handleCallPeerState(state: PeerConnection.PeerConnectionState) {
+        callScreen?.setCallStatus(state.name)
+        when (state) {
+            PeerConnection.PeerConnectionState.CONNECTED -> {
+                callConnected = true
+                iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
+                iceRecoveryRunnable = null
+                iceRestartInProgress = false
+                cancelCallSetupTimeout()
+            }
+            PeerConnection.PeerConnectionState.DISCONNECTED -> if (callService == null) scheduleIceRecovery(false)
+            PeerConnection.PeerConnectionState.FAILED -> if (callService == null) scheduleIceRecovery(true)
+            else -> Unit
+        }
+    }
+
+    private fun scheduleIceRecovery(immediate: Boolean) {
+        if (!callInitiator || activeCallId == null || (iceRestartInProgress && callService == null)) return
+        iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
+        val task = Runnable {
+            iceRecoveryRunnable = null
+            restartCallIce()
+        }
+        iceRecoveryRunnable = task
+        handler.postDelayed(task, if (immediate) 0L else 3500L)
+    }
+
+    private fun restartCallIce() {
+        if (!callInitiator || activeCallId == null || iceRestartInProgress) return
+        callService?.let {
+            it.restartIce()
+            return
+        }
+        if (socket == null) return
+        iceRestartInProgress = true
+        callSession?.createIceRestartOffer { offer ->
+            if (offer == null) {
+                iceRestartInProgress = false
+                return@createIceRestartOffer
+            }
+            sendCallSignal("offer", JSONObject().put("sdp", offer.description).put("type", offer.type.canonicalForm()))
+        } ?: run { iceRestartInProgress = false }
+    }
+
+    private fun flushPendingCallWire() {
+        val ws = socket ?: return
+        while (pendingCallWire.isNotEmpty()) {
+            if (!ws.send(pendingCallWire.first())) break
+            pendingCallWire.removeFirst()
+        }
+    }
+
+    private fun createCallOffer() {
+        callSession?.createOffer { offer ->
+            if (offer == null) { finishCall(true); return@createOffer }
+            sendCallSignal("offer", JSONObject().put("sdp", offer.description).put("type", offer.type.canonicalForm()))
+        }
+    }
+
+    private fun handleCallSignal(kind: String, data: JSONObject) {
+        val session = callSession
+        if (session == null) { pendingSignals.add(kind to data); return }
+        when (kind) {
+            "offer" -> session.setRemoteDescription(SessionDescription.Type.OFFER, data.optString("sdp")) { ok ->
+                if (ok) {
+                    remoteSdpReady = true
+                    pendingIce.toList().forEach(session::addRemoteIce)
+                    pendingIce.clear()
+                    session.createAnswer { answer ->
+                        if (answer != null) sendCallSignal("answer", JSONObject().put("sdp", answer.description).put("type", answer.type.canonicalForm()))
+                    }
+                }
+            }
+            "answer" -> session.setRemoteDescription(SessionDescription.Type.ANSWER, data.optString("sdp")) { ok ->
+                if (ok) {
+                    remoteSdpReady = true
+                    pendingIce.toList().forEach(session::addRemoteIce)
+                    pendingIce.clear()
+                }
+            }
+            "ice" -> {
+                val candidate = IceCandidate(data.optString("mid"), data.optInt("mline"), data.optString("candidate"))
+                if (remoteSdpReady) session.addRemoteIce(candidate) else pendingIce.add(candidate)
+            }
+        }
+    }
+
+    private fun sendCallSignal(kind: String, data: JSONObject) {
+        if (activeCallId == null) return
+        val service = callService
+        if (service != null) {
+            service.sendCallSignal(kind, data)
+            return
+        }
+        val id = activeCallId ?: return
+        val wire = JSONObject().put("t", "call_signal").put("call_id", id).put("kind", kind).put("data", data).toString()
+        val ws = socket
+        if (ws == null || !ws.send(wire)) {
+            if (pendingCallWire.size >= 256) pendingCallWire.removeFirst()
+            pendingCallWire.addLast(wire)
+        }
+    }
+
+    private fun finishCall(notify: Boolean) {
+        val id = activeCallId
+        callService?.setSignalingListener(null)
+        stopCallForeground()
+        activeCallId = null
+        callConnected = false
+        if (!isAttachedToWindow) unregisterCallActionReceiver()
+        cancelCallSetupTimeout()
+        if (notify && !id.isNullOrBlank()) callRequest(JSONObject().put("action", "leave").put("call_id", id)) { _, _ -> }
+        callScreen?.release()
+        callScreen?.let { removeView(it) }
+        callScreen = null
+        val endingSession = callSession
+        callService?.clearSession(endingSession)
+        endingSession?.close()
+        callSession = null
+        callServiceWaitStartedAt = 0L
+        callAudioRouter?.close()
+        callAudioRouter = null
+        pendingIce.clear()
+        pendingSignals.clear()
+        remoteSdpReady = false
+        callInitiator = false
+        iceRecoveryRunnable?.let { handler.removeCallbacks(it) }
+        iceRecoveryRunnable = null
+        iceRestartInProgress = false
+        pendingCallWire.clear()
+    }
+
+    private fun armCallSetupTimeout() {
+        cancelCallSetupTimeout()
+        callConnected = false
+        val task = Runnable {
+            callSetupTimeout = null
+            if (activeCallId != null && !callConnected) {
+                toast("Не удалось установить соединение за 45 секунд. Завершаю вызов.")
+                finishCall(true)
+            }
+        }
+        callSetupTimeout = task
+        handler.postDelayed(task, 45_000L)
+    }
+
+    private fun cancelCallSetupTimeout() {
+        callSetupTimeout?.let { handler.removeCallbacks(it) }
+        callSetupTimeout = null
+    }
+
     private fun connectRealtime() {
-        if (!screenVisible || socket != null || socketConnecting) return
+        if ((!screenVisible && activeCallId == null) || socket != null || socketConnecting) return
         if (!Auth.isLoggedIn(ctx)) return
         socketConnecting = true
         io.execute {
@@ -720,7 +1321,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val encoded = URLEncoder.encode(ticket, "UTF-8")
                 val request = Request.Builder().url("$wsBase/jarvis/messenger/ws?ticket=$encoded").build()
                 handler.post {
-                    if (!screenVisible) {
+                    // The Messenger tab may be hidden while a call is active.
+                    // Keep the authenticated signalling socket reconnectable until hangup.
+                    if (!screenVisible && activeCallId == null) {
                         socketConnecting = false
                         return@post
                     }
@@ -728,6 +1331,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
                             socketConnecting = false
                             reconnectDelay = 2500L
+                            handler.post {
+                                if (socket === webSocket) {
+                                    flushPendingCallWire()
+                                    if (activeCallId != null && callInitiator) scheduleIceRecovery(true)
+                                    if (screenVisible) loadCurrentScreen()
+                                }
+                            }
                         }
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             try {
@@ -736,14 +1346,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             } catch (_: Exception) {}
                         }
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                            socket = null
-                            socketConnecting = false
-                            scheduleReconnect()
+                            handler.post {
+                                if (socket === webSocket) socket = null
+                                socketConnecting = false
+                                if (activeCallId != null) callScreen?.setCallStatus("СВЯЗЬ ПОТЕРЯНА • ВОССТАНАВЛИВАЮ")
+                                scheduleReconnect()
+                            }
                         }
                         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                            socket = null
-                            socketConnecting = false
-                            scheduleReconnect()
+                            handler.post {
+                                if (socket === webSocket) socket = null
+                                socketConnecting = false
+                                if (activeCallId != null) callScreen?.setCallStatus("ПЕРЕПОДКЛЮЧЕНИЕ…")
+                                scheduleReconnect()
+                            }
                         }
                     })
                 }
@@ -758,9 +1374,84 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun handleRealtimeEvent(event: JSONObject) {
+    private fun handleRealtimeEvent(event: JSONObject, fromCallService: Boolean = false) {
         when (event.optString("t")) {
-            "hello" -> reconnectDelay = 2500L
+            "hello" -> {
+                reconnectDelay = 2500L
+                if (fromCallService && activeCallId != null && callInitiator) scheduleIceRecovery(true)
+            }
+            "call_invite" -> {
+                val id = event.optString("call_id")
+                val video = event.optBoolean("video")
+                val callerName = event.optString("caller_name").trim().ifBlank { "Пользователь Kumar" }
+                if (id.isBlank() || id == activeCallId || !pendingIncomingInviteIds.add(id)) return
+                handler.post {
+                    if (id == activeCallId) {
+                        pendingIncomingInviteIds.remove(id)
+                        return@post
+                    }
+                    dialog().setTitle(if (video) "Видеозвонок от $callerName" else "Звонок от $callerName")
+                        .setMessage("Входящий вызов. Принять?")
+                        .setPositiveButton("Принять") { _, _ ->
+                            val required = if (video) arrayOf(
+                                android.Manifest.permission.RECORD_AUDIO,
+                                android.Manifest.permission.CAMERA
+                            ) else arrayOf(android.Manifest.permission.RECORD_AUDIO)
+                            val missing = required.filter {
+                                ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+                            }
+                            if (missing.isNotEmpty()) {
+                                (ctx as? Activity)?.requestPermissions(missing.toTypedArray(), 7421)
+                                pendingIncomingInviteIds.remove(id)
+                                callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
+                                toast("Не хватает разрешения на микрофон или камеру. Разреши доступ и попроси перезвонить.")
+                            } else if (startCallForeground(video)) {
+                                callRequest(JSONObject().put("action", "join").put("call_id", id)) { data, error ->
+                                    if (error != null) {
+                                        pendingIncomingInviteIds.remove(id)
+                                        stopCallForeground()
+                                        toast(error)
+                                        return@callRequest
+                                    }
+                                    pendingIncomingInviteIds.remove(id)
+                                    activeCallId = id
+                                    callInitiator = false
+                                    syncActiveCallWithService()
+                                    armCallSetupTimeout()
+                                    createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
+                                }
+                            } else {
+                                pendingIncomingInviteIds.remove(id)
+                            }
+                        }.setNegativeButton("Отклонить") { _, _ ->
+                            pendingIncomingInviteIds.remove(id)
+                            callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
+                        }.setOnCancelListener {
+                            pendingIncomingInviteIds.remove(id)
+                        }.show()
+                }
+            }
+            "call_joined", "call_signal", "call_left", "call_ended", "call_error" -> {
+                if (!fromCallService && event.optString("call_id") == activeCallId) {
+                    // Forward the main Messenger socket event as a safety net while the
+                    // service-owned socket is connecting. The service deduplicates both paths.
+                    callService?.acceptSignalingEvent(event)
+                    if (callService != null) return
+                }
+                when (event.optString("t")) {
+                    "call_joined" -> {
+                        if (callInitiator && event.optString("call_id") == activeCallId) createCallOffer()
+                    }
+                    "call_signal" -> if (event.optString("call_id") == activeCallId)
+                        handleCallSignal(event.optString("kind"), event.optJSONObject("data") ?: JSONObject())
+                    "call_left", "call_ended" -> {
+                        val endedId = event.optString("call_id")
+                        pendingIncomingInviteIds.remove(endedId)
+                        if (endedId == activeCallId) finishCall(false)
+                    }
+                    "call_error" -> toast(event.optString("msg", "Ошибка звонка."))
+                }
+            }
             "invalidate", "read", "typing", "conversation" -> {
                 val cid = event.optString("conv_id")
                 if (activeConvId != null && (cid.isBlank() || cid == activeConvId)) loadMessages(silent = true)
@@ -770,7 +1461,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun scheduleReconnect() {
-        if (!screenVisible) return
+        if (!screenVisible && activeCallId == null) return
         reconnectRunnable?.let { handler.removeCallbacks(it) }
         val delay = reconnectDelay
         reconnectDelay = (reconnectDelay * 2).coerceAtMost(30000L)

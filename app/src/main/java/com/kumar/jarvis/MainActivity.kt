@@ -27,6 +27,8 @@ import android.widget.Switch
 import android.widget.TextView
 
 class MainActivity : Activity() {
+    private var messengerView: MessengerView? = null
+    private var openMessengerTab: (() -> Unit)? = null
     companion object { private const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app" }
     private lateinit var logView: TextView
     private lateinit var url: EditText
@@ -58,7 +60,7 @@ class MainActivity : Activity() {
         parent.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) })
     }
     private fun button(s: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
-        text = s; isAllCaps = false; textSize = 14f; setTextColor(if (primary) Color.BLACK else silver)
+        text = s; isAllCaps = false; textSize = 14f; setTextColor(if (primary) Color.WHITE else silver)
         background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
             if (primary) intArrayOf(Color.rgb(205, 18, 48), Color.rgb(105, 5, 23)) else intArrayOf(Color.argb(235, 72, 15, 29), Color.argb(220, 34, 8, 16))).apply { cornerRadius = dp(15).toFloat() }
         setOnClickListener { action() }
@@ -280,7 +282,7 @@ class MainActivity : Activity() {
         setup.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
         permissions.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
         // --- Нижняя навигация: ИИ Kumar / Messenger. Обе вкладки живут постоянно, сервис помощника не затрагивается. ---
-        val messenger = MessengerView(this)
+        val messenger = MessengerView(this).also { messengerView = it }
         val content = FrameLayout(this)
         content.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(messenger, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -303,7 +305,7 @@ class MainActivity : Activity() {
             val barBg = if (current == 1) mp.panel else panel
             val accent = if (current == 1) mp.accent else cyan
             val dim = if (current == 1) mp.muted else muted
-            val onAcc = if (current == 1) mp.onAccent else Color.BLACK
+            val onAcc = if (current == 1) mp.onAccent else Color.WHITE
             bar.setBackgroundColor(barBg)
             window.navigationBarColor = barBg
             for ((i, t) in listOf(tabAi, tabMsg).withIndex()) {
@@ -326,11 +328,13 @@ class MainActivity : Activity() {
             messenger.setScreenVisible(idx == 1)
             window.statusBarColor = if (idx == 1) messenger.palette().bg else bg
         }
+        openMessengerTab = { if (current != 1) select(1, false) }
         messenger.onPalette = { paint(); if (current == 1) window.statusBarColor = it.bg }
         tabAi.setOnClickListener { if (current != 0) select(0, true) }
         tabMsg.setOnClickListener { if (current != 1) select(1, true) }
         setContentView(frame)
         select(current, false)
+        consumeIncomingCallIntent(intent)
         Bus.listener = { line -> runOnUiThread { log(line); refreshDashboard() } }
         refreshDashboard()
         window.decorView.post { showPermissionWizardIfNeeded() }
@@ -342,7 +346,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(8), dp(6), dp(8))
-            background = GradientDrawable().apply { setColor(Color.rgb(13, 19, 30)); cornerRadius = dp(13).toFloat() }
+            background = GradientDrawable().apply { setColor(Color.argb(220, 48, 9, 20)); cornerRadius = dp(13).toFloat(); setStroke(dp(1), Color.argb(150, 125, 22, 42)) }
         }
         val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         textCol.addView(label(title, 14f, silver, true))
@@ -480,8 +484,21 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun consumeIncomingCallIntent(source: Intent?) {
+        if (source?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) != true) return
+        openMessengerTab?.invoke()
+        messengerView?.handleIncomingCallPush(source)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeIncomingCallIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
+        KumarPushRegistration.sync(this)
         if (::logView.isInitialized) {
             refreshDashboard()
             if (permissionWizardRunning) window.decorView.post { runPermissionWizardStep() }

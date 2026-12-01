@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "651302919161",
+    "project_id": "kumar-bb3e9",
+    "storage_bucket": "kumar-bb3e9.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:651302919161:android:3667b1e18abc438074fb28",
+        "android_client_info": {
+          "package_name": "com.kumar.jarvis"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAFQkZpQuPp12c7Gvm8_6RpLiJt8lCCMiw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
