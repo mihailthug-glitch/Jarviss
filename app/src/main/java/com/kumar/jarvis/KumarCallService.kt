@@ -48,6 +48,7 @@ class KumarCallService : Service() {
     private val pendingRemoteIce = mutableListOf<IceCandidate>()
     private var remoteSdpReady = false
     private var callInitiator = false
+    private var iceRestartInProgress = false
     private var signalingListener: ((JSONObject) -> Unit)? = null
 
     inner class LocalBinder : Binder() {
@@ -56,6 +57,7 @@ class KumarCallService : Service() {
         fun setActiveCall(callId: String, baseUrl: String, token: String) { this@KumarCallService.setActiveCall(callId, baseUrl, token) }
         fun setSignalingListener(listener: ((JSONObject) -> Unit)?) { this@KumarCallService.signalingListener = listener }
         fun setCallInitiator(initiator: Boolean) { this@KumarCallService.callInitiator = initiator }
+        fun restartIce() { this@KumarCallService.restartIceNegotiation() }
         fun sendCallSignal(kind: String, data: JSONObject) { this@KumarCallService.sendCallSignal(kind, data) }
         fun endCall(notifyServer: Boolean = false) { this@KumarCallService.endCall(notifyServer) }
     }
@@ -271,18 +273,23 @@ class KumarCallService : Service() {
     /** SDP and ICE negotiation stay with the foreground service, not the Messenger screen. */
     private fun createCallOffer(iceRestart: Boolean) {
         val session = callSession ?: return
-        val create = if (iceRestart) session::createIceRestartOffer else session::createOffer
+        if (iceRestart && iceRestartInProgress) return
+        if (iceRestart) iceRestartInProgress = true
+        val create: (( (SessionDescription?) -> Unit) -> Unit) =
+            if (iceRestart) session::createIceRestartOffer else session::createOffer
         create { offer ->
             if (offer != null) {
                 sendCallSignal("offer", JSONObject()
                     .put("sdp", offer.description)
                     .put("type", offer.type.canonicalForm()))
+            } else if (iceRestart) {
+                iceRestartInProgress = false
             }
         }
     }
 
     private fun restartIceNegotiation() {
-        if (!callInitiator || callSession == null) return
+        if (!callInitiator || callSession == null || iceRestartInProgress) return
         createCallOffer(true)
     }
 
@@ -312,6 +319,7 @@ class KumarCallService : Service() {
             ) { ok ->
                 if (!ok) return@setRemoteDescription
                 remoteSdpReady = true
+                iceRestartInProgress = false
                 pendingRemoteIce.toList().forEach(session::addRemoteIce)
                 pendingRemoteIce.clear()
             }
@@ -368,6 +376,7 @@ class KumarCallService : Service() {
         pendingRemoteIce.clear()
         remoteSdpReady = false
         callInitiator = false
+        iceRestartInProgress = false
     }
 
     private fun endCall(notifyServer: Boolean) {
