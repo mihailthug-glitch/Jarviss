@@ -23,16 +23,16 @@ object SecretStore {
             generateKey()
         }
     }
-    fun put(ctx: Context, value: String) {
+    fun put(ctx: Context, value: String, field: String = FIELD) {
         val p = ctx.getSharedPreferences("kumar", Context.MODE_PRIVATE)
-        if (value.isBlank()) { p.edit().remove(FIELD).remove("token").apply(); return }
+        if (value.isBlank()) { p.edit().remove(field).remove("token").apply(); return }
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val bytes = c.iv + c.doFinal(value.toByteArray(Charsets.UTF_8))
-        p.edit().putString(FIELD, Base64.encodeToString(bytes, Base64.NO_WRAP)).remove("token").apply()
+        p.edit().putString(field, Base64.encodeToString(bytes, Base64.NO_WRAP)).remove("token").apply()
     }
-    fun get(ctx: Context): String {
+    fun get(ctx: Context, field: String = FIELD): String {
         val p = ctx.getSharedPreferences("kumar", Context.MODE_PRIVATE)
-        val raw = p.getString(FIELD, null) ?: return ""
+        val raw = p.getString(field, null) ?: return ""
         return try {
             val b = Base64.decode(raw, Base64.NO_WRAP)
             val c = Cipher.getInstance("AES/GCM/NoPadding")

@@ -177,7 +177,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
         val base = (Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
             ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
-        if (!base.startsWith("https://") || SecretStore.get(this).isBlank()) {
+        if (!base.startsWith("https://") || !Auth.isLoggedIn(this)) {
             say(text)
             return
         }

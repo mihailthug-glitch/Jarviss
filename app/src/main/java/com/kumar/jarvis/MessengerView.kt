@@ -635,8 +635,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun checkServer() {
-        if (SecretStore.get(ctx).isBlank()) {
-            serverState = "Нужен личный токен Jarviss"
+        if (!Auth.isLoggedIn(ctx)) {
+            serverState = "Войди в аккаунт в настройках приложения"
             serverOk = false
             renderList()
             return
@@ -658,14 +658,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun apiRequest(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
-        val token = SecretStore.get(ctx)
-        if (token.isBlank()) {
-            handler.post { callback(null, "Добавь личный jv1-токен в настройках ИИ Kumar.") }
+        if (!Auth.isLoggedIn(ctx)) {
+            handler.post { callback(null, "Войди в аккаунт в настройках приложения.") }
             return
         }
         io.execute {
             var connection: HttpURLConnection? = null
             try {
+                val token = Auth.accessToken(ctx)
+                if (token.isBlank()) throw IllegalStateException("Сессия истекла. Войди в аккаунт заново.")
                 val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
                 if (!base.startsWith("https://")) throw IllegalStateException("Для Messenger требуется HTTPS.")
                 connection = (URL("$base/jarvis/messenger").openConnection() as HttpURLConnection).apply {
@@ -697,12 +698,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun connectRealtime() {
         if (!screenVisible || socket != null || socketConnecting) return
-        val token = SecretStore.get(ctx)
-        if (token.isBlank()) return
+        if (!Auth.isLoggedIn(ctx)) return
         socketConnecting = true
         io.execute {
             var connection: HttpURLConnection? = null
             try {
+                val token = Auth.accessToken(ctx)
+                if (token.isBlank()) throw IllegalStateException("Not signed in")
                 val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
                 if (!base.startsWith("https://")) throw IllegalStateException("HTTPS required")
                 connection = (URL("$base/jarvis/messenger/ws-ticket").openConnection() as HttpURLConnection).apply {

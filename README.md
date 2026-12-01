@@ -1,28 +1,33 @@
 # Jarviss / Кумар для Android
 
-## Android privacy and setup
+Голосовой помощник для Android: слушает команду, отвечает естественным русским голосом и управляет телефоном (приложения, звонки, сообщения, будильники, громкость, нажатия на экране и т.д.).
 
-- Default HTTPS endpoint: `https://kumar-bot.ethiodeploy.app`.
-- Each user must supply their own server credential/token. No shared bearer token is embedded in this public APK or repository.
-- API requests use HTTPS and a bearer token encrypted at rest with Android Keystore (AES-GCM).
-- Android speech recognition is provided by the configured system speech service; the provider may process audio according to its own policy.
-- Screen text sharing is OFF by default. The user must explicitly enable it in the app. Avoid enabling it in banking, password-manager, authentication, or other private apps. Known financial/authenticator package names are filtered locally.
-- Accessibility permission is optional and must be enabled manually in Android Settings. It allows requested UI clicks, typing, scrolling, Back/Home and related actions. Grant it only if you trust this app.
-- Calls open the dialer for manual confirmation. SMS opens a compose screen and requires the user to press Send. Alarms/timers open system UI for confirmation.
-- The app does not request SMS sending or call placing permissions.
+Состоит из двух частей:
 
-## Build
+- **`app/`** — Android-приложение.
+- **`server/`** — сервер: регистрация и вход по логину и паролю, ИИ (бесплатная LLM) и нейроголос Silero. Инструкция по запуску: [`server/README.md`](server/README.md).
 
-GitHub Actions builds a debug APK and, when signing secrets are configured, a signed release APK. Download the latest successful `jarviss-signed-release-apk` artifact for installation.
+## Как пользоваться
 
-## Security
+1. Установи APK (см. «Сборка»).
+2. В настройках приложения введи адрес сервера, придумай логин и пароль и нажми **«Создать аккаунт»**. В следующий раз — **«Войти»**.
+3. Дай разрешения (микрофон, контакты, звонки), по желанию включи управление приложениями (специальные возможности) и нажми «Говорить».
 
-Never commit API keys, passwords, signing keys, or `.env` files. Keep the release keystore and its passwords backed up offline. A shared bearer token should never be shipped inside a public APK.
+## Приватность и безопасность
 
-Latest Android accessibility and app-launch fixes are included in the current main branch.
+- Пароль не хранится на телефоне. После входа сервер выдаёт короткий access-токен (1 час) и refresh-токен (90 дней); оба шифруются Android Keystore (AES-GCM) и обновляются автоматически. На сервере пароли хранятся только в виде хеша scrypt.
+- Запросы идут только по HTTPS, редиректы блокируются.
+- Распознавание речи выполняет системный сервис Android; провайдер может обрабатывать аудио по своей политике.
+- Передача текста экрана ИИ **выключена по умолчанию**; не включай её в банковских приложениях, менеджерах паролей и других приватных программах. Известные финансовые приложения и аутентификаторы отфильтровываются локально.
+- Специальные возможности включаются вручную в настройках Android и нужны для нажатий, ввода текста, прокрутки, «назад/домой». Включай, только если доверяешь приложению.
+- SMS только подготавливается — «Отправить» нажимает пользователь. Звонки: если выдано разрешение `CALL_PHONE`, приложение набирает номер сразу, иначе открывает набор номера. Будильники и таймеры ставятся через системное приложение «Часы».
+- Не публикуй в репозитории ключи API, пароли, ключи подписи и файлы `.env`.
 
-## User token onboarding
+## Сборка
 
-The Android app ships with only the public HTTPS server URL. It does not contain a shared API token.
-For the current backend, a user needs an individual bearer token issued by the service administrator. Until a self-service registration/token-issuance endpoint is implemented on the backend, users cannot mint their own token inside the APK; the administrator must create/provision one through the backend's supported admin mechanism and deliver it privately.
-Never place bearer tokens in source code, APK resources, GitHub Actions artifacts, screenshots, or public chat. Revoke and rotate any token that has been exposed.
+GitHub Actions собирает debug APK и, если настроены секреты подписи, подписанный release APK (артефакт `jarviss-signed-release-apk`).
+
+## Известные ограничения
+
+- Мессенджер Kumar (раздел внутри приложения) требует отдельного серверного API (`/jarvis/messenger`), в новом сервере он пока не реализован: сервер отвечает, что функция не включена.
+- Сброса пароля нет: для этого нужна почта. Пока логин и пароль восстановить нельзя — только создать новый аккаунт.

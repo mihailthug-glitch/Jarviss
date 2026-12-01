@@ -11,15 +11,15 @@ object Brain {
         if (!contains("url")) edit().putString("url", DEFAULT_SERVER_URL).apply()
     }
 
-    fun ask(ctx: Context, text: String, screen: String, step: Int, history: String, memory: String = ""): JSONObject {
+    fun ask(ctx: Context, text: String, screen: String, step: Int, history: String, memory: String = "", retry: Boolean = true): JSONObject {
         val p = prefs(ctx)
         val base = (p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
         if (base.isBlank()) return JSONObject().put("say", "Не задан адрес сервера.")
         val endpoint = try { URL(base) } catch (_: Exception) { null }
         if (endpoint == null || endpoint.protocol != "https" || endpoint.host.isNullOrBlank())
             return JSONObject().put("say", "Запрос заблокирован: нужен HTTPS адрес.")
-        val token = SecretStore.get(ctx)
-        if (token.isBlank()) return JSONObject().put("say", "Сначала задай токен сервера в настройках.")
+        val token = Auth.accessToken(ctx)
+        if (token.isBlank()) return JSONObject().put("say", "Сначала войди в аккаунт в настройках приложения.")
         val c = URL("$base/jarvis").openConnection() as HttpURLConnection
         try {
             c.instanceFollowRedirects = false
@@ -39,6 +39,11 @@ object Brain {
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
             if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")
+            if (code == 401) {
+                Auth.expireAccess(ctx)
+                return if (retry) ask(ctx, text, screen, step, history, memory, retry = false)
+                else JSONObject().put("say", "Сессия истекла. Войди в аккаунт заново в настройках.")
+            }
             val stream = if (code < 400) c.inputStream else c.errorStream
             val out = java.io.ByteArrayOutputStream()
             if (stream != null) stream.use { input ->
@@ -58,7 +63,7 @@ object Brain {
     /** Нейроголос с сервера (MP3). null — недоступно, тогда говорит системный голос. */
     fun tts(ctx: Context, text: String): java.io.File? {
         val base = (prefs(ctx).getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
-        val token = SecretStore.get(ctx)
+        val token = Auth.accessToken(ctx)
         if (token.isBlank() || !base.startsWith("https://")) return null
         val c = URL("$base/jarvis_tts").openConnection() as HttpURLConnection
         try {

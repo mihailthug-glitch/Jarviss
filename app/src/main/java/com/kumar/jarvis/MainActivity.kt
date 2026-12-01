@@ -30,7 +30,9 @@ class MainActivity : Activity() {
     companion object { private const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app" }
     private lateinit var logView: TextView
     private lateinit var url: EditText
-    private lateinit var token: EditText
+    private lateinit var userField: EditText
+    private lateinit var passField: EditText
+    private lateinit var accountState: TextView
     private val liveSwitches = mutableMapOf<String, Switch>()
     private val switchHandlers = mutableMapOf<String, (Boolean) -> Unit>()
     private var permissionWizardRunning = false
@@ -136,16 +138,30 @@ class MainActivity : Activity() {
         val setup = card()
         add(setup, label("ПОДКЛЮЧЕНИЕ И ЗАЩИТА", 11f, cyan, true), 0)
         url = edit("HTTPS адрес сервера", p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL)
-        token = edit("Токен сервера (зашифруется)", SecretStore.get(this), true)
-        add(setup, url, 10); add(setup, token, 8)
-        add(setup, label("Адрес сервера уже заполнен. Личный токен выдаёт администратор сервиса после регистрации. Не используй общий токен из чата и не вставляй секреты в публичный APK.", 11f, muted), 8)
-        add(setup, button("СОХРАНИТЬ НАСТРОЙКИ", action = {
+        add(setup, url, 10)
+        accountState = label(accountText(), 12f, cyan)
+        add(setup, accountState, 12)
+        userField = edit("Логин (латиница, цифры, . _ -)", Auth.username(this)).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        passField = edit("Пароль (минимум 8 символов)", "", true)
+        add(setup, userField, 8); add(setup, passField, 8)
+        add(setup, label("Нет аккаунта — придумай логин и пароль и нажми «Создать аккаунт». Пароль на телефоне не хранится: после входа приложение получает защищённый токен.", 11f, muted), 8)
+        add(setup, button("ВОЙТИ", primary = true, action = { authenticate(register = false) }), 8)
+        add(setup, button("СОЗДАТЬ АККАУНТ", action = { authenticate(register = true) }), 8)
+        add(setup, button("ВЫЙТИ ИЗ АККАУНТА", action = {
+            Auth.logout(this)
+            accountState.text = accountText()
+            log("Ты вышел из аккаунта.")
+        }), 8)
+        add(setup, button("СОХРАНИТЬ АДРЕС СЕРВЕРА", action = {
             val endpoint = url.text.toString().trim().trimEnd('/')
-            if (!endpoint.startsWith("https://")) log("Настройки не сохранены: сервер должен использовать HTTPS.")
+            if (!endpoint.startsWith("https://")) log("Адрес не сохранён: сервер должен использовать HTTPS.")
             else {
+                if (endpoint != (p.getString("url", "") ?: "")) Auth.logout(this)  // другой сервер — другие аккаунты
                 p.edit().putString("url", endpoint).apply()
-                SecretStore.put(this, token.text.toString().trim())
-                log("Настройки сохранены. Токен защищён Android Keystore.")
+                accountState.text = accountText()
+                log("Адрес сохранён.")
             }
         }), 8)
         add(setup, button("ВКЛЮЧИТЬ УПРАВЛЕНИЕ ПРИЛОЖЕНИЯМИ", action = { openAccessibilitySettings() }), 8)
@@ -523,7 +539,7 @@ class MainActivity : Activity() {
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val appsCount = packageManager.queryIntentActivities(launcher, PackageManager.MATCH_ALL).size
         log(mark(appsCount > 0, "Список приложений виден ($appsCount)", "Список приложений пуст: «открой …» не заработает"))
-        log(mark(SecretStore.get(this).isNotBlank(), "Токен сохранён", "Токен не задан: вставь персональный токен и нажми «Сохранить»"))
+        log(mark(Auth.isLoggedIn(this), "Вход выполнен: ${Auth.username(this)}", "Ты не вошёл: введи логин и пароль в настройках (или создай аккаунт)"))
         val base = (Brain.prefs(this).getString("url", "") ?: "").trim().trimEnd('/')
         Thread {
             val line = try {
@@ -537,6 +553,27 @@ class MainActivity : Activity() {
                 "❌ Бот недоступен: ${e.message ?: "нет связи"}"
             }
             runOnUiThread { log(line); log("— КОНЕЦ ПРОВЕРКИ —") }
+        }.start()
+    }
+
+    private fun accountText() = if (Auth.isLoggedIn(this)) "✅ Аккаунт: ${Auth.username(this)}" else "Ты не вошёл в аккаунт"
+
+    /** Вход или регистрация: адрес сервера берётся из поля, запрос идёт в фоне. */
+    private fun authenticate(register: Boolean) {
+        val endpoint = url.text.toString().trim().trimEnd('/')
+        if (!endpoint.startsWith("https://")) { log("Нужен адрес сервера с HTTPS."); return }
+        val username = userField.text.toString()
+        val password = passField.text.toString()
+        val p = Brain.prefs(this)
+        if (endpoint != (p.getString("url", "") ?: "")) { Auth.logout(this); p.edit().putString("url", endpoint).apply() }
+        log(if (register) "⏳ Создаю аккаунт…" else "⏳ Вхожу…")
+        Thread {
+            val result = if (register) Auth.register(this, username, password) else Auth.login(this, username, password)
+            runOnUiThread {
+                log((if (result.ok) "✅ " else "❌ ") + result.message)
+                if (result.ok) passField.setText("")
+                accountState.text = accountText()
+            }
         }.start()
     }
 
