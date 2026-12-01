@@ -53,12 +53,14 @@ class KumarCallService : Service() {
     private var pendingCallJoined = false
     private var initialOfferCreated = false
     private var signalingListener: ((JSONObject) -> Unit)? = null
+    private val recentInboundEvents = LinkedHashSet<String>()
 
     inner class LocalBinder : Binder() {
         fun adoptSession(session: KumarCallSession) { this@KumarCallService.adoptSession(session) }
         fun clearSession(session: KumarCallSession?) { this@KumarCallService.clearSession(session) }
         fun setActiveCall(callId: String, baseUrl: String, token: String) { this@KumarCallService.setActiveCall(callId, baseUrl, token) }
         fun setSignalingListener(listener: ((JSONObject) -> Unit)?) { this@KumarCallService.signalingListener = listener }
+        fun acceptSignalingEvent(event: JSONObject) { this@KumarCallService.dispatchSignalingEvent(event) }
         fun setCallInitiator(initiator: Boolean) { this@KumarCallService.callInitiator = initiator }
         fun restartIce() { this@KumarCallService.restartIceNegotiation() }
         fun sendCallSignal(kind: String, data: JSONObject) { this@KumarCallService.sendCallSignal(kind, data) }
@@ -263,6 +265,12 @@ class KumarCallService : Service() {
     }
 
     private fun dispatchSignalingEvent(event: JSONObject) {
+        val key = event.toString()
+        if (!recentInboundEvents.add(key)) return
+        if (recentInboundEvents.size > 256) {
+            val iterator = recentInboundEvents.iterator()
+            if (iterator.hasNext()) { iterator.next(); iterator.remove() }
+        }
         when (event.optString("t")) {
             "hello" -> {
                 if (callInitiator && callSession != null) restartIceNegotiation()
@@ -347,7 +355,7 @@ class KumarCallService : Service() {
     }
 
     private fun restartIceNegotiation() {
-        if (!callInitiator || callSession == null || iceRestartInProgress) return
+        if (!callInitiator || callSession == null || !initialOfferCreated || iceRestartInProgress) return
         createCallOffer(true)
     }
 
@@ -438,6 +446,7 @@ class KumarCallService : Service() {
         pendingCallJoined = false
         initialOfferCreated = false
         hasSignalingConnected = false
+        recentInboundEvents.clear()
     }
 
     private fun endCall(notifyServer: Boolean) {
