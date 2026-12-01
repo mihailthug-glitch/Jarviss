@@ -258,16 +258,7 @@ class MainActivity : Activity() {
         add(logs, logView, 8); add(root, logs, 12)
 
         // Компактная главная: дополнительные панели открываются отдельно.
-        val quickMenu = card()
-        add(quickMenu, label("БЫСТРЫЙ ДОСТУП", 11f, cyan, true), 0)
-        add(quickMenu, button("◈  РАЗРЕШЕНИЯ И ДОСТУПЫ", true) { showPanel("permissions") }, 10)
-        add(quickMenu, button("⚙  НАСТРОЙКИ KUMAR") { showPanel("settings") }, 8)
-        add(root, quickMenu, 12)
-        setup.visibility = View.GONE
-        permissions.visibility = View.GONE
-        logs.visibility = View.GONE
-        setup.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
-        permissions.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
+        lateinit var quickMenu: LinearLayout
         fun showPanel(which: String) {
             val home = which == "home"
             hero.visibility = if (home) View.VISIBLE else View.GONE
@@ -278,7 +269,16 @@ class MainActivity : Activity() {
             logs.visibility = if (which == "settings") View.VISIBLE else View.GONE
             if (home) window.statusBarColor = bg
         }
-
+        quickMenu = card()
+        add(quickMenu, label("БЫСТРЫЙ ДОСТУП", 11f, cyan, true), 0)
+        add(quickMenu, button("◈  РАЗРЕШЕНИЯ И ДОСТУПЫ", true) { showPanel("permissions") }, 10)
+        add(quickMenu, button("⚙  НАСТРОЙКИ KUMAR") { showPanel("settings") }, 8)
+        add(root, quickMenu, 12)
+        setup.visibility = View.GONE
+        permissions.visibility = View.GONE
+        logs.visibility = View.GONE
+        setup.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
+        permissions.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
         // --- Нижняя навигация: ИИ Kumar / Messenger. Обе вкладки живут постоянно, сервис помощника не затрагивается. ---
         val messenger = MessengerView(this)
         val content = FrameLayout(this)
