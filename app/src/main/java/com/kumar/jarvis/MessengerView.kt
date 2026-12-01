@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.content.Context
+import android.media.AudioManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -92,6 +93,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var remoteSdpReady = false
     private var callEngine: KumarCallEngine? = null
     private var callScreen: KumarCallScreen? = null
+    private var callAudioRouter: KumarAudioRouter? = null
     private val pendingIce = mutableListOf<IceCandidate>()
     private val pendingSignals = mutableListOf<Pair<String, JSONObject>>()
     private val handler = Handler(Looper.getMainLooper())
@@ -769,6 +771,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 ice.add(builder.createIceServer())
             }
         }
+        callAudioRouter = KumarAudioRouter(ctx).also { it.start() }
         val engine = try {
             KumarCallEngine(ctx, ice,
                 onLocalIce = { candidate ->
@@ -789,6 +792,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             onCamera = { engine.setCameraEnabled(it) },
             onSwitchCamera = { engine.switchCamera() },
             onAddParticipant = { toast("Групповые WebRTC-звонки ещё подключаются. Пока доступен звонок один на один.") },
+            onAudioRoute = { callAudioRouter?.nextRoute().orEmpty() },
             onHangup = { finishCall(true) }
         ).also {
             it.attachLocal(engine.localVideoTrack)
@@ -852,6 +856,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callScreen = null
         callEngine?.close()
         callEngine = null
+        callAudioRouter?.close()
+        callAudioRouter = null
         pendingIce.clear()
         pendingSignals.clear()
         remoteSdpReady = false
