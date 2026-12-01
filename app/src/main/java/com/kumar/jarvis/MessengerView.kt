@@ -237,6 +237,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             onAudioRoute = { binder.nextAudioRoute() },
             onVideoQuality = { session.cycleVideoQuality() },
             onAdaptiveVideo = { session.setAdaptiveVideoEnabled(!session.isAdaptiveVideoEnabled) },
+            onDiagnostics = { session.networkDiagnostics },
             onHangup = { finishCall(true) }
         ).also {
             it.attachLocal(session.localVideoTrack)
@@ -1027,6 +1028,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             onAudioRoute = { callService?.nextAudioRoute()?.takeIf { it.isNotBlank() } ?: callAudioRouter?.nextRoute().orEmpty() },
             onVideoQuality = { callSession?.cycleVideoQuality().orEmpty() },
             onAdaptiveVideo = { callSession?.setAdaptiveVideoEnabled(!(callSession?.isAdaptiveVideoEnabled ?: false)) ?: false },
+            onDiagnostics = { session.networkDiagnostics },
             onHangup = { finishCall(true) }
         ).also {
             it.attachLocal(session.localVideoTrack)
