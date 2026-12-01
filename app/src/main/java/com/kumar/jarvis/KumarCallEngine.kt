@@ -15,8 +15,7 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
-import org.webrtc.StatsObserver
-import org.webrtc.StatsReport
+import org.webrtc.RTCStatsCollectorCallback
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
@@ -157,19 +156,19 @@ class KumarCallEngine(
 
     private fun collectNetworkStats() {
         if (closed || !adaptiveEnabled || !cameraEnabled) return
-        peer.getStats(object : StatsObserver {
-            override fun onComplete(reports: Array<StatsReport>) {
+        peer.getStats(object : RTCStatsCollectorCallback {
+            override fun onStatsDelivered(report: org.webrtc.RTCStatsReport) {
                 var available = 0.0
                 var rtt = 0.0
                 var loss = 0.0
-                reports.forEach { report ->
-                    val values = report.values.associate { it.name to it.value }
-                    if (report.type == "candidate-pair" && values["state"] == "succeeded") {
-                        available = values["availableOutgoingBitrate"]?.toDoubleOrNull() ?: available
-                        rtt = values["currentRoundTripTime"]?.toDoubleOrNull() ?: rtt
+                report.statsMap.values.forEach { stat ->
+                    val values = stat.members
+                    if (stat.type == "candidate-pair" && values["state"]?.toString() == "succeeded") {
+                        available = values["availableOutgoingBitrate"]?.toString()?.toDoubleOrNull() ?: available
+                        rtt = values["currentRoundTripTime"]?.toString()?.toDoubleOrNull() ?: rtt
                     }
-                    if (report.type == "remote-inbound-rtp") {
-                        loss = values["fractionLost"]?.toDoubleOrNull() ?: loss
+                    if (stat.type == "remote-inbound-rtp") {
+                        loss = values["fractionLost"]?.toString()?.toDoubleOrNull() ?: loss
                     }
                 }
                 statsHandler.post {
