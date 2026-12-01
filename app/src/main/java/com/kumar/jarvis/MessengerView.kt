@@ -125,6 +125,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var callServiceBindingRequested = false
     private var callScreen: KumarCallScreen? = null
     private var callAudioRouter: KumarAudioRouter? = null
+    private var callServiceWaitStartedAt = 0L
     private var iceRecoveryRunnable: Runnable? = null
     private var iceRestartInProgress = false
     private var callSetupTimeout: Runnable? = null
@@ -895,6 +896,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun createCallMedia(servers: JSONArray?, video: Boolean) {
+        if (callService == null) {
+            if (callServiceWaitStartedAt == 0L) callServiceWaitStartedAt = android.os.SystemClock.elapsedRealtime()
+            bindCallService()
+            if (android.os.SystemClock.elapsedRealtime() - callServiceWaitStartedAt < 4000L) {
+                handler.postDelayed({
+                    if (activeCallId != null && callSession == null) createCallMedia(servers, video)
+                }, 150L)
+                return
+            }
+        }
+        callServiceWaitStartedAt = 0L
         val ice = mutableListOf<PeerConnection.IceServer>()
         for (i in 0 until (servers?.length() ?: 0)) {
             val item = servers?.optJSONObject(i) ?: continue
@@ -1097,6 +1109,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callService?.clearSession(endingSession)
         endingSession?.close()
         callSession = null
+        callServiceWaitStartedAt = 0L
         callAudioRouter?.close()
         callAudioRouter = null
         pendingIce.clear()
