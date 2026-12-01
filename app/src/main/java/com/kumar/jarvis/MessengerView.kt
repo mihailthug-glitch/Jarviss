@@ -39,13 +39,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class MPalette(val dark: Boolean) {
-    val bg = if (dark) Color.rgb(10, 14, 22) else Color.rgb(245, 247, 251)
-    val panel = if (dark) Color.rgb(22, 30, 45) else Color.WHITE
-    val stroke = if (dark) Color.rgb(48, 62, 84) else Color.rgb(219, 226, 238)
-    val text = if (dark) Color.rgb(234, 240, 250) else Color.rgb(20, 28, 44)
-    val muted = if (dark) Color.rgb(143, 160, 184) else Color.rgb(104, 118, 140)
-    val accent = if (dark) Color.rgb(111, 226, 244) else Color.rgb(0, 132, 170)
-    val onAccent = if (dark) Color.BLACK else Color.WHITE
+    val bg = Color.rgb(12, 3, 7)
+    val panel = Color.argb(230, 43, 8, 18)
+    val stroke = Color.rgb(125, 22, 42)
+    val text = Color.rgb(255, 232, 235)
+    val muted = Color.rgb(190, 145, 153)
+    val accent = Color.rgb(220, 24, 52)
+    val onAccent = Color.WHITE
     val ok = Color.rgb(70, 200, 120)
     val warn = Color.rgb(240, 170, 50)
 }
@@ -54,7 +54,7 @@ object MessengerPrefs {
     fun p(ctx: Context) = ctx.getSharedPreferences("kumar_messenger", Context.MODE_PRIVATE)
     fun theme(ctx: Context) = p(ctx).getString("theme", "system") ?: "system"
     fun textScale(ctx: Context) = p(ctx).getFloat("text_scale", 1f)
-    fun isDark(ctx: Context): Boolean = when (theme(ctx)) {
+    fun isDark(ctx: Context): Boolean = true /* Blood Glass is intentionally dark. */\n    private fun legacyIsDark(ctx: Context): Boolean = when (theme(ctx)) {
         "dark" -> true
         "light" -> false
         else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
