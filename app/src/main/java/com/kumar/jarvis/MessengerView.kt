@@ -1287,7 +1287,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val video = event.optBoolean("video")
                 if (id.isBlank() || id == activeCallId || !pendingIncomingInviteIds.add(id)) return
                 handler.post {
-                    if (id == activeCallId || !screenVisible) {
+                    if (id == activeCallId) {
                         pendingIncomingInviteIds.remove(id)
                         return@post
                     }
