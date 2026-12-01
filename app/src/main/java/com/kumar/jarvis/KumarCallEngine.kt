@@ -1,0 +1,216 @@
+package com.kumar.jarvis
+
+import android.content.Context
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraVideoCapturer
+import org.webrtc.DataChannel
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpReceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
+
+/**
+ * Native WebRTC media core for Kumar Calls.
+ * Signalling is deliberately injected through callbacks so it can use the authenticated
+ * Messenger WebSocket rather than exposing credentials in SDP/ICE URLs.
+ */
+class KumarCallEngine(
+    context: Context,
+    iceServers: List<PeerConnection.IceServer>,
+    private val onLocalIce: (IceCandidate) -> Unit,
+    private val onRemoteVideo: (VideoTrack) -> Unit,
+    private val onState: (PeerConnection.PeerConnectionState) -> Unit,
+    private val onError: (String) -> Unit
+) {
+    private val appContext = context.applicationContext
+    private val egl = EglBase.create()
+    private val factory: PeerConnectionFactory
+    private val audioSource: AudioSource
+    private val audioTrack: AudioTrack
+    private val videoSource: VideoSource
+    private val videoTrack: VideoTrack
+    private val camera: CameraVideoCapturer?
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private val peer: PeerConnection
+    private var cameraEnabled = false
+    private var frontCamera = true
+    private var closed = false
+
+    val eglContext get() = egl.eglBaseContext
+    val localVideoTrack get() = videoTrack
+    val isMicrophoneEnabled get() = audioTrack.enabled()
+    val isCameraEnabled get() = cameraEnabled
+
+    init {
+        synchronized(KumarCallEngine::class.java) {
+            if (!initialized) {
+                PeerConnectionFactory.initialize(
+                    PeerConnectionFactory.InitializationOptions.builder(appContext)
+                        .setEnableInternalTracer(false)
+                        .createInitializationOptions()
+                )
+                initialized = true
+            }
+        }
+        factory = PeerConnectionFactory.builder()
+            .setVideoEncoderFactory(org.webrtc.DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+            .setVideoDecoderFactory(org.webrtc.DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .createPeerConnectionFactory()
+        val audioConstraints = MediaConstraints()
+        audioSource = factory.createAudioSource(audioConstraints)
+        audioTrack = factory.createAudioTrack("kumar-audio", audioSource)
+        videoSource = factory.createVideoSource(false)
+        videoTrack = factory.createVideoTrack("kumar-video", videoSource)
+        camera = createCamera()
+        val config = PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+        }
+        peer = factory.createPeerConnection(config, object : PeerConnection.Observer {
+            override fun onSignalingChange(state: PeerConnection.SignalingState) {}
+            override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {}
+            override fun onStandardizedIceConnectionChange(state: PeerConnection.IceConnectionState) {}
+            override fun onConnectionChange(state: PeerConnection.PeerConnectionState) { onState(state) }
+            override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {}
+            override fun onIceCandidate(candidate: IceCandidate) { onLocalIce(candidate) }
+            override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
+            override fun onAddStream(stream: org.webrtc.MediaStream) {
+                stream.videoTracks.firstOrNull()?.let(onRemoteVideo)
+            }
+            override fun onRemoveStream(stream: org.webrtc.MediaStream) {}
+            override fun onDataChannel(channel: DataChannel) {}
+            override fun onRenegotiationNeeded() {}
+            override fun onAddTrack(receiver: RtpReceiver, streams: Array<out org.webrtc.MediaStream>) {
+                (receiver.track() as? VideoTrack)?.let(onRemoteVideo)
+            }
+            override fun onTrack(transceiver: org.webrtc.RtpTransceiver) {
+                (transceiver.receiver.track() as? VideoTrack)?.let(onRemoteVideo)
+            }
+        }) ?: throw IllegalStateException("Не удалось создать WebRTC-соединение")
+        peer.addTrack(audioTrack, listOf("kumar-media"))
+        peer.addTrack(videoTrack, listOf("kumar-media"))
+    }
+
+    private fun createCamera(): CameraVideoCapturer? {
+        val enumerator = Camera2Enumerator(appContext)
+        val name = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
+            ?: enumerator.deviceNames.firstOrNull()
+            ?: return null
+        frontCamera = enumerator.isFrontFacing(name)
+        return enumerator.createCapturer(name, null)
+    }
+
+    fun setMicrophoneEnabled(enabled: Boolean) {
+        check(!closed)
+        audioTrack.setEnabled(enabled)
+    }
+
+    fun setCameraEnabled(enabled: Boolean) {
+        check(!closed)
+        if (enabled == cameraEnabled) return
+        val capturer = camera
+        if (enabled) {
+            if (capturer == null) {
+                onError("Камера на устройстве не найдена.")
+                return
+            }
+            val helper = SurfaceTextureHelper.create("KumarCamera", egl.eglBaseContext)
+            surfaceTextureHelper = helper
+            capturer.initialize(helper, appContext, videoSource.capturerObserver)
+            try {
+                capturer.startCapture(1280, 720, 30)
+                cameraEnabled = true
+                videoTrack.setEnabled(true)
+            } catch (e: Exception) {
+                onError("Не удалось включить камеру: ${e.message ?: "ошибка"}")
+            }
+        } else {
+            try { capturer?.stopCapture() } catch (_: Exception) {}
+            videoTrack.setEnabled(false)
+            cameraEnabled = false
+        }
+    }
+
+    fun switchCamera() {
+        val capturer = camera ?: return
+        if (capturer is CameraVideoCapturer) {
+            capturer.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFrontCamera: Boolean) { frontCamera = isFrontCamera }
+                override fun onCameraSwitchError(errorDescription: String) { onError(errorDescription) }
+            })
+        }
+    }
+
+    fun createOffer(callback: (SessionDescription?) -> Unit) {
+        peer.createOffer(object : SdpObserver {
+            override fun onCreateSuccess(desc: SessionDescription) {
+                peer.setLocalDescription(simpleObserver(callback), desc)
+            }
+            override fun onSetSuccess() {}
+            override fun onCreateFailure(error: String) { onError(error); callback(null) }
+            override fun onSetFailure(error: String) { onError(error); callback(null) }
+        }, MediaConstraints())
+    }
+
+    fun createAnswer(callback: (SessionDescription?) -> Unit) {
+        peer.createAnswer(object : SdpObserver {
+            override fun onCreateSuccess(desc: SessionDescription) {
+                peer.setLocalDescription(simpleObserver(callback), desc)
+            }
+            override fun onSetSuccess() {}
+            override fun onCreateFailure(error: String) { onError(error); callback(null) }
+            override fun onSetFailure(error: String) { onError(error); callback(null) }
+        }, MediaConstraints())
+    }
+
+    fun setRemoteDescription(type: SessionDescription.Type, sdp: String, callback: (Boolean) -> Unit) {
+        peer.setRemoteDescription(object : SdpObserver {
+            override fun onSetSuccess() { callback(true) }
+            override fun onSetFailure(error: String) { onError(error); callback(false) }
+            override fun onCreateSuccess(desc: SessionDescription) {}
+            override fun onCreateFailure(error: String) { onError(error) }
+        }, SessionDescription(type, sdp))
+    }
+
+    fun addRemoteIce(candidate: IceCandidate) {
+        if (!closed) peer.addIceCandidate(candidate)
+    }
+
+    private fun simpleObserver(callback: (SessionDescription?) -> Unit) = object : SdpObserver {
+        override fun onCreateSuccess(desc: SessionDescription) { callback(desc) }
+        override fun onSetSuccess() {}
+        override fun onCreateFailure(error: String) { onError(error); callback(null) }
+        override fun onSetFailure(error: String) { onError(error); callback(null) }
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        try { camera?.stopCapture() } catch (_: Exception) {}
+        camera?.dispose()
+        peer.close()
+        peer.dispose()
+        audioTrack.dispose()
+        audioSource.dispose()
+        videoTrack.dispose()
+        videoSource.dispose()
+        factory.dispose()
+        egl.release()
+    }
+
+    companion object {
+        @Volatile private var initialized = false
+    }
+}
