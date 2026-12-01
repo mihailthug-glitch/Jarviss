@@ -69,6 +69,7 @@ class KumarCallService : Service() {
     private var remoteSdpReady = false
     private var callInitiator = false
     private var iceRestartInProgress = false
+    private var bufferLocalIceForRestart = false
     private var lastIceRestartRequestHandledAt = 0L
     private var hasSignalingConnected = false
     private var pendingCallJoined = false
@@ -213,7 +214,7 @@ class KumarCallService : Service() {
             applicationContext,
             iceServers,
             onLocalIce = { candidate ->
-                if (iceRestartInProgress) {
+                if (bufferLocalIceForRestart) {
                     if (pendingLocalIceDuringRestart.size < 512) {
                         pendingLocalIceDuringRestart.add(candidate)
                     }
@@ -469,6 +470,7 @@ class KumarCallService : Service() {
         if (!iceRestart && initialOfferCreated) return
         if (iceRestart) {
             iceRestartInProgress = true
+            bufferLocalIceForRestart = true
             // ICE candidates gathered for the new generation must wait for its matching SDP answer.
             remoteSdpReady = false
             armIceRestartTimeout()
@@ -480,13 +482,15 @@ class KumarCallService : Service() {
                 sendCallSignal("offer", JSONObject()
                     .put("sdp", offer.description)
                     .put("type", offer.type.canonicalForm()))
-                if (iceRestart && pendingLocalIceDuringRestart.isNotEmpty()) {
+                if (iceRestart) {
+                    bufferLocalIceForRestart = false
                     pendingLocalIceDuringRestart.toList().forEach(::sendLocalIceCandidate)
                     pendingLocalIceDuringRestart.clear()
                 }
             } else {
                 if (iceRestart) {
                     pendingLocalIceDuringRestart.clear()
+                    bufferLocalIceForRestart = false
                     iceRestartInProgress = false
                     cancelIceRestartTimeout()
                     scheduleServiceIceRecovery(false)
@@ -672,9 +676,11 @@ class KumarCallService : Service() {
         pendingRemoteSignals.clear()
         pendingRemoteIce.clear()
         pendingLocalIceDuringRestart.clear()
+        bufferLocalIceForRestart = false
         remoteSdpReady = false
         callInitiator = false
         iceRestartInProgress = false
+        bufferLocalIceForRestart = false
         lastIceRestartRequestHandledAt = 0L
         pendingCallJoined = false
         initialOfferCreated = false
