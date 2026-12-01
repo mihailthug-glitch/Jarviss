@@ -15,7 +15,7 @@ object Memory {
     // Defense in depth: these patterns prevent sensitive details from entering long-term memory
     // and recent-turn context that is sent to the assistant server.
     private val sensitive = Regex(
-        "(парол|pin|пин-код|cvv|cvc|\b\d{12,}\b|номер карт|паспорт|pesel|iban|\b\d{26,}\b|" +
+        "(парол|pin|пин-код|cvv|cvc|\\b\\d{12,}\\b|номер карт|паспорт|pesel|iban|\\b\\d{26,}\\b|" +
             "диагноз|болезн|лекарств|таблет|медицин|здоровь|аллерг|депресс|анализ кров|номер документ|" +
             "домашн.{0,12}адрес|адрес прожив|код доступа|одноразов.{0,12}код|секретн.{0,12}ключ)",
         RegexOption.IGNORE_CASE
