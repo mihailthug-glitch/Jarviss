@@ -532,9 +532,12 @@ class KumarCallService : Service() {
             "ice_restart_request" -> {
                 if (callInitiator) restartIceNegotiation()
             }
-            "offer" -> session.setRemoteDescription(
-                SessionDescription.Type.OFFER, data.optString("sdp")
-            ) { ok ->
+            "offer" -> {
+                // A restart offer replaces the remote ICE generation. Queue candidates until it is applied.
+                remoteSdpReady = false
+                session.setRemoteDescription(
+                    SessionDescription.Type.OFFER, data.optString("sdp")
+                ) { ok ->
                 if (!ok) return@setRemoteDescription
                 remoteSdpReady = true
                 pendingRemoteIce.toList().forEach(session::addRemoteIce)
@@ -543,6 +546,7 @@ class KumarCallService : Service() {
                     if (answer != null) sendCallSignal("answer", JSONObject()
                         .put("sdp", answer.description)
                         .put("type", answer.type.canonicalForm()))
+                }
                 }
             }
             "answer" -> session.setRemoteDescription(
