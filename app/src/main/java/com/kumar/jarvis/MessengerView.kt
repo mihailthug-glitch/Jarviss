@@ -1020,8 +1020,25 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 val code = connection.responseCode
                 val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                val json = if (raw.isBlank()) JSONObject() else JSONObject(raw)
-                if (code !in 200..299 || !json.optBoolean("ok")) throw IllegalStateException(json.optString("msg").ifBlank { "HTTP " + code })
+                // Some reverse proxies return a plain integer/body for 404 or 5xx.
+                // Never feed that response to JSONObject: it throws the confusing
+                // "Value 404 of type java.lang.Integer" parse error.
+                val json = if (raw.trimStart().startsWith("{")) {
+                    try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                } else JSONObject()
+                if (code !in 200..299 || !json.optBoolean("ok")) {
+                    val serverMessage = json.optString("msg").ifBlank { "" }
+                    val message = when (code) {
+                        404 -> "Сервер пока не поддерживает звонки (HTTP 404). Нужно обновить backend Kumar и перезапустить сервер."
+                        401 -> "Сессия истекла. Выйди из аккаунта и войди снова."
+                        403 -> "Нет доступа к звонкам в этом чате."
+                        409 -> serverMessage.ifBlank { "В этом чате уже идёт звонок." }
+                        429 -> "Слишком много попыток. Подожди немного."
+                        in 500..599 -> "Ошибка сервера звонков (HTTP $code). Попробуй позже."
+                        else -> serverMessage.ifBlank { "Ошибка запуска звонка (HTTP $code)." }
+                    }
+                    throw IllegalStateException(message)
+                }
                 handler.post { callback(json, null) }
             } catch (e: Exception) {
                 handler.post { callback(null, e.message ?: "Ошибка звонка.") }
