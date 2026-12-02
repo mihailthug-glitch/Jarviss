@@ -28,6 +28,20 @@ import android.widget.TextView
 
 class MainActivity : Activity() {
     private var messengerView: MessengerView? = null
+    private var authGate: AuthGateView? = null
+
+    /** Sign-in screen over everything until the user is logged in; then the UI is rebuilt for the new account. */
+    private fun showAuthGate() {
+        if (authGate?.parent != null) return
+        val gate = AuthGateView(this) { authGate = null; recreate() }
+        authGate = gate
+        addContentView(gate, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (authGate?.parent != null) moveTaskToBack(true) else @Suppress("DEPRECATION") super.onBackPressed()
+    }
     private var openMessengerTab: (() -> Unit)? = null
     companion object { private const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app" }
     private lateinit var logView: TextView
@@ -155,7 +169,10 @@ class MainActivity : Activity() {
         add(controls, button("■  ОСТАНОВИТЬ ПОМОЩНИКА") {
             startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
             log("⏳ Команда остановки отправлена…")
-            window.decorView.postDelayed({ refreshDashboard() }, 500)
+            window.decorView.postDelayed({
+                refreshDashboard()
+                shortToast(if (JarvisService.running) "⚠ Кумар ещё работает" else "⏸ Кумар остановлен")
+            }, 500)
         }, 8)
         val serviceState = label("Проверка состояния…", 12f, muted).apply { tag = "service_state" }
         add(controls, serviceState, 8)
@@ -179,6 +196,8 @@ class MainActivity : Activity() {
             Auth.logout(this)
             accountState.text = accountText()
             log("Ты вышел из аккаунта.")
+            shortToast("Ты вышел из аккаунта")
+            showAuthGate()
         }), 8)
         add(setup, button("СОХРАНИТЬ АДРЕС СЕРВЕРА", action = {
             val endpoint = url.text.toString().trim().trimEnd('/')
@@ -359,6 +378,7 @@ class MainActivity : Activity() {
         setContentView(frame)
         select(current, false)
         consumeIncomingCallIntent(intent)
+        if (!Auth.isLoggedIn(this)) showAuthGate()
         Bus.listener = { line -> runOnUiThread { log(line); refreshDashboard() } }
         refreshDashboard()
         window.decorView.post { showPermissionWizardIfNeeded() }
@@ -379,9 +399,30 @@ class MainActivity : Activity() {
         val sw = Switch(this).apply { isChecked = checked }
         liveSwitches[key] = sw
         switchHandlers[key] = changed
-        sw.setOnCheckedChangeListener { _, value -> changed(value); refreshDashboard() }
+        switchTitles[key] = title
+        sw.setOnCheckedChangeListener(switchListener(key))
         row.addView(sw)
         add(parent, row, 8)
+    }
+
+    private val switchTitles = mutableMapOf<String, String>()
+
+    /** Switch handler that also tells the user, on screen, whether the feature ended up ON or OFF. */
+    private fun switchListener(key: String) = android.widget.CompoundButton.OnCheckedChangeListener { _, checked ->
+        switchHandlers[key]?.invoke(checked)
+        refreshDashboard()
+        if (key.startsWith("permission_")) return@OnCheckedChangeListener // Android shows its own dialog / settings screen
+        val title = switchTitles[key] ?: return@OnCheckedChangeListener
+        window.decorView.postDelayed({
+            val on = liveSwitches[key]?.isChecked ?: checked  // refreshDashboard() has already corrected a refused switch
+            toastState(title, on)
+        }, 250)
+    }
+
+    private fun shortToast(text: String) = android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show()
+
+    private fun toastState(title: String, on: Boolean) {
+        android.widget.Toast.makeText(this, (if (on) "✅ ВКЛЮЧЕНО: " else "⏸ ВЫКЛЮЧЕНО: ") + title, android.widget.Toast.LENGTH_SHORT).show()
     }
 
     private fun isAccessibilityEnabled(): Boolean {
@@ -410,7 +451,7 @@ class MainActivity : Activity() {
                 if (sw.isChecked != value) {
                     sw.setOnCheckedChangeListener(null)
                     sw.isChecked = value
-                    sw.setOnCheckedChangeListener { _, checked -> switchHandlers[key]?.invoke(checked); refreshDashboard() }
+                    sw.setOnCheckedChangeListener(switchListener(key))
                 }
             }
         }
@@ -523,6 +564,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         KumarPushRegistration.sync(this)
+        if (::logView.isInitialized && !Auth.isLoggedIn(this)) showAuthGate()  // session ended (revoked or logged out)
         if (::logView.isInitialized) {
             refreshDashboard()
             if (permissionWizardRunning) window.decorView.post { runPermissionWizardStep() }
@@ -540,6 +582,7 @@ class MainActivity : Activity() {
         try {
             if (JarvisService.running) startService(intent) else startForegroundService(intent)
             log("✅ Команда прослушивания отправлена. Жду речь…")
+            shortToast("🎙 Слушаю…")
         } catch (e: Exception) { log("❌ Не удалось запустить микрофон: ${e.message ?: "ошибка Android"}") }
     }
 
@@ -552,7 +595,10 @@ class MainActivity : Activity() {
         try {
             startForegroundService(Intent(this, JarvisService::class.java))
             log("✅ Команда запуска отправлена. Проверяю состояние…")
-            window.decorView.postDelayed({ refreshDashboard() }, 700)
+            window.decorView.postDelayed({
+                refreshDashboard()
+                shortToast(if (JarvisService.running) "✅ Кумар запущен и работает" else "⚠ Кумар не запустился — смотри журнал")
+            }, 700)
         } catch (e: Exception) { log("❌ Не удалось запустить Кумара: ${e.message ?: "ошибка Android"}") }
     }
 

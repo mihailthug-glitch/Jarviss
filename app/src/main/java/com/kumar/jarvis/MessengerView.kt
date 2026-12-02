@@ -727,8 +727,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 "image" -> "📷 Фото"
                 "voice" -> "🎙 Голосовое сообщение"
                 "file" -> "📎 " + (msg.optJSONObject("media")?.optString("name") ?: "Файл")
+                "call" -> callLabel(msg, mine)
                 else -> msg.optString("text", "")
             }
+            val missedIncoming = type == "call" && !mine && msg.optJSONObject("call")?.optString("outcome") in listOf("missed", "cancelled")
             val bubble = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(8), dp(12), dp(6))
@@ -737,7 +739,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (!mine && activeConversation?.optString("type") == "group") {
                 bubble.addView(tv(author?.optString("name") ?: "Участник", 10f, pal.accent, true))
             }
-            val bodyText = tv(body, 14f, if (mine) pal.onAccent else pal.text)
+            val bodyText = tv(body, 14f, if (mine) pal.onAccent else if (missedIncoming) Color.rgb(255, 92, 92) else pal.text)
             bodyText.maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
             bubble.addView(bodyText)
             val meta = if (mine) {
@@ -1644,7 +1646,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "image" -> "📷 Фото"
             "voice" -> "🎙 Голосовое сообщение"
             "file" -> "📎 Файл"
+            "call" -> callLabel(message, message.has("status") && !message.isNull("status"))
             else -> message.optString("text", "")
+        }
+    }
+
+    /** Text of a call record: kind, direction/outcome and, for completed calls, the duration. */
+    private fun callLabel(message: JSONObject, mine: Boolean): String {
+        val call = message.optJSONObject("call") ?: return message.optString("text", "Звонок")
+        val icon = if (call.optBoolean("video")) "📹" else "📞"
+        val kind = if (call.optBoolean("video")) "видеозвонок" else "звонок"
+        val secs = call.optInt("duration")
+        val dur = "%d:%02d".format(secs / 60, secs % 60)
+        return when (call.optString("outcome")) {
+            "completed" -> "$icon ${if (mine) "Исходящий" else "Входящий"} $kind · $dur"
+            "declined" -> if (mine) "$icon Собеседник отклонил $kind" else "$icon Ты отклонил $kind"
+            "cancelled" -> if (mine) "$icon Отменённый $kind" else "$icon Пропущенный $kind"
+            else -> if (mine) "$icon Нет ответа" else "$icon Пропущенный $kind"
         }
     }
 
