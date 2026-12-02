@@ -133,6 +133,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
     private var callServiceBindingRequested = false
     private var callScreen: KumarCallScreen? = null
+    private var outgoingView: KumarOutgoingCallView? = null
+    private var outgoingCancelled = false
+    private var callImmersive = false
     private var callAudioRouter: KumarAudioRouter? = null
     private var callServiceWaitStartedAt = 0L
     private var iceRecoveryRunnable: Runnable? = null
@@ -247,7 +250,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             it.setMicrophoneEnabled(session.isMicrophoneEnabled)
             it.setCameraEnabled(session.isCameraEnabled)
             it.setCallStatus(binder.activePeerState().name)
-            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            attachCallView(it)
         }
         if (video && !session.isCameraEnabled) session.setCameraEnabled(true)
         if (callConnected) cancelCallSetupTimeout() else armCallSetupTimeout()
@@ -340,9 +343,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         setBackgroundColor(pal.bg)
         if (activeConvId == null) buildHomeScreen() else buildChatScreen()
         callScreen?.let { screen ->
-            if (activeCallId != null && screen.parent == null) {
-                addView(screen, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-            }
+            if (activeCallId != null && screen.parent == null) attachCallView(screen)
         }
     }
 
@@ -951,8 +952,82 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             .show()
     }
 
+    /** Call UI is hosted above the whole Activity (bottom tab bar included), not inside the Messenger tab. */
+    private fun callHost(): ViewGroup = (ctx as? Activity)?.findViewById<ViewGroup>(android.R.id.content) ?: this
+
+    private fun attachCallView(view: View) {
+        if (view.parent != null) return
+        view.keepScreenOn = true
+        callHost().addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        setCallImmersive(true)
+    }
+
+    private fun detachCallView(view: View?) {
+        if (view == null) return
+        (view.parent as? ViewGroup)?.removeView(view)
+        if (callScreen?.parent == null && outgoingView?.parent == null) setCallImmersive(false)
+    }
+
+    /** Hide the status and navigation bars while a call is on screen; restore them afterwards. */
+    private fun setCallImmersive(on: Boolean) {
+        val window = (ctx as? Activity)?.window ?: return
+        if (callImmersive == on) return
+        callImmersive = on
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val controller = window.insetsController ?: return
+                if (on) {
+                    controller.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(android.view.WindowInsets.Type.systemBars())
+                } else controller.show(android.view.WindowInsets.Type.systemBars())
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = if (on) {
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                } else View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        } catch (_: Exception) { }
+    }
+
+    /** Full-screen "calling…" screen: shown right after the tap, before the server or WebRTC are ready. */
+    private fun showOutgoingCall(video: Boolean) {
+        hideOutgoingCall()
+        val conv = activeConversation ?: JSONObject()
+        val name = conv.optString("title").ifBlank { conv.optJSONObject("peer")?.optString("name").orEmpty() }.ifBlank { "Kumar" }
+        val view = KumarOutgoingCallView(ctx, name, video,
+            onHangup = { hangupOutgoing() },
+            onMic = { on ->
+                callSession?.setMicrophoneEnabled(on)
+                callScreen?.setMicrophoneEnabled(on)
+            },
+            onCamera = { on ->
+                callSession?.setCameraEnabled(on)
+                callScreen?.setCameraEnabled(callSession?.isCameraEnabled ?: on)
+            },
+            onSpeaker = { callService?.nextAudioRoute()?.takeIf { it.isNotBlank() } ?: callAudioRouter?.nextRoute().orEmpty() }
+        )
+        outgoingView = view
+        attachCallView(view)
+    }
+
+    private fun hideOutgoingCall(animated: Boolean = false) {
+        val view = outgoingView ?: return
+        outgoingView = null
+        view.dismiss(animated)
+        if (callScreen?.parent == null) setCallImmersive(false)
+    }
+
+    /** Cancel button on the outgoing screen. Before the server answered there is no call id yet. */
+    private fun hangupOutgoing() {
+        if (activeCallId != null) { finishCall(true); return }
+        outgoingCancelled = true
+        stopCallForeground()
+        hideOutgoingCall()
+    }
+
     private fun startCall(video: Boolean) {
-        if (activeCallId != null) { toast("Звонок уже активен."); return }
+        if (activeCallId != null || outgoingView != null) { toast("Звонок уже активен."); return }
         if (socket == null) { connectRealtime(); toast("Подключаю канал. Повтори вызов через секунду."); return }
         val permissions = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
             else arrayOf(android.Manifest.permission.RECORD_AUDIO)
@@ -964,17 +1039,31 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         val convId = activeConvId ?: run { toast("Сначала открой чат."); return }
         if (!startCallForeground(video)) return
+        outgoingCancelled = false
+        showOutgoingCall(video)
         callRequest(JSONObject().put("action", "start").put("conv_id", convId).put("video", video)) { data, error ->
             if (error != null) {
                 stopCallForeground()
-                toast(error)
+                hideOutgoingCall()
+                if (!outgoingCancelled) toast(error)
+                outgoingCancelled = false
                 return@callRequest
             }
             val call = data?.optJSONObject("call") ?: run {
                 stopCallForeground()
-                toast("Сервер не вернул данные звонка.")
+                hideOutgoingCall()
+                if (!outgoingCancelled) toast("Сервер не вернул данные звонка.")
+                outgoingCancelled = false
                 return@callRequest
             }
+            if (outgoingCancelled) {
+                // The user hung up while the server was still creating the call: close it on the server too.
+                outgoingCancelled = false
+                val cancelledId = call.optString("id")
+                if (cancelledId.isNotBlank()) callRequest(JSONObject().put("action", "leave").put("call_id", cancelledId)) { _, _ -> }
+                return@callRequest
+            }
+            outgoingView?.setPhase("ВЫЗОВ")
             activeCallId = call.optString("id")
             callInitiator = true
             syncActiveCallWithService()
@@ -1131,11 +1220,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             onHangup = { finishCall(true) }
         ).also {
             it.attachLocal(session.localVideoTrack)
-            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            attachCallView(it)
+            outgoingView?.bringToFront() // the outgoing screen stays on top until the peer answers
         }
         if (video) {
             session.setCameraEnabled(true)
             callScreen?.setCameraEnabled(session.isCameraEnabled)
+        }
+        outgoingView?.let { ring ->
+            // Choices made on the outgoing screen before the media session existed.
+            if (!ring.micOn) { session.setMicrophoneEnabled(false); callScreen?.setMicrophoneEnabled(false) }
+            if (video && !ring.cameraOn) { session.setCameraEnabled(false); callScreen?.setCameraEnabled(false) }
         }
         val queued = pendingSignals.toList()
         pendingSignals.clear()
@@ -1144,6 +1239,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun handleCallPeerState(state: PeerConnection.PeerConnectionState) {
         callScreen?.setCallStatus(state.name)
+        if (state == PeerConnection.PeerConnectionState.CONNECTING) outgoingView?.setPhase("СОЕДИНЕНИЕ")
+        if (state == PeerConnection.PeerConnectionState.CONNECTED) hideOutgoingCall(true)
         when (state) {
             PeerConnection.PeerConnectionState.CONNECTED -> {
                 callConnected = true
@@ -1255,8 +1352,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         cancelCallSetupTimeout()
         if (notify && !id.isNullOrBlank()) callRequest(JSONObject().put("action", "leave").put("call_id", id)) { _, _ -> }
         callScreen?.release()
-        callScreen?.let { removeView(it) }
+        val endingScreen = callScreen
         callScreen = null
+        hideOutgoingCall()
+        detachCallView(endingScreen)
+        setCallImmersive(false)
         val endingSession = callSession
         callService?.clearSession(endingSession)
         endingSession?.close()

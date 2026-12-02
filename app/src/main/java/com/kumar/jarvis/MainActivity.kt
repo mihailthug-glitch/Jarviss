@@ -91,11 +91,14 @@ class MainActivity : Activity() {
         updateBox.addView(updateTitle)
         add(updateBox, updateNotes, 4)
         var updateInfo: Updater.Info? = null
-        add(updateBox, button("⬇  СКАЧАТЬ ОБНОВЛЕНИЕ", true) {
-            val u = updateInfo ?: return@button
+        fun openUpdate(u: Updater.Info) {
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.apkUrl))) }
             catch (_: Exception) { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.pageUrl))) } catch (_: Exception) { log("Не удалось открыть ссылку: ${u.apkUrl}") } }
             log("Открыл загрузку. После скачивания открой файл из «Загрузок» и нажми «Обновить».")
+        }
+        add(updateBox, button("⬇  СКАЧАТЬ ОБНОВЛЕНИЕ", true) {
+            val u = updateInfo ?: return@button
+            openUpdate(u)
         }, 10)
         add(updateBox, button("ПОЗЖЕ") {
             p.edit().putInt("update_dismissed", updateInfo?.build ?: 0).apply(); updateBox.visibility = View.GONE
@@ -109,7 +112,28 @@ class MainActivity : Activity() {
             updateNotes.text = "У тебя build ${Updater.currentBuild(this)}." + (if (info.notes.isNotBlank()) "\n" + info.notes.lines().take(4).joinToString("\n") else "")
             updateBox.visibility = View.VISIBLE
         }
-        Updater.check(this, false) { info, _ -> showUpdate(info, false) }
+        // One pop-up per new build, on whichever tab the user is on (the banner above lives only on the AI tab).
+        fun promptUpdate(info: Updater.Info) {
+            if (isFinishing || isDestroyed) return
+            if (intent?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) == true) return // never cover an incoming call
+            if (p.getInt("update_prompted", 0) >= info.build) return
+            p.edit().putInt("update_prompted", info.build).apply()
+            val notes = info.notes.lines().map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals("Signed release APK", ignoreCase = true) }
+                .take(4).joinToString("\n")
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("🆕 Вышла новая версия Kumar")
+                .setMessage("Сборка ${info.build}, у тебя ${Updater.currentBuild(this)}." +
+                    (if (notes.isNotBlank()) "\n\n$notes" else "") +
+                    "\n\nОбнови приложение, чтобы получить последние исправления и новые функции.")
+                .setPositiveButton("Обновить") { _, _ -> openUpdate(info) }
+                .setNegativeButton("Позже", null)
+                .show()
+        }
+        Updater.check(this, false) { info, _ ->
+            showUpdate(info, false)
+            if (info != null) promptUpdate(info)
+        }
 
         val hero = card()
         val photo = ImageView(this).apply {
