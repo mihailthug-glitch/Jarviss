@@ -91,6 +91,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var messages = JSONArray()
     private var listHost: LinearLayout? = null
     private var searchBox: EditText? = null
+    private var peopleResults: List<JSONObject> = emptyList()
+    private var peopleQuery = ""
+    private var peopleLoading = false
+    private var messageHits: List<JSONObject> = emptyList()
+    private var searchRunnable: Runnable? = null
+    private var replyTo: JSONObject? = null
+    private var replyBar: LinearLayout? = null
+    private val messageViews = HashMap<String, View>()
+    private var headerSubtitle: TextView? = null
+    private var peerTyping = false
+    private var typingClear: Runnable? = null
     private var messagesHost: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
     private var chatInput: EditText? = null
@@ -383,16 +394,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         col.addView(top)
 
         val search = EditText(ctx).apply {
-            hint = "Поиск по чатам"
+            hint = "Поиск людей, чатов и сообщений"
             setHintTextColor(pal.muted)
             setTextColor(pal.text)
             textSize = sp(14f)
             setSingleLine()
             background = round(pal.panel, 16, pal.stroke)
             setPadding(dp(14), dp(10), dp(14), dp(10))
-            visibility = View.GONE
+            setText(query)
             addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) { query = s?.toString().orEmpty().trim(); renderList() }
+                override fun afterTextChanged(s: Editable?) { query = s?.toString().orEmpty().trim(); renderList(); scheduleGlobalSearch() }
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             })
@@ -442,7 +453,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (query.isNotBlank() && !title.contains(query, true) && !preview.contains(query, true)) continue
             visible.add(c)
         }
-        if (visible.isEmpty()) {
+        val searching = query.length >= 2
+        if (searching) {
+            host.addView(sectionTitle("ЛЮДИ"))
+            val fresh = peopleQuery == query
+            if (peopleLoading && !fresh) host.addView(tv("Ищу…", 12f, pal.muted).apply { setPadding(dp(6), dp(4), 0, dp(8)) })
+            else if (peopleResults.isEmpty()) host.addView(tv("Никого не нашли. Проверь имя, @username или Kumar ID.", 12f, pal.muted).apply { setPadding(dp(6), dp(4), dp(6), dp(8)) })
+            else for (u in peopleResults) host.addView(personCard(u), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            if (visible.isNotEmpty()) host.addView(sectionTitle("ЧАТЫ"))
+        }
+        if (visible.isEmpty() && searching) {
+            // people results above already explain the empty state
+        } else if (visible.isEmpty()) {
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -471,7 +493,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
             host.addView(card)
         } else {
-            for (conv in visible) host.addView(conversationRow(conv))
+            for (conv in visible) host.addView(conversationRow(conv).also { (it.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin = dp(8) })
+        }
+        if (searching && messageHits.isNotEmpty()) {
+            host.addView(sectionTitle("СООБЩЕНИЯ"))
+            for (hit in messageHits) host.addView(messageHitRow(hit), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         }
         host.addView(tv(serverState, 11f, when (serverOk) { true -> pal.ok; false -> pal.warn; else -> pal.muted }, true).apply {
             gravity = Gravity.CENTER
@@ -508,7 +534,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         titleLine.addView(tv(name, 14f, pal.text, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (conv.optBoolean("online") && type == "dm") titleLine.addView(tv("●", 9f, pal.ok))
         info.addView(titleLine)
-        info.addView(tv(preview.ifBlank { "Начните общение" }, 12f, pal.muted).apply {
+        val typingNow = (conv.optJSONArray("typing")?.length() ?: 0) > 0
+        info.addView(tv(if (typingNow) "печатает…" else preview.ifBlank { "Начните общение" }, 12f, if (typingNow) pal.accent else pal.muted).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
@@ -526,44 +553,123 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun toggleSearch() {
         val s = searchBox ?: return
-        if (s.visibility == View.VISIBLE) {
-            s.setText("")
-            s.visibility = View.GONE
-        } else {
-            s.visibility = View.VISIBLE
-            s.requestFocus()
+        if (s.text.isNotEmpty()) s.setText("") else focusSearch()
+    }
+
+    private fun focusSearch() {
+        val s = searchBox ?: return
+        s.requestFocus()
+        (ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.showSoftInput(s, 0)
+    }
+
+    /** Debounced server search for people and messages while the user types in the top search box. */
+    private fun scheduleGlobalSearch() {
+        searchRunnable?.let { handler.removeCallbacks(it) }
+        val q = query
+        if (q.length < 2) {
+            peopleResults = emptyList(); messageHits = emptyList(); peopleQuery = ""; peopleLoading = false
+            renderList()
+            return
+        }
+        peopleLoading = true
+        renderList()
+        val task = Runnable {
+            apiRequest(JSONObject().put("view", true).put("section", "users").put("q", q).put("limit", 20)) { data, error ->
+                if (q != query) return@apiRequest
+                peopleLoading = false
+                peopleQuery = q
+                peopleResults = if (error != null) emptyList() else data?.optJSONArray("users").let { a ->
+                    List(a?.length() ?: 0) { i -> a!!.optJSONObject(i) ?: JSONObject() }
+                }
+                renderList()
+            }
+            apiRequest(JSONObject().put("view", true).put("section", "search").put("q", q).put("limit", 8)) { data, error ->
+                if (q != query) return@apiRequest
+                messageHits = if (error != null) emptyList() else data?.optJSONArray("results").let { a ->
+                    List(a?.length() ?: 0) { i -> a!!.optJSONObject(i) ?: JSONObject() }
+                }
+                renderList()
+            }
+        }
+        searchRunnable = task
+        handler.postDelayed(task, 350)
+    }
+
+    private fun sectionTitle(text: String) = tv(text, 11f, pal.accent, true).apply { setPadding(dp(4), dp(14), dp(4), dp(6)) }
+
+    private fun personCard(u: JSONObject): View {
+        val name = u.optString("name", "Пользователь")
+        val username = u.optString("username")
+        val online = u.optBoolean("online")
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = round(pal.panel, 18, pal.stroke)
+            setOnClickListener { openDm(u.optLong("id", 0L)) }
+        }
+        val box = FrameLayout(ctx)
+        box.addView(TextView(ctx).apply {
+            text = name.trim().take(1).ifBlank { "K" }.uppercase()
+            gravity = Gravity.CENTER
+            textSize = 17f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(pal.onAccent)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
+        }, FrameLayout.LayoutParams(dp(48), dp(48)))
+        if (online) box.addView(View(ctx).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.ok); setStroke(dp(2), pal.panel) }
+        }, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.BOTTOM or Gravity.END))
+        row.addView(box, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
+        info.addView(tv(name, 14f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        val sub = buildString {
+            if (username.isNotBlank()) append("@").append(username)
+            val kid = u.optString("kumar_id")
+            if (kid.isNotBlank()) { if (isNotEmpty()) append("  ·  "); append(kid) }
+        }
+        if (sub.isNotBlank()) info.addView(tv(sub, 11.5f, pal.muted).apply { maxLines = 1 })
+        val status = if (online) "● в сети" else lastSeenText(u.optDouble("last_active_ts", 0.0))
+        if (status.isNotBlank()) info.addView(tv(status, 11f, if (online) pal.ok else pal.muted))
+        row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(tv("Написать", 12f, pal.onAccent, true).apply {
+            background = round(pal.accent, 16)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setOnClickListener { openDm(u.optLong("id", 0L)) }
+        })
+        return row
+    }
+
+    private fun lastSeenText(ts: Double): String {
+        if (ts <= 0.0) return ""
+        val min = ((System.currentTimeMillis() / 1000.0 - ts) / 60).toLong()
+        return when {
+            min < 1 -> "был(а) только что"
+            min < 60 -> "был(а) $min мин назад"
+            min < 60 * 24 -> "был(а) ${min / 60} ч назад"
+            min < 60 * 24 * 7 -> "был(а) ${min / (60 * 24)} дн назад"
+            else -> "был(а) давно"
+        }
+    }
+
+    private fun messageHitRow(hit: JSONObject): View {
+        val msg = hit.optJSONObject("message") ?: JSONObject()
+        val cid = hit.optString("conv_id")
+        val conv = (0 until conversations.length()).mapNotNull { conversations.optJSONObject(it) }.firstOrNull { it.optString("id") == cid }
+        val title = conv?.optString("title").orEmpty().ifBlank { "Чат" }
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = round(pal.panel, 16, pal.stroke)
+            addView(tv(title + "  ·  " + formatTime(msg.optDouble("created")), 11f, pal.accent, true))
+            addView(tv(msg.optString("text"), 13f, pal.text).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+            setOnClickListener { if (conv != null) openConversation(conv) }
         }
     }
 
     private fun showNewChat() {
-        val input = EditText(ctx).apply {
-            hint = "Имя, @username или Kumar ID"
-            setSingleLine()
-            setTextColor(pal.text)
-            setHintTextColor(pal.muted)
-        }
-        val box = FrameLayout(ctx).apply {
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(input, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        val d = dialog().setTitle("Новый диалог")
-            .setMessage("Найди пользователя Kumar и начни личную переписку.")
-            .setView(box)
-            .setPositiveButton("Найти", null)
-            .setNegativeButton("Отмена", null)
-            .create()
-        d.setOnShowListener {
-            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val q = input.text.toString().trim()
-                if (q.isBlank()) {
-                    input.error = "Введи имя или Kumar ID"
-                    return@setOnClickListener
-                }
-                d.dismiss()
-                searchUsers(q)
-            }
-        }
-        d.show()
+        focusSearch()
+        toast("Введи имя, @username или Kumar ID")
     }
 
     private fun searchUsers(q: String) {
@@ -636,11 +742,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         top.addView(iconButton("‹", "Назад к чатам") { closeConversation() }, LinearLayout.LayoutParams(dp(42), dp(42)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
         info.addView(tv(name, 15f, pal.text, true))
-        val subtitle = if (conv.optBoolean("online")) "● в сети"
-            else if (conv.optString("type") == "group") conv.optInt("members_count").toString() + " участников"
-            else "Kumar Messenger"
-        info.addView(tv(subtitle, 10f, if (conv.optBoolean("online")) pal.ok else pal.muted))
+        headerSubtitle = tv("", 10f, pal.muted).also { info.addView(it) }
+        updateHeaderStatus()
         top.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(iconButton("⌕", "Поиск по чату") { showChatSearch() }, LinearLayout.LayoutParams(dp(42), dp(42)))
         top.addView(iconButton("☎", "Голосовой звонок") { startCall(false) }, LinearLayout.LayoutParams(dp(42), dp(42)))
         top.addView(iconButton("▣", "Видеозвонок") { startCall(true) }, LinearLayout.LayoutParams(dp(42), dp(42)))
         top.addView(iconButton("⋮", "Информация о чате") { showConversationInfo() }, LinearLayout.LayoutParams(dp(42), dp(42)))
@@ -654,6 +759,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val scroll = ScrollView(ctx).apply { isFillViewport = true; addView(host) }
         messagesScroll = scroll
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val bar = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(6), dp(8), dp(6))
+            background = round(pal.panel, 0)
+            visibility = View.GONE
+        }
+        replyBar = bar
+        root.addView(bar)
+        updateReplyBar()
 
         val composer = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -697,6 +812,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun closeConversation() {
+        replyTo = null
         activeConvId = null
         activeConversation = null
         messages = JSONArray()
@@ -722,6 +838,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun renderMessages() {
         val host = messagesHost ?: return
         host.removeAllViews()
+        messageViews.clear()
         if (messages.length() == 0) {
             host.addView(tv("Это начало вашей переписки. Напиши первое сообщение 👋", 13f, pal.muted).apply {
                 gravity = Gravity.CENTER
@@ -749,12 +866,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (!mine && activeConversation?.optString("type") == "group") {
                 bubble.addView(tv(author?.optString("name") ?: "Участник", 10f, pal.accent, true))
             }
+            quoteViewFor(msg, mine)?.let { bubble.addView(it) }
             mediaViewFor(msg, type, mine)?.let { bubble.addView(it) }
             if (body.isNotBlank()) {
                 val bodyText = tv(body, 14f, if (mine) pal.onAccent else if (missedIncoming) Color.rgb(255, 92, 92) else pal.text)
                 bodyText.maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
                 bubble.addView(bodyText)
             }
+            reactionsViewFor(msg, mine)?.let { bubble.addView(it) }
             val meta = if (mine) {
                 val status = when (msg.optString("status")) {
                     "read", "delivered" -> "✓✓"
@@ -770,6 +889,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 gravity = if (mine) Gravity.END else Gravity.START
                 addView(bubble, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
+            if (type != "call") {
+                bubble.setOnLongClickListener { showMessageMenu(msg, mine); true }
+                attachSwipeToReply(bubble, msg)
+            }
+            messageViews[msg.optString("id")] = line
             host.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(7)
             })
@@ -789,9 +913,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             .put("type", "text")
             .put("text", text)
             .put("idempotency_key", UUID.randomUUID().toString())
+        replyTo?.optString("id")?.takeIf { it.isNotBlank() }?.let { body.put("reply_to", it) }
         apiRequest(body) { _, error ->
             input.isEnabled = true
             if (error != null) showDiagnosticError(error) else {
+                replyTo = null; updateReplyBar()
                 input.setText("")
                 loadMessages(silent = true)
             }
@@ -817,6 +943,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             conversations = data?.optJSONArray("conversations") ?: JSONArray()
             serverState = "● Kumar подключён"
             serverOk = true
+            activeConvId?.let { id ->
+                (0 until conversations.length()).mapNotNull { conversations.optJSONObject(it) }.firstOrNull { it.optString("id") == id }
+                    ?.let { activeConversation = it; updateHeaderStatus() }
+            }
             renderList()
         }
     }
@@ -829,6 +959,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 return@apiRequest
             }
             val next = data?.optJSONArray("messages") ?: JSONArray()
+            val nowTyping = (data?.optJSONArray("typing")?.length() ?: 0) > 0
+            if (nowTyping != peerTyping) { peerTyping = nowTyping; updateHeaderStatus() }
+            if (nowTyping) {
+                typingClear?.let { handler.removeCallbacks(it) }
+                typingClear = Runnable { peerTyping = false; updateHeaderStatus() }.also { handler.postDelayed(it, 5000) }
+            }
             val changed = next.toString() != messages.toString()
             messages = next
             if (changed || !silent) renderMessages()
@@ -1826,6 +1962,251 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val bytes = file.readBytes(); file.delete()
         if (bytes.size > 380_000) { toast("Запись слишком длинная."); return }
         sendMedia(cid, "voice", "audio/mp4", bytes, seconds)
+    }
+
+
+    // ---- presence, reply, reactions, forward, in-chat search ----
+    private val reactionEmojis = listOf("👍", "🔥", "😂", "😮", "😢", "😡")
+
+    private fun updateHeaderStatus() {
+        val view = headerSubtitle ?: return
+        val conv = activeConversation ?: return
+        val group = conv.optString("type") == "group"
+        val peer = conv.optJSONObject("peer")
+        val (text, color) = when {
+            peerTyping -> "печатает…" to pal.accent
+            group -> (conv.optInt("members_count").toString() + " участников") to pal.muted
+            conv.optBoolean("online") -> "● в сети" to pal.ok
+            else -> lastSeenText(peer?.optDouble("last_active_ts", 0.0) ?: 0.0).ifBlank { "Kumar Messenger" } to pal.muted
+        }
+        view.text = text
+        view.setTextColor(color)
+    }
+
+    private fun messageById(id: String): JSONObject? =
+        (0 until messages.length()).mapNotNull { messages.optJSONObject(it) }.firstOrNull { it.optString("id") == id }
+
+    private fun previewOf(msg: JSONObject): String = when (msg.optString("type", "text")) {
+        "image" -> "📷 Фото"
+        "voice" -> "🎙 Голосовое"
+        "file" -> "📎 Файл"
+        "call" -> "📞 Звонок"
+        else -> msg.optString("text")
+    }.ifBlank { "Сообщение" }
+
+    private fun setReply(msg: JSONObject?) {
+        replyTo = msg
+        updateReplyBar()
+        if (msg != null) focusInputAndKeyboard()
+    }
+
+    private fun focusInputAndKeyboard() {
+        val input = chatInput ?: return
+        input.requestFocus()
+        (ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.showSoftInput(input, 0)
+    }
+
+    private fun updateReplyBar() {
+        val bar = replyBar ?: return
+        bar.removeAllViews()
+        val target = replyTo
+        if (target == null) { bar.visibility = View.GONE; return }
+        bar.visibility = View.VISIBLE
+        val who = target.optJSONObject("author")?.optString("name").orEmpty().ifBlank { "Сообщение" }
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(tv("↩ Ответ: $who", 11f, pal.accent, true))
+        col.addView(tv(previewOf(target), 12f, pal.muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        bar.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(tv("✕", 16f, pal.text, true).apply {
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener { setReply(null) }
+        })
+    }
+
+    private fun quoteViewFor(msg: JSONObject, mine: Boolean): View? {
+        val id = msg.optString("reply_to")
+        if (id.isBlank() || msg.isNull("reply_to")) return null
+        val original = messageById(id)
+        val who = original?.optJSONObject("author")?.optString("name").orEmpty().ifBlank { if (original == null) "Сообщение" else "Ты" }
+        val text = original?.let { previewOf(it) } ?: "Сообщение вне загруженной истории"
+        val accent = if (mine) pal.onAccent else pal.accent
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = round(if (mine) Color.argb(40, 0, 0, 0) else pal.bg, 10)
+            addView(tv(who, 10.5f, accent, true))
+            addView(tv(text, 12f, if (mine) pal.onAccent else pal.muted).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
+            setOnClickListener { scrollToMessage(id) }
+        }
+    }
+
+    private fun reactionsViewFor(msg: JSONObject, mine: Boolean): View? {
+        val reactions = msg.optJSONObject("reactions") ?: return null
+        if (reactions.length() == 0) return null
+        val myReaction = msg.optString("my_reaction")
+        val row = LinearLayout(ctx).apply { setPadding(0, dp(4), 0, 0) }
+        val keys = reactions.keys().asSequence().toList()
+        for (key in keys) {
+            val count = reactions.optInt(key)
+            if (count <= 0) continue
+            val mineHere = key == myReaction
+            row.addView(tv("$key $count", 12f, if (mine) pal.onAccent else pal.text, mineHere).apply {
+                setPadding(dp(8), dp(3), dp(8), dp(3))
+                background = round(if (mineHere) Color.argb(70, 255, 255, 255) else Color.argb(36, 255, 255, 255), 12, if (mineHere) pal.accent else null)
+                setOnClickListener { react(msg, key) }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(5) })
+        }
+        return row
+    }
+
+    private fun react(msg: JSONObject, emoji: String) {
+        val cid = activeConvId ?: return
+        val enabled = msg.optString("my_reaction") != emoji
+        apiRequest(JSONObject().put("action", "react").put("conv_id", cid).put("msg_id", msg.optString("id"))
+            .put("reaction", emoji).put("enabled", enabled)) { _, error ->
+            if (error != null) toast(error) else loadMessages(silent = true)
+        }
+    }
+
+    /** Drag a bubble to the right to reply to it. */
+    private fun attachSwipeToReply(bubble: View, msg: JSONObject) {
+        val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+        var downX = 0f; var downY = 0f; var dragging = false; var fired = false
+        bubble.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; dragging = false; fired = false }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX; val dy = e.rawY - downY
+                    if (!dragging && dx > slop && dx > Math.abs(dy) * 1.5f) {
+                        dragging = true
+                        v.cancelLongPress()
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    if (dragging) {
+                        v.translationX = dx.coerceIn(0f, dp(90).toFloat())
+                        if (!fired && dx > dp(64)) { fired = true; v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
+                    }
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        v.animate().translationX(0f).setDuration(150).start()
+                        if (fired && e.actionMasked == android.view.MotionEvent.ACTION_UP) setReply(msg)
+                    }
+                    dragging = false
+                }
+            }
+            dragging
+        }
+    }
+
+    private fun showMessageMenu(msg: JSONObject, mine: Boolean) {
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(6)) }
+        var dlg: AlertDialog? = null
+        val emojiRow = LinearLayout(ctx).apply { gravity = Gravity.CENTER }
+        for (e in reactionEmojis) {
+            val chosen = msg.optString("my_reaction") == e
+            emojiRow.addView(tv(e, 24f, pal.text).apply {
+                gravity = Gravity.CENTER
+                background = if (chosen) round(pal.accent, 20) else null
+                setOnClickListener { dlg?.dismiss(); react(msg, e) }
+            }, LinearLayout.LayoutParams(0, dp(46), 1f))
+        }
+        col.addView(emojiRow)
+        fun action(label: String, run: () -> Unit) = col.addView(tv(label, 15f, pal.text).apply {
+            setPadding(dp(8), dp(13), dp(8), dp(13))
+            setOnClickListener { dlg?.dismiss(); run() }
+        })
+        action("↩  Ответить") { setReply(msg) }
+        action("↪  Переслать") { forwardMessage(msg) }
+        if (msg.optString("text").isNotBlank()) action("⧉  Копировать текст") {
+            (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
+                ?.setPrimaryClip(android.content.ClipData.newPlainText("Kumar", msg.optString("text")))
+            toast("Скопировано")
+        }
+        if (mine) action("🗑  Удалить") {
+            val cid = activeConvId ?: return@action
+            apiRequest(JSONObject().put("action", "delete").put("conv_id", cid).put("msg_id", msg.optString("id"))) { _, error ->
+                if (error != null) toast(error) else loadMessages(silent = true)
+            }
+        }
+        val built = dialog().setView(col).create()
+        dlg = built
+        built.show()
+    }
+
+    private fun forwardMessage(msg: JSONObject) {
+        val convs = (0 until conversations.length()).mapNotNull { conversations.optJSONObject(it) }
+        if (convs.isEmpty()) { toast("Нет чатов для пересылки."); return }
+        val titles = convs.map { it.optString("title", "Чат") }.toTypedArray()
+        dialog().setTitle("Переслать в…").setItems(titles) { _, which ->
+            val target = convs[which].optString("id")
+            val author = msg.optJSONObject("author")?.optString("name").orEmpty().ifBlank { "Kumar" }
+            val type = msg.optString("type", "text").takeIf { it in listOf("text", "image", "voice", "file") } ?: "text"
+            val original = msg.optString("text")
+            val text = if (type == "text") "↪ Переслано от $author:\n$original" else original
+            val body = JSONObject().put("action", "send").put("conv_id", target).put("type", type)
+                .put("text", text).put("idempotency_key", UUID.randomUUID().toString())
+            msg.optJSONObject("media")?.let { body.put("media", it) }
+            apiRequest(body) { _, error -> if (error != null) toast(error) else toast("Переслано") }
+        }.setNegativeButton("Отмена", null).show()
+    }
+
+    private fun scrollToMessage(id: String) {
+        val view = messageViews[id]
+        if (view == null) { toast("Сообщение старше загруженной истории."); return }
+        messagesScroll?.post { messagesScroll?.smoothScrollTo(0, (view.top - dp(40)).coerceAtLeast(0)) }
+        view.animate().alpha(0.25f).setDuration(220).withEndAction { view.animate().alpha(1f).setDuration(420).start() }.start()
+    }
+
+    private fun showChatSearch() {
+        val cid = activeConvId ?: return
+        val input = EditText(ctx).apply {
+            hint = "Поиск по этому чату"
+            setSingleLine()
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+        }
+        val results = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), 0)
+            addView(input)
+            addView(ScrollView(ctx).apply { addView(results) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)))
+        }
+        val dlg = dialog().setTitle("Поиск по чату").setView(box).setNegativeButton("Закрыть", null).create()
+        var task: Runnable? = null
+        input.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) {
+                task?.let { handler.removeCallbacks(it) }
+                val q = s?.toString().orEmpty().trim()
+                results.removeAllViews()
+                if (q.length < 2) return
+                task = Runnable {
+                    apiRequest(JSONObject().put("view", true).put("section", "search").put("conv_id", cid).put("q", q).put("limit", 30)) { data, error ->
+                        results.removeAllViews()
+                        if (error != null) { results.addView(tv(error, 12f, pal.warn)); return@apiRequest }
+                        val list = data?.optJSONArray("results")
+                        if (list == null || list.length() == 0) { results.addView(tv("Ничего не найдено", 13f, pal.muted).apply { setPadding(0, dp(12), 0, 0) }); return@apiRequest }
+                        for (i in 0 until list.length()) {
+                            val m = list.optJSONObject(i)?.optJSONObject("message") ?: continue
+                            val who = m.optJSONObject("author")?.optString("name").orEmpty()
+                            results.addView(LinearLayout(ctx).apply {
+                                orientation = LinearLayout.VERTICAL
+                                setPadding(dp(4), dp(10), dp(4), dp(10))
+                                addView(tv(who + "  ·  " + formatTime(m.optDouble("created")), 10.5f, pal.accent, true))
+                                addView(tv(m.optString("text"), 13f, pal.text).apply { maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END })
+                                setOnClickListener { dlg.dismiss(); scrollToMessage(m.optString("id")) }
+                            })
+                        }
+                    }
+                }.also { handler.postDelayed(it, 350) }
+            }
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+        })
+        dlg.show()
+        input.requestFocus()
     }
 
     private fun messagePreview(message: JSONObject?): String {
