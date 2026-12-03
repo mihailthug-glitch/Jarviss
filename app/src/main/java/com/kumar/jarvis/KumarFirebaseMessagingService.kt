@@ -30,6 +30,7 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
         val data = message.data
         val type = data["type"] ?: data["event"] ?: return
         if (type == "missed_call") { showMissedCall(data); return }
+        if (type == "app_update") { showAppUpdate(data); return }
         if (type != "incoming_call" && type != "call_invite") return
 
         val callId = data["call_id"].orEmpty()
@@ -75,6 +76,31 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
 
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(callId.hashCode(), notification)
+    }
+
+    /** A newer signed build exists: notify once per build, with a tap-to-download link. */
+    private fun showAppUpdate(data: Map<String, String>) {
+        val build = data["build"]?.toIntOrNull() ?: return
+        if (build <= Updater.currentBuild(this)) return
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (prefs.getInt("update_notified", 0) >= build) return
+        prefs.edit().putInt("update_notified", build).apply()
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(UPDATE_CHANNEL_ID) == null) {
+            manager.createNotificationChannel(NotificationChannel(UPDATE_CHANNEL_ID, "Обновления Kumar", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        val link = data["apk_url"].orEmpty().ifBlank { data["page_url"].orEmpty() }
+        val open = if (link.startsWith("https://")) Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))
+            else Intent(this, MainActivity::class.java)
+        val pending = PendingIntent.getActivity(this, 7001, open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(7001, Notification.Builder(this, UPDATE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Вышла новая версия Kumar")
+            .setContentText("Сборка $build. Нажми, чтобы скачать и установить.")
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build())
     }
 
     /** The caller hung up or nobody answered: stop the ringing notification and leave a "missed call" one. */
@@ -127,6 +153,7 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
         private const val KEY_UPDATED_AT = "registration_token_updated_at"
         private const val KUMAR_CALL_CHANNEL_ID = "kumar_incoming_calls"
         private const val MISSED_CHANNEL_ID = "kumar_missed_calls"
+        private const val UPDATE_CHANNEL_ID = "kumar_updates"
 
         const val EXTRA_CALL_ID = "kumar.push.call_id"
         const val EXTRA_CONVERSATION_ID = "kumar.push.conv_id"
