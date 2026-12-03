@@ -12,9 +12,16 @@ import android.content.ServiceConnection
 import android.content.ComponentName
 import android.os.IBinder
 import android.content.Intent
+import android.net.Uri
 import android.media.AudioManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.widget.ImageView
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -670,6 +677,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
         }
         chatInput = input
+        composer.addView(iconButton("📎", "Отправить фото") { pickImage() }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(6) })
+        val micButton = iconButton("🎙", "Записать голосовое") { }
+        micButton.setOnClickListener { toggleVoiceRecording(micButton) }
+        composer.addView(micButton, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(6) })
         composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val send = TextView(ctx).apply {
             text = "➤"
@@ -724,8 +735,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val author = msg.optJSONObject("author")
             val type = msg.optString("type", "text")
             val body = when (type) {
-                "image" -> "📷 Фото"
-                "voice" -> "🎙 Голосовое сообщение"
+                "image", "voice" -> msg.optString("text", "")
                 "file" -> "📎 " + (msg.optJSONObject("media")?.optString("name") ?: "Файл")
                 "call" -> callLabel(msg, mine)
                 else -> msg.optString("text", "")
@@ -739,9 +749,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (!mine && activeConversation?.optString("type") == "group") {
                 bubble.addView(tv(author?.optString("name") ?: "Участник", 10f, pal.accent, true))
             }
-            val bodyText = tv(body, 14f, if (mine) pal.onAccent else if (missedIncoming) Color.rgb(255, 92, 92) else pal.text)
-            bodyText.maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
-            bubble.addView(bodyText)
+            mediaViewFor(msg, type, mine)?.let { bubble.addView(it) }
+            if (body.isNotBlank()) {
+                val bodyText = tv(body, 14f, if (mine) pal.onAccent else if (missedIncoming) Color.rgb(255, 92, 92) else pal.text)
+                bodyText.maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
+                bubble.addView(bodyText)
+            }
             val meta = if (mine) {
                 val status = when (msg.optString("status")) {
                     "read", "delivered" -> "✓✓"
@@ -1640,6 +1653,181 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }.setNegativeButton("Закрыть", null).show()
     }
 
+
+    // ---- media in chat: photos, voice messages, call-back ----
+    private val bitmapCache = HashMap<String, Bitmap?>()
+    private var voicePlayer: MediaPlayer? = null
+    private var playingVoiceId: String? = null
+    private var recorder: MediaRecorder? = null
+    private var recordFile: java.io.File? = null
+    private var recordStartedAt = 0L
+
+    private fun mediaViewFor(msg: JSONObject, type: String, mine: Boolean): View? {
+        val id = msg.optString("id")
+        when (type) {
+            "call" -> {
+                val call = msg.optJSONObject("call") ?: return null
+                return tv("↻  Перезвонить", 12f, if (mine) pal.onAccent else pal.accent, true).apply {
+                    setPadding(0, dp(6), 0, dp(2))
+                    setOnClickListener { startCall(call.optBoolean("video")) }
+                }
+            }
+            "image" -> {
+                val media = msg.optJSONObject("media") ?: return null
+                val bmp = bitmapCache.getOrPut(id) {
+                    try {
+                        val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 1 }
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        while (bounds.outWidth / opts.inSampleSize > 1000) opts.inSampleSize *= 2
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    } catch (_: Exception) { null }
+                } ?: return tv("📷 Фото (не удалось показать)", 13f, if (mine) pal.onAccent else pal.muted)
+                val width = (resources.displayMetrics.widthPixels * 0.6f).toInt()
+                return ImageView(ctx).apply {
+                    setImageBitmap(bmp)
+                    adjustViewBounds = true
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    layoutParams = LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+                }
+            }
+            "voice" -> {
+                val media = msg.optJSONObject("media") ?: return null
+                val secs = media.optInt("duration")
+                val label = "%d:%02d".format(secs / 60, secs % 60)
+                val playing = playingVoiceId == id
+                return tv((if (playing) "⏸  " else "▶  ") + "Голосовое · " + label, 14f, if (mine) pal.onAccent else pal.text, true).apply {
+                    setPadding(0, dp(4), dp(8), dp(4))
+                    setOnClickListener { toggleVoice(id, media.optString("data")) }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun toggleVoice(id: String, base64: String) {
+        val wasPlaying = playingVoiceId == id
+        voicePlayer?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
+        voicePlayer = null; playingVoiceId = null
+        if (wasPlaying) { renderMessages(); return }
+        try {
+            val file = java.io.File(ctx.cacheDir, "voice_" + id + ".m4a")
+            if (!file.exists()) file.writeBytes(Base64.decode(base64, Base64.DEFAULT))
+            voicePlayer = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnCompletionListener { playingVoiceId = null; release(); voicePlayer = null; renderMessages() }
+                prepare(); start()
+            }
+            playingVoiceId = id
+        } catch (_: Exception) { toast("Не удалось воспроизвести голосовое.") }
+        renderMessages()
+    }
+
+    private fun pickImage() {
+        val act = ctx as? android.app.Activity ?: return
+        try { act.startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQUEST_PICK_IMAGE) }
+        catch (_: Exception) { toast("Не нашёл приложение для выбора фото.") }
+    }
+
+    /** Called by the activity with the picked image; shrinks it under the server limit (150 KB) and sends it. */
+    fun onImagePicked(uri: Uri?) {
+        val cid = activeConvId ?: return
+        if (uri == null) return
+        toast("Отправляю фото…")
+        io.execute {
+            val bytes = try { shrinkImage(uri) } catch (_: Exception) { null }
+            handler.post {
+                if (bytes == null) { toast("Не удалось подготовить фото."); return@post }
+                sendMedia(cid, "image", "image/jpeg", bytes, 0)
+            }
+        }
+    }
+
+    private fun shrinkImage(uri: Uri): ByteArray? {
+        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var maxSide = 1280
+        while (maxSide >= 320) {
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+            var quality = 85
+            while (quality >= 35) {
+                val out = java.io.ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                if (out.size() <= 140_000) return out.toByteArray()
+                quality -= 10
+            }
+            maxSide = maxSide * 3 / 4
+        }
+        return null
+    }
+
+    private fun sendMedia(cid: String, type: String, mime: String, bytes: ByteArray, duration: Int) {
+        val media = JSONObject().put("mime", mime).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        if (duration > 0) media.put("duration", duration)
+        val body = JSONObject().put("action", "send").put("conv_id", cid).put("type", type)
+            .put("text", "").put("media", media).put("idempotency_key", UUID.randomUUID().toString())
+        apiRequest(body) { _, error ->
+            if (error != null) showDiagnosticError(error) else loadMessages(silent = true)
+        }
+    }
+
+    /** Tap to start recording, tap again to stop and send (max 60 s, about 180 KB). */
+    @Suppress("DEPRECATION")
+    private fun toggleVoiceRecording(button: TextView) {
+        val cid = activeConvId ?: return
+        if (recorder != null) { stopRecording(button, true, cid); return }
+        if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            (ctx as? android.app.Activity)?.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 14)
+            toast("Разреши микрофон и нажми 🎙 ещё раз.")
+            return
+        }
+        if (activeCallId != null) { toast("Во время звонка запись недоступна."); return }
+        try {
+            val file = java.io.File(ctx.cacheDir, "rec_" + System.currentTimeMillis() + ".m4a")
+            recorder = MediaRecorder().apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(24000)
+                setAudioSamplingRate(16000)
+                setMaxDuration(60_000)
+                setOutputFile(file.absolutePath)
+                setOnInfoListener { _, what, _ ->
+                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) handler.post { stopRecording(button, true, cid) }
+                }
+                prepare(); start()
+            }
+            recordFile = file
+            recordStartedAt = System.currentTimeMillis()
+            button.text = "⏹"
+            button.background = round(Color.rgb(224, 18, 49), 20)
+            toast("Запись… нажми ⏹, чтобы отправить.")
+        } catch (_: Exception) {
+            recorder?.release(); recorder = null
+            toast("Не удалось начать запись.")
+        }
+    }
+
+    private fun stopRecording(button: TextView, send: Boolean, cid: String) {
+        val r = recorder ?: return
+        recorder = null
+        val seconds = ((System.currentTimeMillis() - recordStartedAt) / 1000).toInt()
+        var ok = true
+        try { r.stop() } catch (_: Exception) { ok = false }
+        r.release()
+        button.text = "🎙"
+        button.background = round(pal.panel, 20, pal.stroke)
+        val file = recordFile; recordFile = null
+        if (!send || !ok || file == null || seconds < 1) { file?.delete(); if (send) toast("Слишком короткая запись."); return }
+        val bytes = file.readBytes(); file.delete()
+        if (bytes.size > 380_000) { toast("Запись слишком длинная."); return }
+        sendMedia(cid, "voice", "audio/mp4", bytes, seconds)
+    }
+
     private fun messagePreview(message: JSONObject?): String {
         if (message == null) return ""
         return when (message.optString("type", "text")) {
@@ -1681,4 +1869,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun toast(message: String) {
         Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
     }
+
+    companion object { const val REQUEST_PICK_IMAGE = 41 }
 }

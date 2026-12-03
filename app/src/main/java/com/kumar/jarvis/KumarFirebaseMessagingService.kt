@@ -29,6 +29,7 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
         super.onMessageReceived(message)
         val data = message.data
         val type = data["type"] ?: data["event"] ?: return
+        if (type == "missed_call") { showMissedCall(data); return }
         if (type != "incoming_call" && type != "call_invite") return
 
         val callId = data["call_id"].orEmpty()
@@ -62,11 +63,43 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
             .setPriority(Notification.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+            .setFullScreenIntent(pendingIntent, true) // opens over the lock screen
+            .setTimeoutAfter(60_000L)
             .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
+            .addAction(Notification.Action.Builder(null, "Отклонить", PendingIntent.getBroadcast(
+                this, callId.hashCode(),
+                Intent(this, CallActionReceiver::class.java).setAction(CallActionReceiver.ACTION_DECLINE).putExtra(EXTRA_CALL_ID, callId),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())
+            .addAction(Notification.Action.Builder(null, "Ответить", pendingIntent).build())
             .build()
 
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(callId.hashCode(), notification)
+    }
+
+    /** The caller hung up or nobody answered: stop the ringing notification and leave a "missed call" one. */
+    private fun showMissedCall(data: Map<String, String>) {
+        val callId = data["call_id"].orEmpty()
+        val manager = getSystemService(NotificationManager::class.java)
+        if (callId.isNotBlank()) manager.cancel(callId.hashCode())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(MISSED_CHANNEL_ID) == null) {
+            manager.createNotificationChannel(NotificationChannel(MISSED_CHANNEL_ID, "Пропущенные звонки Kumar", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        val caller = data["caller_name"].orEmpty().ifBlank { "Пользователь Kumar" }
+        val video = data["video"] == "true"
+        val open = PendingIntent.getActivity(
+            this, ("missed" + callId).hashCode(),
+            Intent(this, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val n = Notification.Builder(this, MISSED_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.sym_call_missed)
+            .setContentTitle(if (video) "Пропущенный видеозвонок" else "Пропущенный звонок")
+            .setContentText(caller)
+            .setCategory(Notification.CATEGORY_MISSED_CALL)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        manager.notify(("missed" + callId).hashCode(), n)
     }
 
     private fun ensureCallChannel(): String {
@@ -93,6 +126,7 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
         private const val KEY_TOKEN = "registration_token"
         private const val KEY_UPDATED_AT = "registration_token_updated_at"
         private const val KUMAR_CALL_CHANNEL_ID = "kumar_incoming_calls"
+        private const val MISSED_CHANNEL_ID = "kumar_missed_calls"
 
         const val EXTRA_CALL_ID = "kumar.push.call_id"
         const val EXTRA_CONVERSATION_ID = "kumar.push.conv_id"
