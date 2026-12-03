@@ -1104,6 +1104,72 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     /** Call UI is hosted above the whole Activity (bottom tab bar included), not inside the Messenger tab. */
+    private var incomingView: KumarIncomingCallView? = null
+    private var incomingCallId: String? = null
+    private var ringtone: android.media.Ringtone? = null
+
+    private fun showIncomingCall(id: String, video: Boolean, callerName: String) {
+        hideIncomingCall(null)
+        incomingCallId = id
+        val view = KumarIncomingCallView(ctx, callerName, video,
+            onAccept = { acceptIncoming(id, video) },
+            onDecline = {
+                pendingIncomingInviteIds.remove(id)
+                hideIncomingCall(id)
+                callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
+            })
+        incomingView = view
+        attachCallView(view)
+        try {
+            ringtone = android.media.RingtoneManager.getRingtone(ctx, android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE))?.apply { play() }
+        } catch (_: Exception) {}
+        // Never ring forever: the server expires the invite, so drop the screen after a minute.
+        handler.postDelayed({ if (incomingCallId == id) { pendingIncomingInviteIds.remove(id); hideIncomingCall(id) } }, 60_000L)
+    }
+
+    /** Remove the incoming screen (all of them when [id] is null, otherwise only when it is for that call). */
+    private fun hideIncomingCall(id: String?) {
+        if (id != null && id != incomingCallId) return
+        try { ringtone?.stop() } catch (_: Exception) {}
+        ringtone = null
+        incomingView?.dismiss()
+        detachCallView(incomingView)
+        incomingView = null
+        incomingCallId = null
+    }
+
+    private fun acceptIncoming(id: String, video: Boolean) {
+        val required = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
+            else arrayOf(android.Manifest.permission.RECORD_AUDIO)
+        val missing = required.filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        hideIncomingCall(id)
+        if (missing.isNotEmpty()) {
+            (ctx as? Activity)?.requestPermissions(missing.toTypedArray(), 7421)
+            pendingIncomingInviteIds.remove(id)
+            callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
+            toast("Не хватает разрешения на микрофон или камеру. Разреши доступ и попроси перезвонить.")
+            return
+        }
+        // Answering from the lock screen: ask for the PIN/fingerprint, the call keeps going meanwhile.
+        (ctx as? Activity)?.let { a ->
+            try { (a.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).requestDismissKeyguard(a, null) } catch (_: Exception) {}
+        }
+        if (!startCallForeground(video)) { pendingIncomingInviteIds.remove(id); return }
+        callRequest(JSONObject().put("action", "join").put("call_id", id)) { data, error ->
+            pendingIncomingInviteIds.remove(id)
+            if (error != null) {
+                stopCallForeground()
+                toast(error)
+                return@callRequest
+            }
+            activeCallId = id
+            callInitiator = false
+            syncActiveCallWithService()
+            armCallSetupTimeout()
+            createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
+        }
+    }
+
     private fun callHost(): ViewGroup = (ctx as? Activity)?.findViewById<ViewGroup>(android.R.id.content) ?: this
 
     private fun attachCallView(view: View) {
@@ -1116,7 +1182,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun detachCallView(view: View?) {
         if (view == null) return
         (view.parent as? ViewGroup)?.removeView(view)
-        if (callScreen?.parent == null && outgoingView?.parent == null) setCallImmersive(false)
+        if (callScreen?.parent == null && outgoingView?.parent == null && incomingView?.parent == null) setCallImmersive(false)
     }
 
     /** Hide the status and navigation bars while a call is on screen; restore them afterwards. */
@@ -1641,45 +1707,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         pendingIncomingInviteIds.remove(id)
                         return@post
                     }
-                    dialog().setTitle(if (video) "Видеозвонок от $callerName" else "Звонок от $callerName")
-                        .setMessage("Входящий вызов. Принять?")
-                        .setPositiveButton("Принять") { _, _ ->
-                            val required = if (video) arrayOf(
-                                android.Manifest.permission.RECORD_AUDIO,
-                                android.Manifest.permission.CAMERA
-                            ) else arrayOf(android.Manifest.permission.RECORD_AUDIO)
-                            val missing = required.filter {
-                                ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
-                            }
-                            if (missing.isNotEmpty()) {
-                                (ctx as? Activity)?.requestPermissions(missing.toTypedArray(), 7421)
-                                pendingIncomingInviteIds.remove(id)
-                                callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
-                                toast("Не хватает разрешения на микрофон или камеру. Разреши доступ и попроси перезвонить.")
-                            } else if (startCallForeground(video)) {
-                                callRequest(JSONObject().put("action", "join").put("call_id", id)) { data, error ->
-                                    if (error != null) {
-                                        pendingIncomingInviteIds.remove(id)
-                                        stopCallForeground()
-                                        toast(error)
-                                        return@callRequest
-                                    }
-                                    pendingIncomingInviteIds.remove(id)
-                                    activeCallId = id
-                                    callInitiator = false
-                                    syncActiveCallWithService()
-                                    armCallSetupTimeout()
-                                    createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
-                                }
-                            } else {
-                                pendingIncomingInviteIds.remove(id)
-                            }
-                        }.setNegativeButton("Отклонить") { _, _ ->
-                            pendingIncomingInviteIds.remove(id)
-                            callRequest(JSONObject().put("action", "decline").put("call_id", id)) { _, _ -> }
-                        }.setOnCancelListener {
-                            pendingIncomingInviteIds.remove(id)
-                        }.show()
+                    showIncomingCall(id, video, callerName)
                 }
             }
             "call_joined", "call_signal", "call_left", "call_ended", "call_error" -> {
@@ -1698,6 +1726,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     "call_left", "call_ended" -> {
                         val endedId = event.optString("call_id")
                         pendingIncomingInviteIds.remove(endedId)
+                        hideIncomingCall(endedId)
                         if (endedId == activeCallId) finishCall(false)
                     }
                     "call_error" -> toast(event.optString("msg", "Ошибка звонка."))

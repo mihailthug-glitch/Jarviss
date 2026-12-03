@@ -38,6 +38,13 @@ class MainActivity : Activity() {
         addContentView(gate, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
+    override fun onStop() {
+        super.onStop()
+        // Stop showing over the lock screen as soon as the app leaves the foreground.
+        setShowWhenLocked(false)
+        setTurnScreenOn(false)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (authGate?.parent != null) moveTaskToBack(true) else @Suppress("DEPRECATION") super.onBackPressed()
@@ -551,6 +558,9 @@ class MainActivity : Activity() {
 
     private fun consumeIncomingCallIntent(source: Intent?) {
         if (source?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) != true) return
+        // Show over the lock screen only for an incoming call (never for normal launches).
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
         openMessengerTab?.invoke()
         messengerView?.handleIncomingCallPush(source)
     }
