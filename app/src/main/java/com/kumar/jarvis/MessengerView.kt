@@ -25,6 +25,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.MediaMetadataRetriever
 import android.widget.ImageView
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -42,6 +43,14 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.SeekBar
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ExportException
 import android.widget.Toast
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -841,6 +850,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         build()
         loadPeerKey()
         loadMessages(silent = false)
+        loadPeerGreeting(conv)
     }
 
     private fun buildChatScreen() {
@@ -1949,41 +1959,303 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
             if (error != null) { toast(error); return@apiRequest }
             val user = data?.optJSONObject("user") ?: JSONObject()
-            val username = user.optString("username").ifBlank { "не задан" }
             val name = user.optString("name", "Пользователь")
+            val username = user.optString("username").ifBlank { "не задан" }
             val id = user.optString("kumar_id").ifBlank { "—" }
             val card = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-                setPadding(dp(18), dp(12), dp(18), dp(12))
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(18), dp(14), dp(18), dp(14))
                 background = round(pal.panel, 20, pal.stroke)
             }
-            card.addView(tv(name, 19f, pal.text, true))
-            card.addView(tv("@$username", 12f, pal.muted))
-            card.addView(tv("Kumar ID: $id", 12f, pal.accent, true).apply { setPadding(0, dp(8), 0, dp(8)) })
+            val avatar = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = round(pal.bg, 60, pal.stroke)
+                clipToOutline = true
+                val photo = user.optJSONObject("avatar_photo")
+                if (photo != null) try {
+                    setImageBitmap(BitmapFactory.decodeByteArray(
+                        Base64.decode(photo.optString("data"), Base64.DEFAULT), 0,
+                        Base64.decode(photo.optString("data"), Base64.DEFAULT).size
+                    ))
+                } catch (_: Exception) { setImageResource(android.R.drawable.sym_def_app_icon) }
+                else setImageResource(android.R.drawable.sym_def_app_icon)
+            }
+            card.addView(avatar, LinearLayout.LayoutParams(dp(112), dp(112)).apply { bottomMargin = dp(12) })
+            card.addView(tv(name, 21f, pal.text, true))
+            card.addView(tv("@$username", 13f, pal.muted))
+            card.addView(tv("Kumar ID: $id", 13f, pal.accent, true).apply {
+                setPadding(0, dp(8), 0, dp(8))
+                setOnClickListener {
+                    (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                        ?.setPrimaryClip(ClipData.newPlainText("Kumar ID", id))
+                    toast("Kumar ID скопирован")
+                }
+            })
+            val bio = user.optString("bio").ifBlank { "Описание пока не добавлено." }
+            card.addView(tv(bio, 13f, pal.text).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(4), dp(4), dp(10))
+            })
             if (id != "—") {
                 try {
-                    val matrix = QRCodeWriter().encode("kumar://id/$id", BarcodeFormat.QR_CODE, 240, 240)
-                    val bitmap = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888)
-                    for (x in 0 until 240) for (y in 0 until 240)
+                    val matrix = QRCodeWriter().encode("kumar://id/$id", BarcodeFormat.QR_CODE, 220, 220)
+                    val bitmap = Bitmap.createBitmap(220, 220, Bitmap.Config.ARGB_8888)
+                    for (x in 0 until 220) for (y in 0 until 220)
                         bitmap.setPixel(x, y, if (matrix[x, y]) Color.rgb(20, 4, 10) else Color.WHITE)
                     card.addView(ImageView(ctx).apply {
-                        setImageBitmap(bitmap); contentDescription = "QR-код профиля Kumar"
+                        setImageBitmap(bitmap)
+                        contentDescription = "QR-код профиля Kumar"
                         setPadding(dp(8), dp(8), dp(8), dp(8))
                         background = round(Color.WHITE, 14)
-                    }, LinearLayout.LayoutParams(dp(196), dp(196)))
-                } catch (_: Exception) { card.addView(tv("QR-код временно недоступен", 11f, pal.muted)) }
+                    }, LinearLayout.LayoutParams(dp(176), dp(176)))
+                } catch (_: Exception) { }
             }
-            card.addView(tv("Отсканируй QR-код, чтобы поделиться своим Kumar ID.", 11f, pal.muted).apply {
-                gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0)
+            val music = user.optJSONObject("intro_music")
+            card.addView(tv(
+                if (music != null) "♫ Музыкальное приветствие: " + if (music.optBoolean("enabled", true)) "включено" else "выключено"
+                else "♫ Музыкальное приветствие не задано",
+                12f, pal.muted
+            ).apply { setPadding(0, dp(12), 0, dp(4)) })
+            card.addView(tv("♫ ДОБАВИТЬ / СМЕНИТЬ МУЗЫКУ", 12f, pal.accent, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(12), dp(8), dp(8))
+                setOnClickListener { pickProfileMusic() }
             })
-            dialog().setTitle("Kumar ID • Контактная карточка").setView(card)
-                .setPositiveButton("Поделиться") { _, _ ->
-                    val share = Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, "$name\n@$username\nKumar ID: $id")
-                    try { ctx.startActivity(Intent.createChooser(share, "Поделиться Kumar ID").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    catch (_: Exception) { toast("Не удалось открыть меню отправки.") }
-                }.setNegativeButton("Закрыть", null).show()
+            if (music != null) card.addView(tv("УДАЛИТЬ МУЗЫКУ", 11f, pal.warn, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setOnClickListener {
+                    apiRequest(JSONObject().put("action", "profile_music_update").put("remove", true)) { _, err ->
+                        if (err != null) toast(err) else { toast("Музыка профиля удалена."); showProfile() }
+                    }
+                }
+            })
+            card.addView(tv("Отсканируй QR-код или скопируй Kumar ID, чтобы поделиться профилем.", 10.5f, pal.muted).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, 0)
+            })
+            dialog().setTitle("ТВОЙ KUMAR PROFILE").setView(card)
+                .setPositiveButton("РЕДАКТИРОВАТЬ") { _, _ -> showEditProfile(user) }
+                .setNegativeButton("ЗАКРЫТЬ", null).show()
         }
+    }
+
+    private fun showEditProfile(user: JSONObject) {
+        val form = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(4))
+        }
+        fun field(hint: String, value: String, multiline: Boolean = false) = EditText(ctx).apply {
+            this.hint = hint
+            setText(value)
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            textSize = 14f
+            inputType = if (multiline) android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                else android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            if (multiline) { minLines = 3; maxLines = 5 } else setSingleLine()
+            background = round(pal.bg, 12, pal.stroke)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val nickname = field("Никнейм", user.optString("nickname").ifBlank { user.optString("name") })
+        val bio = field("Описание профиля (до 300 символов)", user.optString("bio"), true)
+        form.addView(tv("НИКНЕЙМ", 10f, pal.muted, true))
+        form.addView(nickname, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5); bottomMargin = dp(12) })
+        form.addView(tv("ОПИСАНИЕ", 10f, pal.muted, true))
+        form.addView(bio, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5) })
+        form.addView(tv("АВАТАР", 10f, pal.muted, true).apply { setPadding(0, dp(12), 0, dp(4)) })
+        form.addView(tv("📷  СМЕНИТЬ АВАТАРКУ", 12f, pal.accent, true).apply {
+            setPadding(dp(10), dp(12), dp(10), dp(12))
+            setOnClickListener {
+                try { (ctx as? Activity)?.startActivityForResult(
+                    Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQUEST_PICK_PROFILE_IMAGE
+                ) } catch (_: Exception) { toast("Не удалось открыть выбор изображения.") }
+            }
+        })
+        dialog().setTitle("РЕДАКТИРОВАТЬ ПРОФИЛЬ").setView(form)
+            .setPositiveButton("СОХРАНИТЬ") { _, _ ->
+                val nick = nickname.text.toString().trim()
+                val about = bio.text.toString().trim()
+                apiRequest(JSONObject().put("action", "profile_update")
+                    .put("nickname", nick).put("bio", about)) { _, err ->
+                    if (err != null) toast(err) else { toast("Профиль обновлён."); showProfile(); build() }
+                }
+            }.setNegativeButton("ОТМЕНА", null).show()
+    }
+
+    fun onProfileImagePicked(uri: Uri?) {
+        if (uri == null) return
+        toast("Обновляю аватарку…")
+        io.execute {
+            val bytes = try { shrinkImage(uri) } catch (_: Exception) { null }
+            if (bytes == null) { handler.post { toast("Не удалось подготовить изображение.") }; return@execute }
+            val payload = JSONObject().put("action", "profile_update").put("avatar",
+                JSONObject().put("mime", "image/jpeg").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+            apiRequest(payload) { _, err ->
+                if (err != null) toast(err) else { toast("Аватарка обновлена."); showProfile(); build() }
+            }
+        }
+    }
+
+    private fun pickProfileMusic() {
+        try {
+            (ctx as? Activity)?.startActivityForResult(
+                Intent(Intent.ACTION_GET_CONTENT).setType("audio/*"), REQUEST_PICK_PROFILE_MUSIC
+            )
+        } catch (_: Exception) { toast("Не удалось открыть выбор аудиофайла.") }
+    }
+
+    fun onProfileMusicPicked(uri: Uri?) {
+        if (uri == null) return
+        val duration = try {
+            MediaMetadataRetriever().let { retriever ->
+                retriever.setDataSource(ctx, uri)
+                val d = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                retriever.release()
+                d
+            }
+        } catch (_: Exception) { 0L }
+        if (duration < 5000L) { toast("Песня должна быть длиннее 5 секунд."); return }
+        val maxStart = (duration - 5000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val preview = TextView(ctx).apply { text = "Выбери начало отрывка. Длина будет ровно 5 секунд."; setTextColor(pal.muted); textSize = 12f }
+        val seek = SeekBar(ctx).apply { max = maxStart; progress = 0 }
+        val time = tv("Начало: 0:00", 12f, pal.accent, true)
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                time.text = "Начало: %d:%02d".format(progress / 60000, (progress / 1000) % 60)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(4))
+            addView(preview)
+            addView(time)
+            addView(seek)
+            addView(tv("▶  ПРОСЛУШАТЬ ФРАГМЕНТ", 12f, pal.accent, true).apply {
+                setPadding(0, dp(10), 0, dp(8))
+                setOnClickListener { previewProfileClip(uri, seek.progress.toLong()) }
+            })
+        }
+        dialog().setTitle("МУЗЫКА ПРОФИЛЯ • 5 СЕКУНД").setView(box)
+            .setPositiveButton("СОХРАНИТЬ ФРАГМЕНТ") { _, _ -> exportProfileClip(uri, seek.progress.toLong()) }
+            .setNegativeButton("ОТМЕНА", null).show()
+    }
+
+    private fun previewProfileClip(uri: Uri, startMs: Long) {
+        try {
+            introPlayer?.release()
+            introPlayer = MediaPlayer().apply {
+                setDataSource(ctx, uri)
+                setOnPreparedListener { player ->
+                    player.seekTo(startMs.toInt())
+                    player.start()
+                    handler.postDelayed({
+                        try { if (player.isPlaying) player.stop() } catch (_: Exception) {}
+                        try { player.release() } catch (_: Exception) {}
+                        if (introPlayer === player) introPlayer = null
+                    }, 5000L)
+                }
+                setOnErrorListener { player, _, _ -> player.release(); if (introPlayer === player) introPlayer = null; true }
+                prepareAsync()
+            }
+        } catch (_: Exception) { toast("Не удалось прослушать этот аудиофайл.") }
+    }
+
+    private fun exportProfileClip(uri: Uri, startMs: Long) {
+        val out = java.io.File(ctx.cacheDir, "kumar_profile_intro_" + System.currentTimeMillis() + ".mp4")
+        toast("Обрезаю и кодирую 5-секундный фрагмент…")
+        try {
+            val clipping = MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(startMs)
+                .setEndPositionMs(startMs + 5000L)
+                .build()
+            val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(clipping).build()
+            val edited = EditedMediaItem.Builder(item).setRemoveVideo(true).build()
+            val transformer = Transformer.Builder(ctx)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        try {
+                            val bytes = out.readBytes()
+                            out.delete()
+                            if (bytes.isEmpty() || bytes.size > 120_000) {
+                                toast("Фрагмент получился слишком большим. Выбери другой файл.")
+                                return
+                            }
+                            val payload = JSONObject().put("action", "profile_music_update").put("music",
+                                JSONObject().put("mime", "audio/mp4")
+                                    .put("duration_ms", 5000)
+                                    .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+                            apiRequest(payload) { _, err ->
+                                if (err != null) toast(err) else { toast("Музыкальное приветствие сохранено!"); showProfile() }
+                            }
+                        } catch (e: Exception) { toast("Не удалось сохранить аудио: " + (e.message ?: "ошибка")) }
+                    }
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        out.delete()
+                        toast("Не удалось обрезать аудио. Попробуй MP3, M4A или WAV.")
+                    }
+                }).build()
+            transformer.start(edited, out.absolutePath)
+        } catch (e: Exception) {
+            out.delete()
+            toast("Не удалось обработать аудио: " + (e.message ?: "неподдерживаемый формат"))
+        }
+    }
+
+    private fun loadPeerGreeting(conv: JSONObject) {
+        if (conv.optString("type") != "dm") return
+        val peerId = conv.optJSONObject("peer")?.optLong("id", 0L) ?: 0L
+        if (peerId == 0L) return
+        apiRequest(JSONObject().put("view", true).put("section", "profile").put("user_id", peerId)) { data, error ->
+            if (error != null) return@apiRequest
+            val music = data?.optJSONObject("user")?.optJSONObject("intro_music") ?: return@apiRequest
+            if (!music.optBoolean("enabled", true)) return@apiRequest
+            val encoded = music.optString("data")
+            if (encoded.isBlank()) return@apiRequest
+            try {
+                val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                if (bytes.isEmpty() || bytes.size > 120_000) return@apiRequest
+                val file = java.io.File(ctx.cacheDir, "peer_intro_" + peerId + ".mp4")
+                file.writeBytes(bytes)
+                playIntroGreeting(file)
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun playIntroGreeting(file: java.io.File) {
+        try {
+            introFadeRunnable?.let { handler.removeCallbacks(it) }
+            introPlayer?.release()
+            val player = MediaPlayer()
+            introPlayer = player
+            player.setDataSource(file.absolutePath)
+            player.setOnPreparedListener {
+                if (introPlayer !== player) { player.release(); return@setOnPreparedListener }
+                player.setVolume(1f, 1f)
+                player.start()
+                val started = System.currentTimeMillis()
+                val fade = object : Runnable {
+                    override fun run() {
+                        val elapsed = System.currentTimeMillis() - started
+                        val left = (1f - elapsed / 5000f).coerceIn(0f, 1f)
+                        try { player.setVolume(left, left) } catch (_: Exception) {}
+                        if (elapsed >= 5000L) {
+                            try { player.stop() } catch (_: Exception) {}
+                            try { player.release() } catch (_: Exception) {}
+                            if (introPlayer === player) introPlayer = null
+                        } else handler.postDelayed(this, 100L)
+                    }
+                }
+                introFadeRunnable = fade
+                handler.post(fade)
+            }
+            player.setOnErrorListener { p, _, _ -> p.release(); if (introPlayer === p) introPlayer = null; true }
+            player.prepareAsync()
+        } catch (_: Exception) { try { introPlayer?.release() } catch (_: Exception) {}; introPlayer = null }
     }
 
     private fun showSettings() {
@@ -1998,6 +2270,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "Цветовая схема: " + schemes[schemeKeys.indexOf(MessengerPrefs.p(ctx).getString("scheme", "blood")).coerceAtLeast(0)],
             "Обои чатов: " + wallpapers[MessengerPrefs.p(ctx).getInt("chat_wallpaper", 0).coerceIn(0, 3)],
             "Анимированный аватар: " + if (MessengerPrefs.p(ctx).getBoolean("animated_avatar", true)) "ВКЛ" else "ВЫКЛ",
+            "Музыкальное приветствие: " + if (MessengerPrefs.p(ctx).getBoolean("profile_intro_enabled", true)) "ВКЛ" else "ВЫКЛ",
             "Размер текста: " + sizes[when { MessengerPrefs.textScale(ctx) < 0.95f -> 0; MessengerPrefs.textScale(ctx) > 1.05f -> 2; else -> 1 }],
             "Kumar Music • музыкальные комнаты",
             "Проверить авторизацию и сервер",
@@ -2023,13 +2296,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     toast(if (enabled) "Анимация аватара включена." else "Анимация аватара выключена.")
                     rebuild()
                 }
-                4 -> dialog().setTitle("Размер текста").setItems(sizes) { _, j ->
+                4 -> {
+                    val enabled = !MessengerPrefs.p(ctx).getBoolean("profile_intro_enabled", true)
+                    MessengerPrefs.p(ctx).edit().putBoolean("profile_intro_enabled", enabled).apply()
+                    apiRequest(JSONObject().put("action", "profile_music_update").put("enabled", enabled)) { _, err ->
+                        if (err != null) toast(err) else toast(if (enabled) "Музыкальное приветствие включено." else "Музыкальное приветствие выключено.")
+                    }
+                }
+                5 -> dialog().setTitle("Размер текста").setItems(sizes) { _, j ->
                     MessengerPrefs.p(ctx).edit().putFloat("text_scale", floatArrayOf(0.9f, 1f, 1.15f)[j]).apply()
                     rebuild()
                 }.show()
-                5 -> showMusicRoomInfo()
-                6 -> checkServer()
-                7 -> dialog().setTitle("Kumar Messenger").setMessage(
+                6 -> showMusicRoomInfo()
+                7 -> checkServer()
+                8 -> dialog().setTitle("Kumar Messenger").setMessage(
                     "Jarviss build " + Updater.currentBuild(ctx) + ".\nПрофиль с QR-кодом, локальная персонализация, чаты и звонки."
                 ).setPositiveButton("OK", null).show()
             }
@@ -2062,6 +2342,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     // ---- media in chat: photos, voice messages, call-back ----
     private val bitmapCache = HashMap<String, Bitmap?>()
     private var voicePlayer: MediaPlayer? = null
+    private var introPlayer: MediaPlayer? = null
+    private var introFadeRunnable: Runnable? = null
     private var playingVoiceId: String? = null
     private var recorder: MediaRecorder? = null
     private var recordFile: java.io.File? = null
@@ -2836,5 +3118,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         GlassToast.show(ctx, message, long = message.length > 40)
     }
 
-    companion object { const val REQUEST_PICK_IMAGE = 41 }
+    companion object {
+        const val REQUEST_PICK_IMAGE = 41
+        const val REQUEST_PICK_PROFILE_IMAGE = 43
+        const val REQUEST_PICK_PROFILE_MUSIC = 44
+    }
 }
