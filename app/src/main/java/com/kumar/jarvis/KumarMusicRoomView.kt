@@ -14,11 +14,14 @@ import android.widget.EditText
 import android.text.InputType
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,7 +38,16 @@ class KumarMusicRoomView(
 ) : FrameLayout(ctx) {
     private val io = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
-    private val player = ExoPlayer.Builder(ctx).build()
+    private val player = ExoPlayer.Builder(ctx).build().apply {
+        setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build(),
+            true
+        )
+        setHandleAudioBecomingNoisy(true)
+    }
     private var roomId = ""
     private var isHost = false
     private var loadedTrackId = ""
@@ -46,6 +58,7 @@ class KumarMusicRoomView(
     private var currentExternal: JSONObject? = null
     private var externalKey = ""
     private var externalPlaying: Boolean? = null
+    private var lastExternalSyncAt = 0L
     private var sharedPlaying = false
     private val externalPlayer = WebView(ctx)
     private val chatHost = LinearLayout(ctx)
@@ -72,6 +85,10 @@ class KumarMusicRoomView(
         setBackgroundColor(Color.rgb(10, 3, 8))
         buildUi()
         player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                status.text = "Ошибка воспроизведения: " + (error.message ?: error.errorCodeName)
+                current.text = "Не удалось открыть аудиофайл. Проверь доступность трека на сервере."
+            }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) applyPendingSyncPosition()
                 if (playbackState == Player.STATE_ENDED && isHost) command("next")
@@ -117,6 +134,7 @@ class KumarMusicRoomView(
         externalPlayer.settings.javaScriptEnabled = true
         externalPlayer.settings.domStorageEnabled = true
         externalPlayer.settings.mediaPlaybackRequiresUserGesture = false
+        externalPlayer.webChromeClient = WebChromeClient()
         externalPlayer.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                 val host = Uri.parse(url.orEmpty()).host?.lowercase().orEmpty()
@@ -132,8 +150,13 @@ class KumarMusicRoomView(
         val controls = LinearLayout(ctx).apply { gravity = Gravity.CENTER }
         controls.addView(button("▶ / ⏸") {
             if (!isHost) toast("Воспроизведением управляет ведущий.")
-            else if (currentExternal != null) command(if (sharedPlaying) "pause_external" else "resume_external")
-            else command(if (sharedPlaying) "pause" else "play")
+            else if (currentExternal != null) {
+                val resume = !sharedPlaying
+                // Start/stop the provider player immediately in the tap callback; the
+                // server update follows, so WebView autoplay policy does not lose the gesture.
+                externalPlayer.evaluateJavascript(if (resume) "window.kumarPlay && window.kumarPlay()" else "window.kumarPause && window.kumarPause()", null)
+                command(if (resume) "resume_external" else "pause_external")
+            } else command(if (sharedPlaying) "pause" else "play")
         })
         controls.addView(button("⏭") { if (isHost) command("next") else toast("Следующий трек выбирает ведущий.") }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         controls.addView(button("↗ ФРАГМЕНТ") { shareFragment() }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
@@ -249,6 +272,7 @@ class KumarMusicRoomView(
                 externalKey = key
                 loadExternalPlayer(external, room.optLong("position_ms", 0L))
                 externalPlaying = null
+                lastExternalSyncAt = 0L
             }
             player.pause()
             externalPlayer.visibility = VISIBLE
@@ -258,6 +282,14 @@ class KumarMusicRoomView(
             if (externalPlaying != playingNow) {
                 externalPlaying = playingNow
                 externalPlayer.evaluateJavascript(if (playingNow) "window.kumarPlay && window.kumarPlay()" else "window.kumarPause && window.kumarPause()", null)
+            }
+            // Keep already-open YouTube/SoundCloud players aligned with server time.
+            // A 5-second cadence avoids seek jitter while correcting network drift.
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (playingNow && nowElapsed - lastExternalSyncAt >= 5000L) {
+                lastExternalSyncAt = nowElapsed
+                val positionMs = room.optLong("position_ms", 0L).coerceAtLeast(0L)
+                externalPlayer.evaluateJavascript("window.kumarSeek && window.kumarSeek($positionMs)", null)
             }
             status.text = "Комната " + room.optString("title") + "  •  " +
                 (room.optJSONArray("members")?.length() ?: 1) + " участников"
@@ -381,10 +413,12 @@ class KumarMusicRoomView(
             <script src="https://www.youtube.com/iframe_api"></script>
             <script>
             let p;
-            function onYouTubeIframeAPIReady(){p=new YT.Player('player',{width:'100%',height:'190',videoId:extractVideo($url),playerVars:{playsinline:1,controls:0,rel:0},events:{onReady:function(){if($startSeconds>0)p.seekTo($startSeconds,true)}}});}
+            function onYouTubeIframeAPIReady(){p=new YT.Player('player',{width:'100%',height:'190',videoId:extractVideo($url),playerVars:{playsinline:1,controls:1,rel:0,enablejsapi:1},events:{onReady:function(){if(window.kumarTargetSeek!==undefined)p.seekTo(window.kumarTargetSeek,true);else if($startSeconds>0)p.seekTo($startSeconds,true);if(window.kumarWantPlay)p.playVideo()}}});}
             function extractVideo(u){try{let x=new URL(u);if(x.hostname==='youtu.be')return x.pathname.substring(1);if(x.pathname.startsWith('/shorts/'))return x.pathname.split('/')[2];return x.searchParams.get('v')||'';}catch(e){return '';}}
-            window.kumarPlay=function(){if(p&&p.playVideo)p.playVideo()};
-            window.kumarPause=function(){if(p&&p.pauseVideo)p.pauseVideo()};
+            window.kumarWantPlay=false;
+            window.kumarPlay=function(){window.kumarWantPlay=true;if(p&&p.playVideo)p.playVideo()};
+            window.kumarPause=function(){window.kumarWantPlay=false;if(p&&p.pauseVideo)p.pauseVideo()};
+            window.kumarSeek=function(ms){let sec=ms/1000;window.kumarTargetSeek=sec;if(p&&p.getCurrentTime&&Math.abs(p.getCurrentTime()-sec)>1.5)p.seekTo(sec,true)};
             </script></body></html>
             """.trimIndent()
         } else {
@@ -394,10 +428,11 @@ class KumarMusicRoomView(
             src="about:blank"></iframe>
             <script src="https://w.soundcloud.com/player/api.js"></script>
             <script>
-            let w;
-            window.onload=function(){let el=document.getElementById('sc');el.src='https://w.soundcloud.com/player/?url='+encodeURIComponent($url)+'&auto_play=false&visual=true';w=SC.Widget(el);w.bind(SC.Widget.Events.READY,function(){if($positionMs>0)w.seekTo($positionMs);});};
-            window.kumarPlay=function(){if(w)w.play()};
-            window.kumarPause=function(){if(w)w.pause()};
+            let w; let ready=false; window.kumarWantPlay=false;
+            window.onload=function(){let el=document.getElementById('sc');el.src='https://w.soundcloud.com/player/?url='+encodeURIComponent($url)+'&auto_play=false&visual=true';w=SC.Widget(el);w.bind(SC.Widget.Events.READY,function(){ready=true;if(window.kumarTargetSeek!==undefined)w.seekTo(window.kumarTargetSeek);else if($positionMs>0)w.seekTo($positionMs);if(window.kumarWantPlay)w.play();});};
+            window.kumarPlay=function(){window.kumarWantPlay=true;if(w&&ready)w.play()};
+            window.kumarPause=function(){window.kumarWantPlay=false;if(w&&ready)w.pause()};
+            window.kumarSeek=function(ms){window.kumarTargetSeek=ms;if(w&&ready)w.getPosition(function(pos){if(Math.abs(pos-ms)>1500)w.seekTo(ms);});};
             </script></body></html>
             """.trimIndent()
         }
