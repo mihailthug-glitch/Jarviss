@@ -113,6 +113,7 @@ class KumarMusicRoomView(
         current.setPadding(0, dp(12), 0, dp(10))
         root.addView(current)
         externalPlayer.setBackgroundColor(Color.BLACK)
+        externalPlayer.visibility = GONE
         externalPlayer.settings.javaScriptEnabled = true
         externalPlayer.settings.domStorageEnabled = true
         externalPlayer.settings.mediaPlaybackRequiresUserGesture = false
@@ -241,7 +242,7 @@ class KumarMusicRoomView(
             val key = external.optString("provider") + "|" + external.optString("url")
             if (key != externalKey) {
                 externalKey = key
-                loadExternalPlayer(external)
+                loadExternalPlayer(external, room.optLong("position_ms", 0L))
                 externalPlaying = null
             }
             player.pause()
@@ -364,9 +365,10 @@ class KumarMusicRoomView(
         linkInput.setText("")
     }
 
-    private fun loadExternalPlayer(item: JSONObject) {
+    private fun loadExternalPlayer(item: JSONObject, positionMs: Long) {
         val provider = item.optString("provider")
         val url = JSONObject.quote(item.optString("url"))
+        val startSeconds = (positionMs.coerceAtLeast(0L) / 1000.0).toString()
         val html = if (provider == "youtube") {
             """
             <!doctype html><html><body style="margin:0;background:#000">
@@ -374,7 +376,7 @@ class KumarMusicRoomView(
             <script src="https://www.youtube.com/iframe_api"></script>
             <script>
             let p;
-            function onYouTubeIframeAPIReady(){p=new YT.Player('player',{width:'100%',height:'190',videoId:extractVideo($url),playerVars:{playsinline:1,controls:0,rel:0},events:{onReady:function(){}}});}
+            function onYouTubeIframeAPIReady(){p=new YT.Player('player',{width:'100%',height:'190',videoId:extractVideo($url),playerVars:{playsinline:1,controls:0,rel:0},events:{onReady:function(){if($startSeconds>0)p.seekTo($startSeconds,true)}}});}
             function extractVideo(u){try{let x=new URL(u);if(x.hostname==='youtu.be')return x.pathname.substring(1);if(x.pathname.startsWith('/shorts/'))return x.pathname.split('/')[2];return x.searchParams.get('v')||'';}catch(e){return '';}}
             window.kumarPlay=function(){if(p&&p.playVideo)p.playVideo()};
             window.kumarPause=function(){if(p&&p.pauseVideo)p.pauseVideo()};
@@ -388,7 +390,7 @@ class KumarMusicRoomView(
             <script src="https://w.soundcloud.com/player/api.js"></script>
             <script>
             let w;
-            window.onload=function(){let el=document.getElementById('sc');el.src='https://w.soundcloud.com/player/?url='+encodeURIComponent($url)+'&auto_play=false&visual=true';w=SC.Widget(el);};
+            window.onload=function(){let el=document.getElementById('sc');el.src='https://w.soundcloud.com/player/?url='+encodeURIComponent($url)+'&auto_play=false&visual=true';w=SC.Widget(el);w.bind(SC.Widget.Events.READY,function(){if($positionMs>0)w.seekTo($positionMs);});};
             window.kumarPlay=function(){if(w)w.play()};
             window.kumarPause=function(){if(w)w.pause()};
             </script></body></html>
