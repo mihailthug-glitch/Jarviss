@@ -51,7 +51,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
                 addView(TextView(this@MainActivity).apply { text = "🔒"; textSize = 54f; gravity = Gravity.CENTER })
                 addView(TextView(this@MainActivity).apply { text = "Kumar заблокирован"; textSize = 18f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(18)) })
-                addView(Button(this@MainActivity).apply { text = "Разблокировать"; setOnClickListener { requestUnlock() } })
+                addView(Glass.pillButton(this@MainActivity, "Разблокировать", true) { requestUnlock() })
             }, android.widget.FrameLayout.LayoutParams(-1, -1))
         }
         lockView = cover
@@ -192,7 +192,7 @@ class MainActivity : Activity() {
             val notes = info.notes.lines().map { it.trim() }
                 .filter { it.isNotBlank() && !it.equals("Signed release APK", ignoreCase = true) }
                 .take(4).joinToString("\n")
-            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            GlassDialog.Builder(this)
                 .setTitle("🆕 Вышла новая версия Kumar")
                 .setMessage("Сборка ${info.build}, у тебя ${Updater.currentBuild(this)}." +
                     (if (notes.isNotBlank()) "\n\n$notes" else "") +
@@ -465,7 +465,7 @@ class MainActivity : Activity() {
         textCol.addView(label(title, 14f, silver, true))
         textCol.addView(label(description, 10f, muted))
         row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val sw = Switch(this).apply { isChecked = checked }
+        val sw = Switch(this).apply { isChecked = checked; Glass.styleSwitch(this) }
         liveSwitches[key] = sw
         switchHandlers[key] = changed
         switchTitles[key] = title
@@ -488,10 +488,10 @@ class MainActivity : Activity() {
         }, 250)
     }
 
-    private fun shortToast(text: String) = android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show()
+    private fun shortToast(text: String) = GlassToast.show(this, text)
 
     private fun toastState(title: String, on: Boolean) {
-        android.widget.Toast.makeText(this, (if (on) "✅ ВКЛЮЧЕНО: " else "⏸ ВЫКЛЮЧЕНО: ") + title, android.widget.Toast.LENGTH_SHORT).show()
+        GlassToast.show(this, (if (on) "✅ ВКЛЮЧЕНО: " else "⏸ ВЫКЛЮЧЕНО: ") + title)
     }
 
     private fun isAccessibilityEnabled(): Boolean {
@@ -565,7 +565,7 @@ class MainActivity : Activity() {
     private fun showPermissionWizardIfNeeded() {
         val prefs = Brain.prefs(this)
         if (prefs.getBoolean("permission_wizard_seen", false) || permissionWizardRunning) return
-        AlertDialog.Builder(this)
+        GlassDialog.Builder(this)
             .setTitle("Настройка Jarviss")
             .setMessage("Проверим разрешения, необходимые функциям Кумара. Для некоторых доступов Android откроет системные настройки. Ты можешь отказаться от любого разрешения.")
             .setCancelable(true)
@@ -581,7 +581,7 @@ class MainActivity : Activity() {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.RECORD_AUDIO)
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.POST_NOTIFICATIONS)
                 if (missing.isNotEmpty()) {
-                    AlertDialog.Builder(this).setTitle("Разрешения Android")
+                    GlassDialog.Builder(this).setTitle("Разрешения Android")
                         .setMessage("Запросим доступ к микрофону и уведомлениям. Контакты и дополнительные доступы можно включить отдельно, когда они понадобятся.")
                         .setNegativeButton("Пропустить") { _, _ -> runPermissionWizardStep() }
                         .setPositiveButton("Запросить") { _, _ -> requestPermissions(missing.toTypedArray(), 13) }
@@ -589,21 +589,21 @@ class MainActivity : Activity() {
                 } else runPermissionWizardStep()
             }
             1 -> if (!isAccessibilityEnabled()) {
-                AlertDialog.Builder(this).setTitle("Управление приложениями")
+                GlassDialog.Builder(this).setTitle("Управление приложениями")
                     .setMessage("Чтобы Кумар мог нажимать кнопки, прокручивать экран, возвращаться назад и блокировать экран, включи службу специальных возможностей Jarviss. Android покажет системное предупреждение. Включай её только если доверяешь приложению.")
                     .setNegativeButton("Пропустить") { _, _ -> runPermissionWizardStep() }
                     .setPositiveButton("Открыть настройки") { _, _ -> openAccessibilitySettings() }
                     .show()
             } else runPermissionWizardStep()
             2 -> if (!Settings.canDrawOverlays(this)) {
-                AlertDialog.Builder(this).setTitle("Плавающая кнопка и окна")
+                GlassDialog.Builder(this).setTitle("Плавающая кнопка и окна")
                     .setMessage("Для плавающей кнопки и карточек поверх других приложений нужно разрешение «Показывать поверх других приложений». Найди Jarviss и включи доступ.")
                     .setNegativeButton("Пропустить") { _, _ -> runPermissionWizardStep() }
                     .setPositiveButton("Открыть настройки") { _, _ -> openOverlaySettings() }
                     .show()
             } else runPermissionWizardStep()
             3 -> if (!getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) {
-                AlertDialog.Builder(this).setTitle("Работа в фоне")
+                GlassDialog.Builder(this).setTitle("Работа в фоне")
                     .setMessage("Некоторые телефоны останавливают помощника ради экономии батареи. Можно разрешить Jarviss работать без оптимизации. Это необязательно и немного увеличит расход батареи.")
                     .setNegativeButton("Оставить как есть") { _, _ -> runPermissionWizardStep() }
                     .setPositiveButton("Настроить") { _, _ -> openBatterySettings() }

@@ -2196,7 +2196,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "Кумар" to "🩸🔥💀🗡⚔🕷🦇🖤🕯👁⛓🌹",
             "Разное" to "🎉🎁🍕☕🚀💎🏆⚡🌙🎧📌💡"
         )
-        var dlg: AlertDialog? = null
+        var dlg: GlassDialog? = null
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)) }
         for ((title, set) in packs) {
             col.addView(tv(title.uppercase(), 11f, pal.accent, true).apply { setPadding(dp(4), dp(10), 0, dp(4)) })
@@ -2216,12 +2216,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showPollCreator() {
-        val question = EditText(ctx).apply { hint = "Вопрос"; setTextColor(pal.text); setHintTextColor(pal.muted) }
+        val question = EditText(ctx).apply { hint = "Вопрос"; Glass.styleField(this) }
         val options = EditText(ctx).apply {
-            hint = "Варианты, каждый с новой строки (2–8)"; setTextColor(pal.text); setHintTextColor(pal.muted)
+            hint = "Варианты, каждый с новой строки (2–8)"; Glass.styleField(this)
             minLines = 3; gravity = Gravity.TOP
         }
-        val box = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(question); addView(options) }
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(question)
+            addView(options, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        }
         dialog().setTitle("Новый опрос").setView(box)
             .setPositiveButton("Отправить") { _, _ ->
                 val opts = options.text.lines().map { it.trim() }.filter { it.isNotBlank() }.take(8)
@@ -2244,7 +2248,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val pct = if (total > 0) votes * 100 / total else 0
             val row = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, 0) }
             row.addView(tv((if (i == mineVote) "✓ " else "○ ") + o.optString("text") + "   " + votes + " · " + pct + "%", 13f, if (mine) pal.onAccent else pal.text, i == mineVote))
-            row.addView(android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = pct },
+            row.addView(android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = pct; progressTintList = android.content.res.ColorStateList.valueOf(Glass.red); progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.argb(70, 255, 255, 255)) },
                 LinearLayout.LayoutParams(dp(220), dp(6)))
             row.setOnClickListener {
                 val cid = activeConvId ?: return@setOnClickListener
@@ -2417,7 +2421,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun showMessageMenu(msg: JSONObject, mine: Boolean) {
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(6)) }
-        var dlg: AlertDialog? = null
+        var dlg: GlassDialog? = null
         val emojiRow = LinearLayout(ctx).apply { gravity = Gravity.CENTER }
         for (e in reactionEmojis) {
             val chosen = msg.optString("my_reaction") == e
@@ -2505,15 +2509,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val input = EditText(ctx).apply {
             hint = "Поиск по этому чату"
             setSingleLine()
-            setTextColor(pal.text)
-            setHintTextColor(pal.muted)
+            Glass.styleField(this)
         }
         val results = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val box = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(8), dp(18), 0)
             addView(input)
-            addView(ScrollView(ctx).apply { addView(results) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)))
+            addView(ScrollView(ctx).apply { addView(results) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)).apply { topMargin = dp(8) })
         }
         val dlg = dialog().setTitle("Поиск по чату").setView(box).setNegativeButton("Закрыть", null).create()
         var task: Runnable? = null
@@ -2594,13 +2596,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         } catch (_: Exception) { "" }
     }
 
-    private fun dialog() = AlertDialog.Builder(
-        ctx,
-        if (pal.dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert
-    )
+    private fun dialog() = GlassDialog.Builder(ctx)
 
     private fun toast(message: String) {
-        Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
+        GlassToast.show(ctx, message, long = message.length > 40)
     }
 
     companion object { const val REQUEST_PICK_IMAGE = 41 }
