@@ -10,6 +10,10 @@ import android.net.Uri
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.EditText
+import android.text.InputType
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -37,6 +41,14 @@ class KumarMusicRoomView(
     private var loadedTrackId = ""
     private var tracks = JSONArray()
     private var queue = JSONArray()
+    private var externalQueue = JSONArray()
+    private var roomChat = JSONArray()
+    private var currentExternal: JSONObject? = null
+    private var externalKey = ""
+    private var externalPlaying: Boolean? = null
+    private val externalPlayer = WebView(ctx)
+    private val chatHost = LinearLayout(ctx)
+    private val linkInput = EditText(ctx)
     private var currentTrack: JSONObject? = null
     private var pendingSyncPositionMs: Long? = null
     private var fragmentStop: Runnable? = null
@@ -99,12 +111,34 @@ class KumarMusicRoomView(
         current.setTextColor(Color.WHITE)
         current.setPadding(0, dp(12), 0, dp(10))
         root.addView(current)
+        externalPlayer.setBackgroundColor(Color.BLACK)
+        externalPlayer.settings.javaScriptEnabled = true
+        externalPlayer.settings.domStorageEnabled = true
+        externalPlayer.settings.mediaPlaybackRequiresUserGesture = false
+        externalPlayer.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
+        }
+        root.addView(externalPlayer, LinearLayout.LayoutParams(-1, dp(190)))
         val controls = LinearLayout(ctx).apply { gravity = Gravity.CENTER }
         controls.addView(button("▶ / ⏸") { if (isHost) command(if (player.isPlaying) "pause" else "play") else toast("Воспроизведением управляет ведущий.") })
         controls.addView(button("⏭") { if (isHost) command("next") else toast("Следующий трек выбирает ведущий.") }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         controls.addView(button("↗ ФРАГМЕНТ") { shareFragment() }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         root.addView(controls)
-        root.addView(label("ОЧЕРЕДЬ", 10f, Color.rgb(235, 60, 90), true).apply { setPadding(0, dp(16), 0, dp(6)) })
+        root.addView(label("ЧАТ КОМНАТЫ", 10f, Color.rgb(235, 60, 90), true).apply { setPadding(0, dp(12), 0, dp(6)) })
+        chatHost.orientation = LinearLayout.VERTICAL
+        root.addView(ScrollView(ctx).apply { isNestedScrollingEnabled = true; addView(chatHost) },
+            LinearLayout.LayoutParams(-1, dp(100)))
+        val linkRow = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+        linkInput.hint = "Вставить ссылку YouTube / SoundCloud"
+        linkInput.setSingleLine(true)
+        linkInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        linkInput.setTextColor(Color.WHITE)
+        linkInput.setHintTextColor(Color.GRAY)
+        linkInput.setPadding(dp(8), dp(4), dp(8), dp(4))
+        linkRow.addView(linkInput, LinearLayout.LayoutParams(0, dp(44), 1f))
+        linkRow.addView(button("＋") { sendMusicLink() })
+        root.addView(linkRow)
+        root.addView(label("ОЧЕРЕДЬ", 10f, Color.rgb(235, 60, 90), true).apply { setPadding(0, dp(12), 0, dp(6)) })
         queueHost.orientation = LinearLayout.VERTICAL
         root.addView(ScrollView(ctx).apply { isNestedScrollingEnabled = true; addView(queueHost) },
             LinearLayout.LayoutParams(-1, 0, 1f))
@@ -151,6 +185,8 @@ class KumarMusicRoomView(
         ui.removeCallbacks(refreshTask)
         fragmentStop?.let { ui.removeCallbacks(it) }
         if (roomId.isNotBlank()) api(JSONObject().put("action", "leave").put("room_id", roomId)) { _, _ -> }
+        externalPlayer.stopLoading()
+        externalPlayer.destroy()
         player.release()
         io.shutdown()
         (parent as? ViewGroup)?.removeView(this)
@@ -186,7 +222,40 @@ class KumarMusicRoomView(
         val room = data?.optJSONObject("room") ?: return
         isHost = room.optBoolean("is_host")
         queue = room.optJSONArray("queue") ?: JSONArray()
+        externalQueue = room.optJSONArray("external_queue") ?: JSONArray()
+        roomChat = room.optJSONArray("chat") ?: JSONArray()
+        currentExternal = room.optJSONObject("current_external")
+        renderChat()
         currentTrack = room.optJSONObject("current_track")
+        val external = currentExternal
+        if (external != null) {
+            val key = external.optString("provider") + "|" + external.optString("url")
+            if (key != externalKey) {
+                externalKey = key
+                loadExternalPlayer(external)
+                externalPlaying = null
+            }
+            player.pause()
+            externalPlayer.visibility = VISIBLE
+            current.text = "♫  " + external.optString("title", external.optString("provider")) +
+                "\\n" + if (isHost) "Ты ведущий комнаты" else "Слушаешь вместе с комнатой"
+            val playingNow = room.optBoolean("playing")
+            if (externalPlaying != playingNow) {
+                externalPlaying = playingNow
+                externalPlayer.evaluateJavascript(if (playingNow) "window.kumarPlay && window.kumarPlay()" else "window.kumarPause && window.kumarPause()", null)
+            }
+            status.text = "Комната " + room.optString("title") + "  •  " +
+                (room.optJSONArray("members")?.length() ?: 1) + " участников"
+            renderQueue()
+            return
+        } else {
+            externalPlayer.visibility = GONE
+            externalPlaying = null
+            if (externalKey.isNotEmpty()) {
+                externalKey = ""
+                externalPlayer.loadUrl("about:blank")
+            }
+        }
         val track = currentTrack
         val id = track?.optString("track_id").orEmpty()
         if (SystemClock.elapsedRealtime() < fragmentActiveUntil) {
@@ -239,7 +308,7 @@ class KumarMusicRoomView(
 
     private fun renderQueue() {
         queueHost.removeAllViews()
-        if (queue.length() == 0) queueHost.addView(label("Очередь пока пуста", 12f, Color.LTGRAY))
+        if (queue.length() == 0 && externalQueue.length() == 0) queueHost.addView(label("Очередь пока пуста", 12f, Color.LTGRAY))
         for (i in 0 until queue.length()) {
             val item = queue.optJSONObject(i) ?: continue
             val row = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(6), dp(8), dp(6)) }
@@ -249,6 +318,73 @@ class KumarMusicRoomView(
             row.addView(button("−") { command("remove", JSONObject().put("queue_id", item.optString("queue_id"))) })
             queueHost.addView(row)
         }
+        for (i in 0 until externalQueue.length()) {
+            val item = externalQueue.optJSONObject(i) ?: continue
+            val row = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(6), dp(8), dp(6)) }
+            row.addView(label((queue.length() + i + 1).toString() + ". " + item.optString("title"), 12f, Color.WHITE),
+                LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(button("▶") {
+                if (isHost) command("play_external", JSONObject().put("queue_id", item.optString("queue_id")))
+                else toast("Воспроизведением управляет ведущий.")
+            })
+            queueHost.addView(row)
+        }
+    }
+
+    private fun renderChat() {
+        chatHost.removeAllViews()
+        if (roomChat.length() == 0) {
+            chatHost.addView(label("Пока нет ссылок. Отправь YouTube или SoundCloud.", 11f, Color.LTGRAY))
+            return
+        }
+        for (i in 0 until roomChat.length()) {
+            val item = roomChat.optJSONObject(i) ?: continue
+            val provider = item.optString("provider").uppercase()
+            val title = item.optString("title", provider)
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(5), dp(8), dp(5)) }
+            row.addView(label("$provider  •  $title", 12f, Color.WHITE, true))
+            row.addView(label(item.optString("url"), 10f, Color.rgb(190, 150, 160)))
+            chatHost.addView(row)
+        }
+    }
+
+    private fun sendMusicLink() {
+        val link = linkInput.text?.toString()?.trim().orEmpty()
+        if (link.isBlank()) return
+        command("send_link", JSONObject().put("url", link))
+        linkInput.setText("")
+    }
+
+    private fun loadExternalPlayer(item: JSONObject) {
+        val provider = item.optString("provider")
+        val url = JSONObject.quote(item.optString("url"))
+        val html = if (provider == "youtube") {
+            """
+            <!doctype html><html><body style="margin:0;background:#000">
+            <div id="player"></div>
+            <script src="https://www.youtube.com/iframe_api"></script>
+            <script>
+            let p;
+            function onYouTubeIframeAPIReady(){p=new YT.Player('player',{width:'100%',height:'190',videoId:extractVideo($url),playerVars:{playsinline:1,controls:0,rel:0},events:{onReady:function(){}}});}
+            function extractVideo(u){try{let x=new URL(u);if(x.hostname==='youtu.be')return x.pathname.substring(1);if(x.pathname.startsWith('/shorts/'))return x.pathname.split('/')[2];return x.searchParams.get('v')||'';}catch(e){return '';}}
+            window.kumarPlay=function(){if(p&&p.playVideo)p.playVideo()};
+            window.kumarPause=function(){if(p&&p.pauseVideo)p.pauseVideo()};
+            </script></body></html>
+            """.trimIndent()
+        } else {
+            """
+            <!doctype html><html><body style="margin:0;background:#000">
+            <iframe id="sc" width="100%" height="190" scrolling="no" frameborder="0" allow="autoplay"
+            src="https://w.soundcloud.com/player/?url="+encodeURIComponent($url)+"&auto_play=false&visual=true"></iframe>
+            <script src="https://w.soundcloud.com/player/api.js"></script>
+            <script>
+            let w=SC.Widget(document.getElementById('sc'));
+            window.kumarPlay=function(){w.play()};
+            window.kumarPause=function(){w.pause()};
+            </script></body></html>
+            """.trimIndent()
+        }
+        externalPlayer.loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "UTF-8", null)
     }
 
     private fun renderLibrary() {
