@@ -156,6 +156,10 @@ class KumarMusicRoomView(
         val track = currentTrack
         val id = track?.optString("track_id").orEmpty()
         val base = serverBase()
+        if (id.isNotBlank() && !base.startsWith("https://", ignoreCase = true)) {
+            status.text = "Для музыки нужен HTTPS адрес сервера."
+            return
+        }
         if (id != loadedTrackId) {
             loadedTrackId = id
             if (id.isBlank()) player.stop() else {
@@ -218,7 +222,11 @@ class KumarMusicRoomView(
                 val token = Auth.accessToken(ctx)
                 if (token.isBlank()) throw IllegalStateException("Войди в аккаунт Kumar.")
                 val base = serverBase()
-                connection = (URL("$base/jarvis/messenger/music").openConnection() as HttpURLConnection).apply {
+                val endpoint = URL("$base/jarvis/messenger/music")
+                if (endpoint.protocol != "https" || endpoint.host.isNullOrBlank())
+                    throw IllegalStateException("Kumar Music принимает запросы только по HTTPS.")
+                connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"
                     connectTimeout = 8000
                     readTimeout = 12000
