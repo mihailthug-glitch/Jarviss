@@ -291,7 +291,7 @@ class KumarMusicRoomView(
                 val positionMs = room.optLong("position_ms", 0L).coerceAtLeast(0L)
                 externalPlayer.evaluateJavascript("window.kumarSeek && window.kumarSeek($positionMs)", null)
             }
-            status.text = "Комната " + room.optString("title") + "  •  "
+            status.text = "Комната " + room.optString("title") + "  •  " +
                 (room.optJSONArray("members")?.length() ?: 1) + " участников"
             renderQueue()
             return
