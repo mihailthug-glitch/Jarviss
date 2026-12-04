@@ -29,6 +29,43 @@ import android.widget.TextView
 class MainActivity : Activity() {
     private var messengerView: MessengerView? = null
     private var authGate: AuthGateView? = null
+    private var lockView: View? = null
+    private var leftAt = 0L
+    private val REQUEST_UNLOCK = 42
+
+    /** Blocks screenshots, screen recording and the app-switcher preview while the setting is on (default on). */
+    private fun applySecureScreen() {
+        if (Brain.prefs(this).getBoolean("secure_screen", true)) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    private fun appLockEnabled() = Brain.prefs(this).getBoolean("app_lock", false) &&
+        (getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager).isDeviceSecure
+
+    /** Covers the app until the device PIN, pattern or fingerprint is entered. */
+    private fun showAppLock() {
+        if (lockView?.parent != null) { requestUnlock(); return }
+        val cover = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(Color.rgb(8, 2, 5)); isClickable = true
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                addView(TextView(this@MainActivity).apply { text = "🔒"; textSize = 54f; gravity = Gravity.CENTER })
+                addView(TextView(this@MainActivity).apply { text = "Kumar заблокирован"; textSize = 18f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(18)) })
+                addView(Button(this@MainActivity).apply { text = "Разблокировать"; setOnClickListener { requestUnlock() } })
+            }, android.widget.FrameLayout.LayoutParams(-1, -1))
+        }
+        lockView = cover
+        addContentView(cover, ViewGroup.LayoutParams(-1, -1))
+        requestUnlock()
+    }
+
+    private fun requestUnlock() {
+        val km = getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager
+        @Suppress("DEPRECATION")
+        val intent = km.createConfirmDeviceCredentialIntent("Kumar", "Подтверди, что это ты") ?: return
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQUEST_UNLOCK)
+    }
 
     /** Sign-in screen over everything until the user is logged in; then the UI is rebuilt for the new account. */
     private fun showAuthGate() {
@@ -38,8 +75,20 @@ class MainActivity : Activity() {
         addContentView(gate, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (skipLockOnce) { skipLockOnce = false; isFirstStart = false; return }  // never hide an incoming call behind the lock
+        // Re-lock when coming back after more than 30 seconds away (or on a cold start).
+        if (appLockEnabled() && Auth.isLoggedIn(this) && (leftAt == 0L && lockView == null && isFirstStart || leftAt > 0L && System.currentTimeMillis() - leftAt > 30_000L)) showAppLock()
+        isFirstStart = false
+    }
+
+    private var isFirstStart = true
+    private var skipLockOnce = false
+
     override fun onStop() {
         super.onStop()
+        if (lockView == null) leftAt = System.currentTimeMillis()
         // Stop showing over the lock screen as soon as the app leaves the foreground.
         setShowWhenLocked(false)
         setTurnScreenOn(false)
@@ -95,6 +144,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applySecureScreen()
         window.statusBarColor = bg; window.navigationBarColor = bg
         val p = Brain.prefs(this)
         val root = LinearLayout(this).apply {
@@ -217,6 +267,18 @@ class MainActivity : Activity() {
             }
         }), 8)
         add(setup, button("ВКЛЮЧИТЬ УПРАВЛЕНИЕ ПРИЛОЖЕНИЯМИ", action = { openAccessibilitySettings() }), 8)
+        addSwitch(setup, "secure_screen", "Запрет скриншотов", "Скрывает содержимое приложения от скриншотов, записи экрана и превью в списке приложений.", p.getBoolean("secure_screen", true)) { enabled ->
+            p.edit().putBoolean("secure_screen", enabled).apply()
+            applySecureScreen()
+        }
+        addSwitch(setup, "app_lock", "Блокировка приложения", "Просит PIN, графический ключ или отпечаток при входе и после 30 секунд вне приложения.", p.getBoolean("app_lock", false)) { enabled ->
+            val secure = (getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager).isDeviceSecure
+            if (enabled && !secure) {
+                p.edit().putBoolean("app_lock", false).apply()
+                liveSwitches["app_lock"]?.isChecked = false
+                shortToast("Сначала включи блокировку экрана (PIN, ключ или отпечаток) в настройках Android.")
+            } else p.edit().putBoolean("app_lock", enabled).apply()
+        }
         addSwitch(setup, "share_screen_context", "Чтение текста экрана для ИИ", "Передаёт видимые подписи и кнопки серверу только после включения.", p.getBoolean("share_screen_context", false)) { enabled ->
             p.edit().putBoolean("share_screen_context", enabled).apply()
             log(if (enabled) "✅ Передача текста экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача текста экрана ВЫКЛЮЧЕНА.")
@@ -558,6 +620,7 @@ class MainActivity : Activity() {
 
     private fun consumeIncomingCallIntent(source: Intent?) {
         if (source?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) != true) return
+        skipLockOnce = true
         // Show over the lock screen only for an incoming call (never for normal launches).
         setShowWhenLocked(true)
         setTurnScreenOn(true)
@@ -568,6 +631,10 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_UNLOCK) {
+            if (resultCode == Activity.RESULT_OK) { (lockView?.parent as? ViewGroup)?.removeView(lockView); lockView = null; leftAt = 0L }
+            return
+        }
         if (requestCode == MessengerView.REQUEST_PICK_IMAGE && resultCode == Activity.RESULT_OK) messengerView?.onImagePicked(data?.data)
     }
 
@@ -580,6 +647,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         KumarPushRegistration.sync(this)
+        messengerView?.ensureKeyPublished()
         if (::logView.isInitialized && !Auth.isLoggedIn(this)) showAuthGate()  // session ended (revoked or logged out)
         if (::logView.isInitialized) {
             refreshDashboard()
