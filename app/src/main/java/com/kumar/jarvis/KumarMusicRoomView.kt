@@ -46,6 +46,7 @@ class KumarMusicRoomView(
     private var currentExternal: JSONObject? = null
     private var externalKey = ""
     private var externalPlaying: Boolean? = null
+    private var sharedPlaying = false
     private val externalPlayer = WebView(ctx)
     private val chatHost = LinearLayout(ctx)
     private val linkInput = EditText(ctx)
@@ -116,11 +117,18 @@ class KumarMusicRoomView(
         externalPlayer.settings.domStorageEnabled = true
         externalPlayer.settings.mediaPlaybackRequiresUserGesture = false
         externalPlayer.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                val host = Uri.parse(url.orEmpty()).host?.lowercase().orEmpty()
+                return host !in setOf("www.youtube.com", "youtube.com", "m.youtube.com", "www.youtube-nocookie.com", "w.soundcloud.com", "soundcloud.com", "api.soundcloud.com", "www.google.com", "google.com", "googleapis.com")
+            }
         }
         root.addView(externalPlayer, LinearLayout.LayoutParams(-1, dp(190)))
         val controls = LinearLayout(ctx).apply { gravity = Gravity.CENTER }
-        controls.addView(button("▶ / ⏸") { if (isHost) command(if (player.isPlaying) "pause" else "play") else toast("Воспроизведением управляет ведущий.") })
+        controls.addView(button("▶ / ⏸") {
+            if (!isHost) toast("Воспроизведением управляет ведущий.")
+            else if (currentExternal != null) command(if (sharedPlaying) "pause_external" else "resume_external")
+            else command(if (sharedPlaying) "pause" else "play")
+        })
         controls.addView(button("⏭") { if (isHost) command("next") else toast("Следующий трек выбирает ведущий.") }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         controls.addView(button("↗ ФРАГМЕНТ") { shareFragment() }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         root.addView(controls)
@@ -221,6 +229,7 @@ class KumarMusicRoomView(
     private fun applyRoom(data: JSONObject?) {
         val room = data?.optJSONObject("room") ?: return
         isHost = room.optBoolean("is_host")
+        sharedPlaying = room.optBoolean("playing")
         queue = room.optJSONArray("queue") ?: JSONArray()
         externalQueue = room.optJSONArray("external_queue") ?: JSONArray()
         roomChat = room.optJSONArray("chat") ?: JSONArray()
@@ -375,12 +384,13 @@ class KumarMusicRoomView(
             """
             <!doctype html><html><body style="margin:0;background:#000">
             <iframe id="sc" width="100%" height="190" scrolling="no" frameborder="0" allow="autoplay"
-            src="https://w.soundcloud.com/player/?url="+encodeURIComponent($url)+"&auto_play=false&visual=true"></iframe>
+            src="about:blank"></iframe>
             <script src="https://w.soundcloud.com/player/api.js"></script>
             <script>
-            let w=SC.Widget(document.getElementById('sc'));
-            window.kumarPlay=function(){w.play()};
-            window.kumarPause=function(){w.pause()};
+            let w;
+            window.onload=function(){let el=document.getElementById('sc');el.src='https://w.soundcloud.com/player/?url='+encodeURIComponent($url)+'&auto_play=false&visual=true';w=SC.Widget(el);};
+            window.kumarPlay=function(){if(w)w.play()};
+            window.kumarPause=function(){if(w)w.pause()};
             </script></body></html>
             """.trimIndent()
         }
