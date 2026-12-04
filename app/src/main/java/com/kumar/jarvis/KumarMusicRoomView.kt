@@ -58,6 +58,7 @@ class KumarMusicRoomView(
     private var currentExternal: JSONObject? = null
     private var externalKey = ""
     private var externalPlaying: Boolean? = null
+    private var lastExternalSyncAt = 0L
     private var sharedPlaying = false
     private val externalPlayer = WebView(ctx)
     private val chatHost = LinearLayout(ctx)
@@ -271,6 +272,7 @@ class KumarMusicRoomView(
                 externalKey = key
                 loadExternalPlayer(external, room.optLong("position_ms", 0L))
                 externalPlaying = null
+                lastExternalSyncAt = 0L
             }
             player.pause()
             externalPlayer.visibility = VISIBLE
@@ -281,7 +283,15 @@ class KumarMusicRoomView(
                 externalPlaying = playingNow
                 externalPlayer.evaluateJavascript(if (playingNow) "window.kumarPlay && window.kumarPlay()" else "window.kumarPause && window.kumarPause()", null)
             }
-            status.text = "Комната " + room.optString("title") + "  •  " +
+            // Keep already-open YouTube/SoundCloud players aligned with server time.
+            // A 5-second cadence avoids seek jitter while correcting network drift.
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (playingNow && nowElapsed - lastExternalSyncAt >= 5000L) {
+                lastExternalSyncAt = nowElapsed
+                val positionMs = room.optLong("position_ms", 0L).coerceAtLeast(0L)
+                externalPlayer.evaluateJavascript("window.kumarSeek && window.kumarSeek($positionMs)", null)
+            }
+            status.text = "Комната " + room.optString("title") + "  •  "
                 (room.optJSONArray("members")?.length() ?: 1) + " участников"
             renderQueue()
             return
@@ -403,11 +413,12 @@ class KumarMusicRoomView(
             <script src="https://www.youtube.com/iframe_api"></script>
             <script>
             let p;
-            function onYouTubeIframeAPIReady(){p=new YT.Player('player',{width:'100%',height:'190',videoId:extractVideo($url),playerVars:{playsinline:1,controls:1,rel:0,enablejsapi:1},events:{onReady:function(){if($startSeconds>0)p.seekTo($startSeconds,true);if(window.kumarWantPlay)p.playVideo()}}});}
+            function onYouTubeIframeAPIReady(){p=new YT.Player('player',{width:'100%',height:'190',videoId:extractVideo($url),playerVars:{playsinline:1,controls:1,rel:0,enablejsapi:1},events:{onReady:function(){if(window.kumarTargetSeek!==undefined)p.seekTo(window.kumarTargetSeek,true);else if($startSeconds>0)p.seekTo($startSeconds,true);if(window.kumarWantPlay)p.playVideo()}}});}
             function extractVideo(u){try{let x=new URL(u);if(x.hostname==='youtu.be')return x.pathname.substring(1);if(x.pathname.startsWith('/shorts/'))return x.pathname.split('/')[2];return x.searchParams.get('v')||'';}catch(e){return '';}}
             window.kumarWantPlay=false;
             window.kumarPlay=function(){window.kumarWantPlay=true;if(p&&p.playVideo)p.playVideo()};
             window.kumarPause=function(){window.kumarWantPlay=false;if(p&&p.pauseVideo)p.pauseVideo()};
+            window.kumarSeek=function(ms){let sec=ms/1000;window.kumarTargetSeek=sec;if(p&&p.getCurrentTime&&Math.abs(p.getCurrentTime()-sec)>1.5)p.seekTo(sec,true)};
             </script></body></html>
             """.trimIndent()
         } else {
@@ -418,9 +429,10 @@ class KumarMusicRoomView(
             <script src="https://w.soundcloud.com/player/api.js"></script>
             <script>
             let w; let ready=false; window.kumarWantPlay=false;
-            window.onload=function(){let el=document.getElementById('sc');el.src='https://w.soundcloud.com/player/?url='+encodeURIComponent($url)+'&auto_play=false&visual=true';w=SC.Widget(el);w.bind(SC.Widget.Events.READY,function(){ready=true;if($positionMs>0)w.seekTo($positionMs);if(window.kumarWantPlay)w.play();});};
+            window.onload=function(){let el=document.getElementById('sc');el.src='https://w.soundcloud.com/player/?url='+encodeURIComponent($url)+'&auto_play=false&visual=true';w=SC.Widget(el);w.bind(SC.Widget.Events.READY,function(){ready=true;if(window.kumarTargetSeek!==undefined)w.seekTo(window.kumarTargetSeek);else if($positionMs>0)w.seekTo($positionMs);if(window.kumarWantPlay)w.play();});};
             window.kumarPlay=function(){window.kumarWantPlay=true;if(w&&ready)w.play()};
             window.kumarPause=function(){window.kumarWantPlay=false;if(w&&ready)w.pause()};
+            window.kumarSeek=function(ms){window.kumarTargetSeek=ms;if(w&&ready)w.getPosition(function(pos){if(Math.abs(pos-ms)>1500)w.seekTo(ms);});};
             </script></body></html>
             """.trimIndent()
         }
