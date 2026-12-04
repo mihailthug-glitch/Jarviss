@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -37,6 +38,7 @@ class KumarMusicRoomView(
     private var queue = JSONArray()
     private var currentTrack: JSONObject? = null
     private var fragmentStop: Runnable? = null
+    private var fragmentActiveUntil = 0L
     private val status = TextView(ctx)
     private val current = TextView(ctx)
     private val queueHost = LinearLayout(ctx)
@@ -122,13 +124,21 @@ class KumarMusicRoomView(
             return
         }
         fragmentStop?.let { ui.removeCallbacks(it) }
+        val duration = durationMs.coerceIn(1000L, 60000L)
+        fragmentActiveUntil = SystemClock.elapsedRealtime() + duration
         loadedTrackId = "fragment:$trackId"
         player.setMediaItem(MediaItem.fromUri("$base/music/$trackId"), startMs.coerceAtLeast(0L))
         player.prepare()
         player.play()
-        val stop = Runnable { if (!closed) player.pause() }
+        val stop = Runnable {
+            if (!closed) {
+                fragmentActiveUntil = 0L
+                player.pause()
+                refresh()
+            }
+        }
         fragmentStop = stop
-        ui.postDelayed(stop, durationMs.coerceIn(1000L, 60000L))
+        ui.postDelayed(stop, duration)
         current.text = "♫  Фрагмент • " + trackId
     }
 
@@ -176,6 +186,10 @@ class KumarMusicRoomView(
         currentTrack = room.optJSONObject("current_track")
         val track = currentTrack
         val id = track?.optString("track_id").orEmpty()
+        if (SystemClock.elapsedRealtime() < fragmentActiveUntil) {
+            renderQueue()
+            return
+        }
         val base = serverBase()
         if (id.isNotBlank() && !base.startsWith("https://", ignoreCase = true)) {
             status.text = "Для музыки нужен HTTPS адрес сервера."
