@@ -297,6 +297,20 @@ class KumarCallScreen(
             }
         }
     }
+    /** Keep the local camera preview within the call card, including compact PiP mode. */
+    fun setCompactMode(compact: Boolean) {
+        val lp = localFrame.layoutParams as? LayoutParams ?: return
+        lp.width = dp(if (compact) 58 else 100)
+        lp.height = dp(if (compact) 80 else 138)
+        lp.topMargin = dp(if (compact) 42 else 112)
+        lp.rightMargin = dp(if (compact) 8 else 12)
+        localFrame.layoutParams = lp
+        localFrame.clipToOutline = true
+        localFrame.clipChildren = true
+        localFrame.clipToPadding = true
+        localRenderer.clipToOutline = true
+    }
+
     private fun micText(on: Boolean) = if (on) "🎙\nМИК" else "🔇\nМИК ВЫКЛ"
     private fun cameraText(on: Boolean) = if (on) "▣\nКАМЕРА" else "▣\nКАМ ВЫКЛ"
 
