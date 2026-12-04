@@ -1659,28 +1659,49 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun handleCallSignal(kind: String, data: JSONObject) {
         val session = callSession
-        if (session == null) { pendingSignals.add(kind to data); return }
+        if (session == null) {
+            // Signalling can arrive before the media engine is ready. Keep this
+            // bounded so a malformed peer cannot grow memory without limit.
+            if (pendingSignals.size >= 128) pendingSignals.removeAt(0)
+            pendingSignals.add(kind to data)
+            return
+        }
         when (kind) {
-            "offer" -> session.setRemoteDescription(SessionDescription.Type.OFFER, data.optString("sdp")) { ok ->
-                if (ok) {
-                    remoteSdpReady = true
-                    pendingIce.toList().forEach(session::addRemoteIce)
-                    pendingIce.clear()
-                    session.createAnswer { answer ->
-                        if (answer != null) sendCallSignal("answer", JSONObject().put("sdp", answer.description).put("type", answer.type.canonicalForm()))
+            "offer", "answer" -> {
+                val sdp = data.optString("sdp")
+                if (sdp.isBlank() || sdp.length > 256_000) return
+                val type = if (kind == "offer") SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
+                session.setRemoteDescription(type, sdp) { ok ->
+                    // WebRTC invokes this callback off the UI thread. Serialize
+                    // call state and queued ICE changes with incoming WS events.
+                    handler.post {
+                        if (activeCallId == null || callSession !== session) return@post
+                        if (!ok) {
+                            toast("Не удалось применить описание WebRTC ($kind).")
+                            return@post
+                        }
+                        remoteSdpReady = true
+                        pendingIce.toList().forEach(session::addRemoteIce)
+                        pendingIce.clear()
+                        if (kind == "offer") {
+                            session.createAnswer { answer ->
+                                if (answer != null) sendCallSignal("answer",
+                                    JSONObject().put("sdp", answer.description)
+                                        .put("type", answer.type.canonicalForm()))
+                            }
+                        }
                     }
                 }
             }
-            "answer" -> session.setRemoteDescription(SessionDescription.Type.ANSWER, data.optString("sdp")) { ok ->
-                if (ok) {
-                    remoteSdpReady = true
-                    pendingIce.toList().forEach(session::addRemoteIce)
-                    pendingIce.clear()
-                }
-            }
             "ice" -> {
-                val candidate = IceCandidate(data.optString("mid"), data.optInt("mline"), data.optString("candidate"))
-                if (remoteSdpReady) session.addRemoteIce(candidate) else pendingIce.add(candidate)
+                val mid = data.optString("mid")
+                if (mid.length > 128) return
+                val mline = data.optInt("mline", -1)
+                val value = data.optString("candidate")
+                if (mline !in 0..65535 || value.isBlank() || value.length > 8192) return
+                val candidate = IceCandidate(mid, mline, value)
+                if (remoteSdpReady) session.addRemoteIce(candidate)
+                else if (pendingIce.size < 256) pendingIce.add(candidate)
             }
         }
     }
