@@ -41,6 +41,9 @@ class KumarCallScreen(
     // SurfaceView must not carry its own background (it is drawn over the video), so the
     // rounded border of the local picture-in-picture lives on this frame.
     private val localFrame = FrameLayout(context)
+    private lateinit var topOverlay: View
+    private lateinit var bottomOverlay: View
+    private var compactMode = false
     private lateinit var remotePlaceholder: TextView
     private val micButton: TextView
     private val cameraButton: TextView
@@ -123,7 +126,8 @@ class KumarCallScreen(
         val topLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
             setMargins(dp(16), dp(20), dp(16), 0)
         }
-        addView(top, topLp)
+        topOverlay = top
+        addView(topOverlay, topLp)
 
         localRenderer.init(eglContext, null)
         localRenderer.setEnableHardwareScaler(true)
@@ -143,7 +147,38 @@ class KumarCallScreen(
         val localLp = LayoutParams(dp(100), dp(138), Gravity.END or Gravity.TOP).apply {
             setMargins(0, dp(112), dp(12), 0)
         }
+        localFrame.isClickable = true
         addView(localFrame, localLp)
+        val dragLocalPreview = object : View.OnTouchListener {
+            var downX = 0f
+            var downY = 0f
+            var startTranslationX = 0f
+            var startTranslationY = 0f
+            override fun onTouch(view: View?, event: android.view.MotionEvent): Boolean {
+                val parent = localFrame.parent as? ViewGroup ?: return false
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX; downY = event.rawY
+                        startTranslationX = localFrame.translationX
+                        startTranslationY = localFrame.translationY
+                        return true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val minX = -localFrame.left.toFloat()
+                        val maxX = (parent.width - localFrame.right).toFloat()
+                        val minY = -localFrame.top.toFloat()
+                        val maxY = (parent.height - localFrame.bottom).toFloat()
+                        localFrame.translationX = (startTranslationX + event.rawX - downX).coerceIn(minX, maxX)
+                        localFrame.translationY = (startTranslationY + event.rawY - downY).coerceIn(minY, maxY)
+                        return true
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> return true
+                }
+                return false
+            }
+        }
+        localFrame.setOnTouchListener(dragLocalPreview)
+        localRenderer.setOnTouchListener(dragLocalPreview)
 
         val bottom = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -242,7 +277,8 @@ class KumarCallScreen(
             timerHandler.removeCallbacks(hideControls)
             timerHandler.postDelayed(hideControls, 5000L)
         } }
-        addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+        bottomOverlay = bottom
+        addView(bottomOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
             setMargins(dp(14), 0, dp(14), dp(12))
         })
     }
@@ -299,6 +335,9 @@ class KumarCallScreen(
     }
     /** Keep the local camera preview within the call card, including compact PiP mode. */
     fun setCompactMode(compact: Boolean) {
+        compactMode = compact
+        if (::topOverlay.isInitialized) topOverlay.visibility = if (compact) View.GONE else View.VISIBLE
+        if (::bottomOverlay.isInitialized) bottomOverlay.visibility = if (compact) View.GONE else View.VISIBLE
         val lp = localFrame.layoutParams as? LayoutParams ?: return
         lp.width = dp(if (compact) 58 else 100)
         lp.height = dp(if (compact) 80 else 138)
