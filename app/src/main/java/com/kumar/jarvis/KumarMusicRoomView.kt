@@ -6,6 +6,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.net.Uri
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -127,7 +128,7 @@ class KumarMusicRoomView(
         val duration = durationMs.coerceIn(1000L, 60000L)
         fragmentActiveUntil = SystemClock.elapsedRealtime() + duration
         loadedTrackId = "fragment:$trackId"
-        player.setMediaItem(MediaItem.fromUri("$base/music/$trackId"), startMs.coerceAtLeast(0L))
+        player.setMediaItem(MediaItem.fromUri("$base/music/${Uri.encode(trackId)}"), startMs.coerceAtLeast(0L))
         player.prepare()
         player.play()
         val stop = Runnable {
@@ -202,7 +203,13 @@ class KumarMusicRoomView(
                 player.prepare()
             }
         }
-        val serverPosition = room.optLong("position_ms", 0L)
+        // Compensate for network transit: the server snapshot is created before
+        // the response reaches this device, so half the measured RTT is a useful
+        // estimate of one-way latency for synchronized listeners.
+        val transitMs = if (room.optBoolean("playing")) {
+            (data?.optLong("_client_rtt_ms", 0L) ?: 0L).div(2).coerceIn(0L, 1500L)
+        } else 0L
+        val serverPosition = room.optLong("position_ms", 0L) + transitMs
         if (id.isNotBlank() && abs(player.currentPosition - serverPosition) > 1400L) player.seekTo(serverPosition)
         if (room.optBoolean("playing")) player.play() else player.pause()
         current.text = if (track == null) "Ничего не играет" else
@@ -254,6 +261,7 @@ class KumarMusicRoomView(
         io.execute {
             var connection: HttpURLConnection? = null
             try {
+                val requestStartedAt = SystemClock.elapsedRealtime()
                 val token = Auth.accessToken(ctx)
                 if (token.isBlank()) throw IllegalStateException("Войди в аккаунт Kumar.")
                 val base = serverBase()
@@ -274,6 +282,8 @@ class KumarMusicRoomView(
                 val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 val json = if (raw.trimStart().startsWith("{")) JSONObject(raw) else JSONObject()
+                json.put("_client_rtt_ms",
+                    (SystemClock.elapsedRealtime() - requestStartedAt).coerceIn(0L, 10_000L))
                 if (code !in 200..299 || !json.optBoolean("ok"))
                     throw IllegalStateException(json.optString("msg").ifBlank { "Ошибка Kumar Music (HTTP $code)." })
                 ui.post { if (!closed) callback(json, null) }
