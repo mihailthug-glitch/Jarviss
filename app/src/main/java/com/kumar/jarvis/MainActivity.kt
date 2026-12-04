@@ -377,7 +377,9 @@ class MainActivity : Activity() {
 
         // Компактная главная: дополнительные панели открываются отдельно.
         lateinit var quickMenu: LinearLayout
+        var currentPanel = "home"
         fun showPanel(which: String) {
+            currentPanel = which
             val home = which == "home"
             hero.visibility = if (home) View.VISIBLE else View.GONE
             controls.visibility = if (home) View.VISIBLE else View.GONE
@@ -449,6 +451,9 @@ class MainActivity : Activity() {
             if (current == 1) {
                 if (messenger.handleBackPressed()) true
                 else { select(0, true); true }
+            } else if (currentPanel != "home") {
+                showPanel("home")
+                true
             } else false
         }
         messenger.onPalette = { paint(); if (current == 1) window.statusBarColor = it.bg }
