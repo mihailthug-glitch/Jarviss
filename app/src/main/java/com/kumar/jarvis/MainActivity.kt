@@ -651,6 +651,8 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode == MessengerView.REQUEST_PICK_IMAGE && resultCode == Activity.RESULT_OK) messengerView?.onImagePicked(data?.data)
+        if (requestCode == MessengerView.REQUEST_PICK_PROFILE_IMAGE && resultCode == Activity.RESULT_OK) messengerView?.onProfileImagePicked(data?.data)
+        if (requestCode == MessengerView.REQUEST_PICK_PROFILE_MUSIC && resultCode == Activity.RESULT_OK) messengerView?.onProfileMusicPicked(data?.data)
     }
 
     override fun onNewIntent(intent: Intent) {
