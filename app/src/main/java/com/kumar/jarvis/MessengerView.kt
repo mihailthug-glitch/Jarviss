@@ -157,6 +157,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var typingRunnable: Runnable? = null
     private var lastMarkedReadId = ""
     private var activeCallId: String? = null
+    private var activeCallVideo = false
+    private var systemPipActive = false
+    private var miniBeforeSystemPip = false
+    private var introGreetingGeneration = 0
     private val pendingIncomingInviteIds = mutableSetOf<String>()
     private var callCallerId = 0L
     private var callInitiator = false
@@ -274,6 +278,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callInitiator = binder.activeCallInitiator()
         callSession = session
         callConnected = binder.activePeerState() == PeerConnection.PeerConnectionState.CONNECTED
+        activeCallVideo = binder.activeCallVideo()
         val listener = object : KumarCallUiListener {
             override fun onRemoteVideo(track: org.webrtc.VideoTrack) {
                 handler.post { callScreen?.attachRemote(track) }
@@ -377,20 +382,90 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             elevation = dp(12).toFloat()
         }
         mini.addView(screen, FrameLayout.LayoutParams(-1, -1))
-        val expand = TextView(ctx).apply {
-            text = "↗  ВЕРНУТЬСЯ К ЗВОНКУ"
-            textSize = 9f; setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            setBackgroundColor(Color.argb(205, 70, 7, 22))
-            setOnClickListener { expandCallView() }
+        // Transparent gesture layer: no controls cover the remote video in compact mode.
+        val gestureLayer = View(ctx).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            isClickable = true
+            var downX = 0f
+            var downY = 0f
+            var startX = 0f
+            var startY = 0f
+            var dragged = false
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX; downY = event.rawY
+                        startX = mini.x; startY = mini.y
+                        dragged = false
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downX
+                        val dy = event.rawY - downY
+                        if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(5)) dragged = true
+                        if (dragged) {
+                            val maxX = (this@MessengerView.width - mini.width).coerceAtLeast(0).toFloat()
+                            val maxY = (this@MessengerView.height - mini.height).coerceAtLeast(0).toFloat()
+                            mini.x = (startX + dx).coerceIn(0f, maxX)
+                            mini.y = (startY + dy).coerceIn(0f, maxY)
+                        }
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (!dragged) expandCallView()
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_CANCEL -> true
+                    else -> true
+                }
+            }
         }
-        mini.addView(expand, FrameLayout.LayoutParams(-1, dp(30), Gravity.TOP))
+        mini.addView(gestureLayer, FrameLayout.LayoutParams(-1, -1))
         addView(mini, LayoutParams(dp(154), dp(218), Gravity.TOP or Gravity.END).apply {
             setMargins(0, dp(66), dp(10), 0)
         })
         miniCallHost = mini
         setCallImmersive(false)
         mini.bringToFront()
+    }
+
+    fun hasActiveVideoCall(): Boolean = activeCallId != null && activeCallVideo && callScreen != null
+
+    /** Put the live call renderer in the Activity content so Android PiP displays video. */
+    fun prepareForSystemPip(): Boolean {
+        if (!hasActiveVideoCall()) return false
+        val screen = callScreen ?: return false
+        miniBeforeSystemPip = miniCallHost != null
+        miniCallHost?.let { mini ->
+            (mini.parent as? ViewGroup)?.removeView(mini)
+            miniCallHost = null
+        }
+        (screen.parent as? ViewGroup)?.removeView(screen)
+        screen.setCompactMode(true)
+        callHost().addView(screen, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        systemPipActive = true
+        setCallImmersive(false)
+        screen.bringToFront()
+        return true
+    }
+
+    fun onSystemPipChanged(inPip: Boolean) {
+        if (inPip) {
+            systemPipActive = true
+            callScreen?.setCompactMode(true)
+            setCallImmersive(false)
+            return
+        }
+        if (!systemPipActive) return
+        systemPipActive = false
+        if (activeCallId == null) return
+        if (miniBeforeSystemPip) {
+            callScreen?.setCompactMode(false)
+            collapseCallView()
+        } else {
+            callScreen?.setCompactMode(false)
+            setCallImmersive(true)
+        }
     }
 
     private fun expandCallView() {
@@ -843,6 +918,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun openConversation(conv: JSONObject) {
+        stopIntroGreeting()
+        introGreetingGeneration++
         activeConversation = conv
         activeConvId = conv.optString("id")
         messages = JSONArray()
@@ -947,10 +1024,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun closeConversation() {
-        introFadeRunnable?.let { handler.removeCallbacks(it) }
-        try { introPlayer?.stop() } catch (_: Exception) {}
-        try { introPlayer?.release() } catch (_: Exception) {}
-        introPlayer = null
+        introGreetingGeneration++
+        stopIntroGreeting()
         replyTo = null
         activeConvId = null
         activeConversation = null
@@ -1315,6 +1390,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 return@callRequest
             }
             activeCallId = id
+            activeCallVideo = video
             callInitiator = false
             syncActiveCallWithService()
             armCallSetupTimeout()
@@ -1412,11 +1488,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         val convId = activeConvId ?: run { toast("Сначала открой чат."); return }
         if (!startCallForeground(video)) return
+        activeCallVideo = video
         outgoingCancelled = false
         showOutgoingCall(video)
         callRequest(JSONObject().put("action", "start").put("conv_id", convId).put("video", video)) { data, error ->
             if (error != null) {
                 stopCallForeground()
+                activeCallVideo = false
                 hideOutgoingCall()
                 if (!outgoingCancelled) toast(error)
                 outgoingCancelled = false
@@ -1424,6 +1502,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             val call = data?.optJSONObject("call") ?: run {
                 stopCallForeground()
+                activeCallVideo = false
                 hideOutgoingCall()
                 if (!outgoingCancelled) toast("Сервер не вернул данные звонка.")
                 outgoingCancelled = false
@@ -1432,6 +1511,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (outgoingCancelled) {
                 // The user hung up while the server was still creating the call: close it on the server too.
                 outgoingCancelled = false
+                activeCallVideo = false
                 val cancelledId = call.optString("id")
                 if (cancelledId.isNotBlank()) callRequest(JSONObject().put("action", "leave").put("call_id", cancelledId)) { _, _ -> }
                 return@callRequest
@@ -1744,6 +1824,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callService?.setSignalingListener(null)
         stopCallForeground()
         activeCallId = null
+        activeCallVideo = false
+        systemPipActive = false
         callConnected = false
         if (!isAttachedToWindow) unregisterCallActionReceiver()
         cancelCallSetupTimeout()
@@ -2213,10 +2295,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun loadPeerGreeting(conv: JSONObject) {
         if (!MessengerPrefs.p(ctx).getBoolean("play_profile_greetings", true)) return
         if (conv.optString("type") != "dm") return
-        val peerId = conv.optJSONObject("peer")?.optLong("id", 0L) ?: 0L
+        val peerId = conv.optJSONObject("peer")?.optLong("id", 0L) ?: return
         if (peerId == 0L) return
+        val conversationId = conv.optString("id")
+        val generation = ++introGreetingGeneration
         apiRequest(JSONObject().put("view", true).put("section", "profile").put("user_id", peerId)) { data, error ->
-            if (error != null) return@apiRequest
+            if (error != null || generation != introGreetingGeneration || activeConvId != conversationId) return@apiRequest
             val music = data?.optJSONObject("user")?.optJSONObject("intro_music") ?: return@apiRequest
             if (!music.optBoolean("enabled", true)) return@apiRequest
             val encoded = music.optString("data")
@@ -2231,23 +2315,31 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    private fun stopIntroGreeting() {
+        introFadeRunnable?.let { handler.removeCallbacks(it) }
+        introFadeRunnable = null
+        try { introPlayer?.stop() } catch (_: Exception) {}
+        try { introPlayer?.release() } catch (_: Exception) {}
+        introPlayer = null
+    }
+
     private fun playIntroGreeting(file: java.io.File) {
         try {
-            introFadeRunnable?.let { handler.removeCallbacks(it) }
-            introPlayer?.release()
+            stopIntroGreeting()
             val player = MediaPlayer()
             introPlayer = player
             player.setDataSource(file.absolutePath)
             player.setOnPreparedListener {
                 if (introPlayer !== player) { player.release(); return@setOnPreparedListener }
-                player.setVolume(1f, 1f)
+                player.setVolume(0.30f, 0.30f)
                 player.start()
                 val started = System.currentTimeMillis()
                 val fade = object : Runnable {
                     override fun run() {
                         val elapsed = System.currentTimeMillis() - started
                         val left = (1f - elapsed / 5000f).coerceIn(0f, 1f)
-                        try { player.setVolume(left, left) } catch (_: Exception) {}
+                        val volume = 0.30f * left
+                        try { player.setVolume(volume, volume) } catch (_: Exception) {}
                         if (elapsed >= 5000L) {
                             try { player.stop() } catch (_: Exception) {}
                             try { player.release() } catch (_: Exception) {}
