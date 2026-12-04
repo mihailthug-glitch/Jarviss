@@ -1671,6 +1671,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val sdp = data.optString("sdp")
                 if (sdp.isBlank() || sdp.length > 256_000) return
                 val type = if (kind == "offer") SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
+                // A renegotiation/ICE restart creates a new remote-description
+                // window. Buffer candidates until that description is accepted.
+                remoteSdpReady = false
                 session.setRemoteDescription(type, sdp) { ok ->
                     // WebRTC invokes this callback off the UI thread. Serialize
                     // call state and queued ICE changes with incoming WS events.
