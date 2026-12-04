@@ -133,11 +133,15 @@ class KumarCallScreen(
         localRenderer.setZOrderMediaOverlay(true)
         localRenderer.setMirror(true)
         localFrame.background = shape(Color.rgb(25, 7, 13), dp(16), red)
+        localFrame.clipToOutline = true
+        localFrame.clipChildren = true
+        localFrame.clipToPadding = true
         localFrame.setPadding(dp(2), dp(2), dp(2), dp(2))
         localFrame.visibility = View.GONE // shown only while the camera is on
         localFrame.addView(localRenderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        val localLp = LayoutParams(dp(112), dp(156), Gravity.END or Gravity.TOP).apply {
-            setMargins(0, dp(112), dp(18), 0)
+        // Keep the self-preview inside the usable screen bounds on narrow phones and with display cut-outs.
+        val localLp = LayoutParams(dp(100), dp(138), Gravity.END or Gravity.TOP).apply {
+            setMargins(0, dp(112), dp(12), 0)
         }
         addView(localFrame, localLp)
 
@@ -293,6 +297,20 @@ class KumarCallScreen(
             }
         }
     }
+    /** Keep the local camera preview within the call card, including compact PiP mode. */
+    fun setCompactMode(compact: Boolean) {
+        val lp = localFrame.layoutParams as? LayoutParams ?: return
+        lp.width = dp(if (compact) 58 else 100)
+        lp.height = dp(if (compact) 80 else 138)
+        lp.topMargin = dp(if (compact) 42 else 112)
+        lp.rightMargin = dp(if (compact) 8 else 12)
+        localFrame.layoutParams = lp
+        localFrame.clipToOutline = true
+        localFrame.clipChildren = true
+        localFrame.clipToPadding = true
+        localRenderer.clipToOutline = true
+    }
+
     private fun micText(on: Boolean) = if (on) "🎙\nМИК" else "🔇\nМИК ВЫКЛ"
     private fun cameraText(on: Boolean) = if (on) "▣\nКАМЕРА" else "▣\nКАМ ВЫКЛ"
 
