@@ -38,6 +38,7 @@ class KumarMusicRoomView(
     private var tracks = JSONArray()
     private var queue = JSONArray()
     private var currentTrack: JSONObject? = null
+    private var pendingSyncPositionMs: Long? = null
     private var fragmentStop: Runnable? = null
     private var fragmentActiveUntil = 0L
     private val status = TextView(ctx)
@@ -50,7 +51,7 @@ class KumarMusicRoomView(
         override fun run() {
             if (closed || roomId.isBlank()) return
             command("state", refreshOnly = true)
-            ui.postDelayed(this, 3500L)
+            ui.postDelayed(this, 1000L)
         }
     }
 
@@ -59,6 +60,7 @@ class KumarMusicRoomView(
         buildUi()
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) applyPendingSyncPosition()
                 if (playbackState == Player.STATE_ENDED && isHost) command("next")
             }
         })
@@ -68,7 +70,7 @@ class KumarMusicRoomView(
             if (roomId.isBlank()) { status.text = "Сервер не создал комнату."; return@api }
             applyRoom(data)
             loadLibrary()
-            ui.postDelayed(refreshTask, 3500L)
+            ui.postDelayed(refreshTask, 1000L)
         }
     }
 
@@ -199,7 +201,8 @@ class KumarMusicRoomView(
         if (id != loadedTrackId) {
             loadedTrackId = id
             if (id.isBlank()) player.stop() else {
-                player.setMediaItem(MediaItem.fromUri("$base/music/$id"))
+                pendingSyncPositionMs = null
+                player.setMediaItem(MediaItem.fromUri("$base/music/${Uri.encode(id)}"))
                 player.prepare()
             }
         }
@@ -210,7 +213,15 @@ class KumarMusicRoomView(
             (data?.optLong("_client_rtt_ms", 0L) ?: 0L).div(2).coerceIn(0L, 1500L)
         } else 0L
         val serverPosition = room.optLong("position_ms", 0L) + transitMs
-        if (id.isNotBlank() && abs(player.currentPosition - serverPosition) > 1400L) player.seekTo(serverPosition)
+        if (id.isNotBlank()) {
+            if (player.playbackState == Player.STATE_READY) {
+                if (abs(player.currentPosition - serverPosition) > 900L) player.seekTo(serverPosition)
+            } else {
+                pendingSyncPositionMs = serverPosition
+            }
+        } else {
+            pendingSyncPositionMs = null
+        }
         if (room.optBoolean("playing")) player.play() else player.pause()
         current.text = if (track == null) "Ничего не играет" else
             "♫  " + track.optString("title", "Трек") + "\n" +
@@ -218,6 +229,12 @@ class KumarMusicRoomView(
         status.text = "Комната " + room.optString("title") + "  •  " +
             (room.optJSONArray("members")?.length() ?: 1) + " участников"
         renderQueue()
+    }
+
+    private fun applyPendingSyncPosition() {
+        val target = pendingSyncPositionMs ?: return
+        pendingSyncPositionMs = null
+        if (abs(player.currentPosition - target) > 900L) player.seekTo(target)
     }
 
     private fun renderQueue() {
