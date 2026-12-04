@@ -177,6 +177,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var callServiceBindingRequested = false
     private var callScreen: KumarCallScreen? = null
     private var miniCallHost: FrameLayout? = null
+    private var musicPanel: KumarMusicRoomView? = null
     private var outgoingView: KumarOutgoingCallView? = null
     private var outgoingCancelled = false
     private var callImmersive = false
@@ -338,6 +339,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Back first collapses an active call, then returns from a chat to the conversation list. */
     fun handleBackPressed(): Boolean {
+        if (musicPanel != null) {
+            musicPanel?.closePanel()
+            return true
+        }
         if (activeCallId != null && callScreen != null && miniCallHost == null) {
             collapseCallView()
             return true
@@ -436,7 +441,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         // Rebuilding the Messenger surface (for example after a palette/settings change)
         // must never detach an active call UI from its live WebRTC session.
         val persistentMini = miniCallHost
+        val persistentMusic = musicPanel
         persistentMini?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        persistentMusic?.let { (it.parent as? ViewGroup)?.removeView(it) }
         removeAllViews()
         setBackgroundColor(pal.bg)
         if (activeConvId == null) buildHomeScreen() else buildChatScreen()
@@ -449,6 +456,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     setMargins(0, dp(66), dp(10), 0)
                 })
                 mini.bringToFront()
+            }
+        }
+        persistentMusic?.let { panel ->
+            if (musicPanel != null) {
+                addView(panel, LayoutParams(-1, -1))
+                panel.bringToFront()
             }
         }
     }
@@ -852,6 +865,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         updateHeaderStatus()
         top.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         top.addView(iconButton("⌕", "Поиск по чату") { showChatSearch() }, LinearLayout.LayoutParams(dp(42), dp(42)))
+        top.addView(iconButton("♫", "Kumar Music") { showMusicRoomForCurrentChat() }, LinearLayout.LayoutParams(dp(42), dp(42)))
         lockButton = iconButton("🔓", "Защита чата") { showSecurityMenu() }
         top.addView(lockButton, LinearLayout.LayoutParams(dp(42), dp(42)))
         updateLockIcon()
@@ -1842,6 +1856,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     "call_error" -> toast(event.optString("msg", "Ошибка звонка."))
                 }
             }
+            "music_room" -> musicPanel?.refresh()
             "invalidate", "read", "typing", "conversation" -> {
                 val cid = event.optString("conv_id")
                 if (activeConvId != null && (cid.isBlank() || cid == activeConvId)) loadMessages(silent = true)
@@ -1979,9 +1994,25 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
 
     private fun showMusicRoomInfo() {
+        if (activeConvId != null) { showMusicRoomForCurrentChat(); return }
         dialog().setTitle("Kumar Music")
-            .setMessage("Музыкальные комнаты, общая очередь и синхронное воспроизведение требуют серверного realtime API и хранилища треков. В текущем Android-репозитории backend не содержится, поэтому я не буду показывать фальшивую комнату или обещать синхронизацию, которой сервер пока не обеспечивает. Клиентскую интеграцию подключим вместе с kumar-bot.")
+            .setMessage("Открой личный или групповой чат и нажми ♫ в заголовке. Комната привязана к чату: участники смогут войти, добавлять треки в общую очередь и слушать синхронно.")
             .setPositiveButton("Понятно", null).show()
+    }
+
+    private fun showMusicRoomForCurrentChat() {
+        val cid = activeConvId ?: run {
+            toast("Сначала открой чат, с которым хочешь слушать музыку.")
+            return
+        }
+        musicPanel?.let { return }
+        val panel = KumarMusicRoomView(ctx, cid) {
+            musicPanel = null
+            build()
+        }
+        musicPanel = panel
+        addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        panel.bringToFront()
     }
 
     // ---- media in chat: photos, voice messages, call-back ----

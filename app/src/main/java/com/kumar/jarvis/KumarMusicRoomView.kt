@@ -1,0 +1,263 @@
+package com.kumar.jarvis
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import kotlin.math.abs
+
+/** Authenticated Kumar Music room client. Playback state is corrected from server time after every update. */
+class KumarMusicRoomView(
+    private val ctx: Context,
+    private val conversationId: String,
+    private val onClose: () -> Unit
+) : FrameLayout(ctx) {
+    private val io = Executors.newSingleThreadExecutor()
+    private val ui = Handler(Looper.getMainLooper())
+    private val player = ExoPlayer.Builder(ctx).build()
+    private var roomId = ""
+    private var isHost = false
+    private var loadedTrackId = ""
+    private var tracks = JSONArray()
+    private var queue = JSONArray()
+    private var currentTrack: JSONObject? = null
+    private val status = TextView(ctx)
+    private val current = TextView(ctx)
+    private val queueHost = LinearLayout(ctx)
+    private val libraryHost = LinearLayout(ctx)
+    private var closed = false
+
+    private val refreshTask = object : Runnable {
+        override fun run() {
+            if (closed || roomId.isBlank()) return
+            command("state", refreshOnly = true)
+            ui.postDelayed(this, 3500L)
+        }
+    }
+
+    init {
+        setBackgroundColor(Color.rgb(10, 3, 8))
+        buildUi()
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && isHost) command("next")
+            }
+        })
+        api(JSONObject().put("action", "create").put("conv_id", conversationId)) { data, error ->
+            if (error != null) { status.text = error; return@api }
+            roomId = data?.optJSONObject("room")?.optString("id").orEmpty()
+            if (roomId.isBlank()) { status.text = "Сервер не создал комнату."; return@api }
+            applyRoom(data)
+            loadLibrary()
+            ui.postDelayed(refreshTask, 3500L)
+        }
+    }
+
+    private fun buildUi() {
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(16))
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.rgb(35, 5, 15), Color.rgb(9, 3, 8))).apply {
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), Color.rgb(130, 20, 44))
+            }
+        }
+        addView(root, LayoutParams(-1, -1))
+        val header = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(label("♫  KUMAR MUSIC", 17f, Color.WHITE, true),
+            LinearLayout.LayoutParams(0, dp(42), 1f))
+        header.addView(button("✕") { closePanel() })
+        root.addView(header)
+        status.text = "Создаю музыкальную комнату…"
+        status.textSize = 11f
+        status.setTextColor(Color.rgb(195, 145, 158))
+        root.addView(status)
+        current.text = "Выбери трек из библиотеки"
+        current.textSize = 15f
+        current.setTextColor(Color.WHITE)
+        current.setPadding(0, dp(12), 0, dp(10))
+        root.addView(current)
+        val controls = LinearLayout(ctx).apply { gravity = Gravity.CENTER }
+        controls.addView(button("▶ / ⏸") { if (isHost) command(if (player.isPlaying) "pause" else "play") else toast("Воспроизведением управляет ведущий.") })
+        controls.addView(button("⏭") { if (isHost) command("next") else toast("Следующий трек выбирает ведущий.") }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
+        controls.addView(button("↗ ФРАГМЕНТ") { shareFragment() }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
+        root.addView(controls)
+        root.addView(label("ОЧЕРЕДЬ", 10f, Color.rgb(235, 60, 90), true).apply { setPadding(0, dp(16), 0, dp(6)) })
+        queueHost.orientation = LinearLayout.VERTICAL
+        root.addView(ScrollView(ctx).apply { isNestedScrollingEnabled = true; addView(queueHost) },
+            LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(label("БИБЛИОТЕКА ТРЕКОВ", 10f, Color.rgb(235, 60, 90), true).apply { setPadding(0, dp(12), 0, dp(6)) })
+        libraryHost.orientation = LinearLayout.VERTICAL
+        root.addView(ScrollView(ctx).apply { isNestedScrollingEnabled = true; addView(libraryHost) },
+            LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    fun refresh() {
+        if (!closed && roomId.isNotBlank()) command("state", refreshOnly = true)
+    }
+
+    fun closePanel() {
+        if (closed) return
+        closed = true
+        ui.removeCallbacks(refreshTask)
+        if (roomId.isNotBlank()) api(JSONObject().put("action", "leave").put("room_id", roomId)) { _, _ -> }
+        player.release()
+        io.shutdown()
+        (parent as? ViewGroup)?.removeView(this)
+        onClose()
+    }
+
+    private fun loadLibrary() {
+        api(JSONObject().put("action", "library")) { data, error ->
+            if (error != null) { status.text = error; return@api }
+            tracks = data?.optJSONArray("tracks") ?: JSONArray()
+            renderLibrary()
+        }
+    }
+
+    private fun command(action: String, extra: JSONObject = JSONObject(), refreshOnly: Boolean = false) {
+        if (roomId.isBlank()) return
+        val body = JSONObject().put("action", action).put("room_id", roomId)
+        val keys = extra.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            body.put(key, extra.get(key))
+        }
+        api(body) { data, error ->
+            if (error != null) {
+                if (!refreshOnly) toast(error)
+                return@api
+            }
+            applyRoom(data)
+        }
+    }
+
+    private fun applyRoom(data: JSONObject?) {
+        val room = data?.optJSONObject("room") ?: return
+        isHost = room.optBoolean("is_host")
+        queue = room.optJSONArray("queue") ?: JSONArray()
+        currentTrack = room.optJSONObject("current_track")
+        val track = currentTrack
+        val id = track?.optString("track_id").orEmpty()
+        val base = serverBase()
+        if (id != loadedTrackId) {
+            loadedTrackId = id
+            if (id.isBlank()) player.stop() else {
+                player.setMediaItem(MediaItem.fromUri("$base/music/$id"))
+                player.prepare()
+            }
+        }
+        val serverPosition = room.optLong("position_ms", 0L)
+        if (id.isNotBlank() && abs(player.currentPosition - serverPosition) > 1400L) player.seekTo(serverPosition)
+        if (room.optBoolean("playing")) player.play() else player.pause()
+        current.text = if (track == null) "Ничего не играет" else
+            "♫  " + track.optString("title", "Трек") + "\n" +
+            (if (isHost) "Ты ведущий комнаты" else "Слушаешь вместе с комнатой")
+        status.text = "Комната " + room.optString("title") + "  •  " +
+            (room.optJSONArray("members")?.length() ?: 1) + " участников"
+        renderQueue()
+    }
+
+    private fun renderQueue() {
+        queueHost.removeAllViews()
+        if (queue.length() == 0) queueHost.addView(label("Очередь пока пуста", 12f, Color.LTGRAY))
+        for (i in 0 until queue.length()) {
+            val item = queue.optJSONObject(i) ?: continue
+            val row = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(6), dp(8), dp(6)) }
+            row.addView(label((i + 1).toString() + ". " + item.optString("title"), 12f, Color.WHITE),
+                LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(button("▶") { if (isHost) command("play", JSONObject().put("track_id", item.optString("track_id"))) else toast("Воспроизведением управляет ведущий.") })
+            row.addView(button("−") { command("remove", JSONObject().put("queue_id", item.optString("queue_id"))) })
+            queueHost.addView(row)
+        }
+    }
+
+    private fun renderLibrary() {
+        libraryHost.removeAllViews()
+        if (tracks.length() == 0) libraryHost.addView(label("Библиотека пуста. Загрузи треки в Kumar Music.", 12f, Color.LTGRAY))
+        for (i in 0 until tracks.length()) {
+            val track = tracks.optJSONObject(i) ?: continue
+            val row = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(6), dp(8), dp(6)) }
+            val name = label(track.optString("title", "Трек") + "\n" + track.optString("by"), 12f, Color.WHITE)
+            row.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(button("＋") {
+                command("enqueue", JSONObject().put("track_id", track.optString("id")))
+            })
+            libraryHost.addView(row)
+        }
+    }
+
+    private fun shareFragment() {
+        val track = currentTrack ?: run { toast("Сейчас ничего не играет."); return }
+        command("share_fragment", JSONObject()
+            .put("track_id", track.optString("track_id"))
+            .put("start_ms", player.currentPosition.coerceAtLeast(0L))
+            .put("duration_ms", 15000))
+    }
+
+    private fun api(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
+        io.execute {
+            var connection: HttpURLConnection? = null
+            try {
+                val token = Auth.accessToken(ctx)
+                if (token.isBlank()) throw IllegalStateException("Войди в аккаунт Kumar.")
+                val base = serverBase()
+                connection = (URL("$base/jarvis/messenger/music").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 12000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = connection.responseCode
+                val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val json = if (raw.trimStart().startsWith("{")) JSONObject(raw) else JSONObject()
+                if (code !in 200..299 || !json.optBoolean("ok"))
+                    throw IllegalStateException(json.optString("msg").ifBlank { "Ошибка Kumar Music (HTTP $code)." })
+                ui.post { if (!closed) callback(json, null) }
+            } catch (e: Exception) {
+                ui.post { if (!closed) callback(null, e.message ?: "Нет связи с Kumar Music.") }
+            } finally { connection?.disconnect() }
+        }
+    }
+
+    private fun serverBase() = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL)
+        ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
+
+    private fun button(textValue: String, action: () -> Unit) = TextView(ctx).apply {
+        text = textValue; textSize = 11f; gravity = Gravity.CENTER
+        setTextColor(Color.WHITE); setPadding(dp(10), dp(8), dp(10), dp(8))
+        background = GradientDrawable().apply {
+            setColor(Color.argb(230, 72, 10, 28)); cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), Color.rgb(135, 24, 48))
+        }
+        setOnClickListener { action() }
+    }
+
+    private fun label(value: String, size: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
+        text = value; textSize = size; setTextColor(color)
+        if (bold) setTypeface(null, android.graphics.Typeface.BOLD)
+    }
+
+    private fun toast(value: String) = GlassToast.show(ctx, value, long = value.length > 40)
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+}
