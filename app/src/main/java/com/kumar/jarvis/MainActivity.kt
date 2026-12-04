@@ -2,6 +2,8 @@ package com.kumar.jarvis
 
 import android.Manifest
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.util.Rational
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -33,6 +35,7 @@ class MainActivity : Activity() {
     private var backHandler: (() -> Boolean)? = null
     private var leftAt = 0L
     private val REQUEST_UNLOCK = 42
+    private var secureFlagTemporarilyClearedForPip = false
 
     /** Blocks screenshots, screen recording and the app-switcher preview while the setting is on (default on). */
     private fun applySecureScreen() {
@@ -74,6 +77,46 @@ class MainActivity : Activity() {
         val gate = AuthGateView(this) { authGate = null; recreate() }
         authGate = gate
         addContentView(gate, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || appLockEnabled() || lockView?.parent != null) return
+        val messenger = messengerView ?: return
+        if (!messenger.prepareForSystemPip()) return
+        try {
+            // FLAG_SECURE makes Android render a black PiP surface on several devices.
+            // Temporarily clear it only for the active video call, then restore it on return.
+            secureFlagTemporarilyClearedForPip = window.attributes.flags and
+                android.view.WindowManager.LayoutParams.FLAG_SECURE != 0
+            if (secureFlagTemporarilyClearedForPip) {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(9, 16))
+                .build()
+            if (!enterPictureInPictureMode(params)) {
+                messenger.onSystemPipChanged(false)
+                if (secureFlagTemporarilyClearedForPip) applySecureScreen()
+                secureFlagTemporarilyClearedForPip = false
+            }
+        } catch (_: Exception) {
+            messenger.onSystemPipChanged(false)
+            if (secureFlagTemporarilyClearedForPip) applySecureScreen()
+            secureFlagTemporarilyClearedForPip = false
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        messengerView?.onSystemPipChanged(isInPictureInPictureMode)
+        if (!isInPictureInPictureMode && secureFlagTemporarilyClearedForPip) {
+            applySecureScreen()
+            secureFlagTemporarilyClearedForPip = false
+        }
     }
 
     override fun onStart() {
