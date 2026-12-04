@@ -30,6 +30,7 @@ class MainActivity : Activity() {
     private var messengerView: MessengerView? = null
     private var authGate: AuthGateView? = null
     private var lockView: View? = null
+    private var backHandler: (() -> Boolean)? = null
     private var leftAt = 0L
     private val REQUEST_UNLOCK = 42
 
@@ -96,7 +97,10 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (authGate?.parent != null) moveTaskToBack(true) else @Suppress("DEPRECATION") super.onBackPressed()
+        if (authGate?.parent != null) { moveTaskToBack(true); return }
+        if (backHandler?.invoke() == true) return
+        // At the root, Back backgrounds Kumar instead of destroying its task and active services.
+        moveTaskToBack(true)
     }
     private var openMessengerTab: (() -> Unit)? = null
     companion object { private const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app" }
@@ -441,6 +445,12 @@ class MainActivity : Activity() {
             window.statusBarColor = if (idx == 1) messenger.palette().bg else bg
         }
         openMessengerTab = { if (current != 1) select(1, false) }
+        backHandler = {
+            if (current == 1) {
+                if (messenger.handleBackPressed()) true
+                else { select(0, true); true }
+            } else false
+        }
         messenger.onPalette = { paint(); if (current == 1) window.statusBarColor = it.bg }
         tabAi.setOnClickListener { if (current != 0) select(0, true) }
         tabMsg.setOnClickListener { if (current != 1) select(1, true) }

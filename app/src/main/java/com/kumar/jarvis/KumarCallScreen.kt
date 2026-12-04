@@ -133,11 +133,15 @@ class KumarCallScreen(
         localRenderer.setZOrderMediaOverlay(true)
         localRenderer.setMirror(true)
         localFrame.background = shape(Color.rgb(25, 7, 13), dp(16), red)
+        localFrame.clipToOutline = true
+        localFrame.clipChildren = true
+        localFrame.clipToPadding = true
         localFrame.setPadding(dp(2), dp(2), dp(2), dp(2))
         localFrame.visibility = View.GONE // shown only while the camera is on
         localFrame.addView(localRenderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        val localLp = LayoutParams(dp(112), dp(156), Gravity.END or Gravity.TOP).apply {
-            setMargins(0, dp(112), dp(18), 0)
+        // Keep the self-preview inside the usable screen bounds on narrow phones and with display cut-outs.
+        val localLp = LayoutParams(dp(100), dp(138), Gravity.END or Gravity.TOP).apply {
+            setMargins(0, dp(112), dp(12), 0)
         }
         addView(localFrame, localLp)
 
