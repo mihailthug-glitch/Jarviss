@@ -356,6 +356,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun collapseCallView() {
         val screen = callScreen ?: return
+        screen.setCompactMode(true)
         (screen.parent as? ViewGroup)?.removeView(screen)
         val mini = FrameLayout(ctx).apply {
             background = GradientDrawable().apply {
@@ -386,6 +387,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun expandCallView() {
         val screen = callScreen ?: return
         val mini = miniCallHost ?: return
+        screen.setCompactMode(false)
         miniCallHost = null
         (screen.parent as? ViewGroup)?.removeView(screen)
         (mini.parent as? ViewGroup)?.removeView(mini)
