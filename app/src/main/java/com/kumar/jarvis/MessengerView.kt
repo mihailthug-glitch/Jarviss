@@ -999,8 +999,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             quoteViewFor(msg, mine)?.let { bubble.addView(it) }
             mediaViewFor(msg, type, mine)?.let { bubble.addView(it) }
             if (body.isNotBlank()) {
-                val bodyText = tv(body, if (isStickerText(body)) 44f else 14f, if (mine) pal.onAccent else if (missedIncoming) Color.rgb(255, 92, 92) else pal.text)
+                val fragment = Regex("""kumar://music-fragment/([A-Za-z0-9_-]+)\?start=(\d+)&duration=(\d+)""").find(body)
+                val bodyText = tv(body, if (isStickerText(body)) 44f else 14f,
+                    if (fragment != null) pal.accent else if (mine) pal.onAccent else if (missedIncoming) Color.rgb(255, 92, 92) else pal.text)
                 bodyText.maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
+                if (fragment != null) {
+                    bodyText.setOnClickListener {
+                        val cid = activeConvId ?: return@setOnClickListener
+                        val match = fragment
+                        val panel = musicPanel ?: KumarMusicRoomView(ctx, cid) {
+                            musicPanel = null
+                            build()
+                        }.also { created ->
+                            musicPanel = created
+                            addView(created, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                            created.bringToFront()
+                        }
+                        panel.playFragment(match.groupValues[1], match.groupValues[2].toLongOrNull() ?: 0L,
+                            match.groupValues[3].toLongOrNull() ?: 15000L)
+                    }
+                }
                 bubble.addView(bodyText)
             }
             reactionsViewFor(msg, mine)?.let { bubble.addView(it) }

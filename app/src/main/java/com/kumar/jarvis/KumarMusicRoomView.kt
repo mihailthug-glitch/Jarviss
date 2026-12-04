@@ -36,6 +36,7 @@ class KumarMusicRoomView(
     private var tracks = JSONArray()
     private var queue = JSONArray()
     private var currentTrack: JSONObject? = null
+    private var fragmentStop: Runnable? = null
     private val status = TextView(ctx)
     private val current = TextView(ctx)
     private val queueHost = LinearLayout(ctx)
@@ -112,10 +113,30 @@ class KumarMusicRoomView(
         if (!closed && roomId.isNotBlank()) command("state", refreshOnly = true)
     }
 
+    /** Play a shared 1–60 second excerpt locally from its track and timestamp. */
+    fun playFragment(trackId: String, startMs: Long, durationMs: Long) {
+        if (closed || trackId.isBlank()) return
+        val base = serverBase()
+        if (!base.startsWith("https://", ignoreCase = true)) {
+            toast("Для музыки нужен HTTPS адрес сервера.")
+            return
+        }
+        fragmentStop?.let { ui.removeCallbacks(it) }
+        loadedTrackId = "fragment:$trackId"
+        player.setMediaItem(MediaItem.fromUri("$base/music/$trackId"), startMs.coerceAtLeast(0L))
+        player.prepare()
+        player.play()
+        val stop = Runnable { if (!closed) player.pause() }
+        fragmentStop = stop
+        ui.postDelayed(stop, durationMs.coerceIn(1000L, 60000L))
+        current.text = "♫  Фрагмент • " + trackId
+    }
+
     fun closePanel() {
         if (closed) return
         closed = true
         ui.removeCallbacks(refreshTask)
+        fragmentStop?.let { ui.removeCallbacks(it) }
         if (roomId.isNotBlank()) api(JSONObject().put("action", "leave").put("room_id", roomId)) { _, _ -> }
         player.release()
         io.shutdown()
