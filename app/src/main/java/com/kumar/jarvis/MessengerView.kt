@@ -947,6 +947,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun closeConversation() {
+        introFadeRunnable?.let { handler.removeCallbacks(it) }
+        try { introPlayer?.stop() } catch (_: Exception) {}
+        try { introPlayer?.release() } catch (_: Exception) {}
+        introPlayer = null
         replyTo = null
         activeConvId = null
         activeConversation = null
@@ -2207,6 +2211,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun loadPeerGreeting(conv: JSONObject) {
+        if (!MessengerPrefs.p(ctx).getBoolean("play_profile_greetings", true)) return
         if (conv.optString("type") != "dm") return
         val peerId = conv.optJSONObject("peer")?.optLong("id", 0L) ?: 0L
         if (peerId == 0L) return
@@ -2270,7 +2275,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "Цветовая схема: " + schemes[schemeKeys.indexOf(MessengerPrefs.p(ctx).getString("scheme", "blood")).coerceAtLeast(0)],
             "Обои чатов: " + wallpapers[MessengerPrefs.p(ctx).getInt("chat_wallpaper", 0).coerceIn(0, 3)],
             "Анимированный аватар: " + if (MessengerPrefs.p(ctx).getBoolean("animated_avatar", true)) "ВКЛ" else "ВЫКЛ",
-            "Музыкальное приветствие: " + if (MessengerPrefs.p(ctx).getBoolean("profile_intro_enabled", true)) "ВКЛ" else "ВЫКЛ",
+            "Моё музыкальное приветствие: " + if (MessengerPrefs.p(ctx).getBoolean("profile_intro_enabled", true)) "ВКЛ" else "ВЫКЛ",
+            "Проигрывать приветствия собеседников: " + if (MessengerPrefs.p(ctx).getBoolean("play_profile_greetings", true)) "ВКЛ" else "ВЫКЛ",
             "Размер текста: " + sizes[when { MessengerPrefs.textScale(ctx) < 0.95f -> 0; MessengerPrefs.textScale(ctx) > 1.05f -> 2; else -> 1 }],
             "Kumar Music • музыкальные комнаты",
             "Проверить авторизацию и сервер",
@@ -2303,13 +2309,24 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         if (err != null) toast(err) else toast(if (enabled) "Музыкальное приветствие включено." else "Музыкальное приветствие выключено.")
                     }
                 }
-                5 -> dialog().setTitle("Размер текста").setItems(sizes) { _, j ->
+                5 -> {
+                    val enabled = !MessengerPrefs.p(ctx).getBoolean("play_profile_greetings", true)
+                    MessengerPrefs.p(ctx).edit().putBoolean("play_profile_greetings", enabled).apply()
+                    if (!enabled) {
+                        introFadeRunnable?.let { handler.removeCallbacks(it) }
+                        try { introPlayer?.stop() } catch (_: Exception) {}
+                        try { introPlayer?.release() } catch (_: Exception) {}
+                        introPlayer = null
+                    }
+                    toast(if (enabled) "Музыка собеседников включена." else "Музыка собеседников отключена.")
+                }
+                6 -> dialog().setTitle("Размер текста").setItems(sizes) { _, j ->
                     MessengerPrefs.p(ctx).edit().putFloat("text_scale", floatArrayOf(0.9f, 1f, 1.15f)[j]).apply()
                     rebuild()
                 }.show()
-                6 -> showMusicRoomInfo()
-                7 -> checkServer()
-                8 -> dialog().setTitle("Kumar Messenger").setMessage(
+                7 -> showMusicRoomInfo()
+                8 -> checkServer()
+                9 -> dialog().setTitle("Kumar Messenger").setMessage(
                     "Jarviss build " + Updater.currentBuild(ctx) + ".\nПрофиль с QR-кодом, локальная персонализация, чаты и звонки."
                 ).setPositiveButton("OK", null).show()
             }
