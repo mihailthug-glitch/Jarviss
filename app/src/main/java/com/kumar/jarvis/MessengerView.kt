@@ -975,11 +975,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         for (i in 0 until messages.length()) {
             val raw = messages.optJSONObject(i) ?: continue
             val msg = resolve(raw)
-            val expires = msg.optDouble("expires", 0.0)
+            val model = MessengerMessageModel.from(msg)
+            val expires = model.expiresAt
             if (expires > 0.0 && expires < nowSec) continue
-            val mine = msg.has("status") && !msg.isNull("status")
-            val author = msg.optJSONObject("author")
-            val type = msg.optString("type", "text")
+            val mine = model.mine
+            val type = model.type
             val body = when (type) {
                 "location", "poll" -> ""
                 "image", "voice" -> msg.optString("text", "")
@@ -987,14 +987,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 "call" -> callLabel(msg, mine)
                 else -> msg.optString("text", "")
             }
-            val missedIncoming = type == "call" && !mine && msg.optJSONObject("call")?.optString("outcome") in listOf("missed", "cancelled")
+            val missedIncoming = model.missedIncoming
             val bubble = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(8), dp(12), dp(6))
                 background = round(if (mine) pal.accent else pal.panel, 18, if (mine) pal.accent else pal.stroke)
             }
             if (!mine && activeConversation?.optString("type") == "group") {
-                bubble.addView(tv(author?.optString("name") ?: "Участник", 10f, pal.accent, true))
+                bubble.addView(tv(model.authorName, 10f, pal.accent, true))
             }
             quoteViewFor(msg, mine)?.let { bubble.addView(it) }
             mediaViewFor(msg, type, mine)?.let { bubble.addView(it) }
