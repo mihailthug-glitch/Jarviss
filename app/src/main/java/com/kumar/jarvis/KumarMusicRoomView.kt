@@ -122,6 +122,11 @@ class KumarMusicRoomView(
                 val host = Uri.parse(url.orEmpty()).host?.lowercase().orEmpty()
                 return host !in setOf("www.youtube.com", "youtube.com", "m.youtube.com", "www.youtube-nocookie.com", "w.soundcloud.com", "soundcloud.com", "api.soundcloud.com", "www.google.com", "google.com", "googleapis.com")
             }
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                val command = if (sharedPlaying) "kumarPlay" else "kumarPause"
+                externalPlayer.evaluateJavascript("(function(){var n=0;var t=setInterval(function(){if(window.$command){clearInterval(t);window.$command();}if(++n>24)clearInterval(t);},250);})()", null)
+            }
         }
         root.addView(externalPlayer, LinearLayout.LayoutParams(-1, dp(190)))
         val controls = LinearLayout(ctx).apply { gravity = Gravity.CENTER }
