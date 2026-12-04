@@ -63,13 +63,23 @@ import org.webrtc.PeerConnection
 import org.webrtc.IceCandidate
 import org.webrtc.SessionDescription
 
-class MPalette(val dark: Boolean) {
-    val bg = Color.rgb(12, 3, 7)
-    val panel = Color.argb(230, 43, 8, 18)
-    val stroke = Color.rgb(125, 22, 42)
-    val text = Color.rgb(255, 232, 235)
-    val muted = Color.rgb(190, 145, 153)
-    val accent = Color.rgb(220, 24, 52)
+class MPalette(val dark: Boolean, scheme: String = "blood") {
+    val bg = if (dark) Color.rgb(12, 3, 7) else Color.rgb(246, 243, 246)
+    val panel = if (dark) Color.argb(230, 43, 8, 18) else Color.rgb(255, 255, 255)
+    val stroke = when (scheme) {
+        "ocean" -> Color.rgb(35, 115, 190)
+        "violet" -> Color.rgb(135, 75, 190)
+        "emerald" -> Color.rgb(35, 145, 105)
+        else -> Color.rgb(125, 22, 42)
+    }
+    val text = if (dark) Color.rgb(255, 232, 235) else Color.rgb(30, 24, 30)
+    val muted = if (dark) Color.rgb(190, 145, 153) else Color.rgb(105, 94, 105)
+    val accent = when (scheme) {
+        "ocean" -> Color.rgb(25, 125, 215)
+        "violet" -> Color.rgb(145, 75, 210)
+        "emerald" -> Color.rgb(20, 150, 105)
+        else -> Color.rgb(220, 24, 52)
+    }
     val onAccent = Color.WHITE
     val ok = Color.rgb(70, 200, 120)
     val warn = Color.rgb(240, 170, 50)
@@ -79,12 +89,17 @@ object MessengerPrefs {
     fun p(ctx: Context) = ctx.getSharedPreferences("kumar_messenger", Context.MODE_PRIVATE)
     fun theme(ctx: Context) = p(ctx).getString("theme", "system") ?: "system"
     fun textScale(ctx: Context) = p(ctx).getFloat("text_scale", 1f)
-    fun isDark(ctx: Context): Boolean = true
+    fun scheme(ctx: Context) = p(ctx).getString("scheme", "blood") ?: "blood"
+    fun isDark(ctx: Context): Boolean = when (theme(ctx)) {
+        "dark" -> true
+        "light" -> false
+        else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_NO
+    }
 }
 
 /** Настоящий клиент Kumar Messenger. REST хранит состояние, WebSocket сообщает об изменениях. */
 class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
-    private var pal = MPalette(MessengerPrefs.isDark(ctx))
+    private var pal = MPalette(MessengerPrefs.isDark(ctx), MessengerPrefs.scheme(ctx))
     private var filter = "all"
     private var query = ""
     private var serverState = "Подключаюсь к Kumar…"
@@ -374,7 +389,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     fun rebuild() {
-        pal = MPalette(MessengerPrefs.isDark(ctx))
+        pal = MPalette(MessengerPrefs.isDark(ctx), MessengerPrefs.scheme(ctx))
         build()
         onPalette(pal)
         if (screenVisible) {
@@ -420,11 +435,21 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun build() {
         // Rebuilding the Messenger surface (for example after a palette/settings change)
         // must never detach an active call UI from its live WebRTC session.
+        val persistentMini = miniCallHost
+        persistentMini?.let { (it.parent as? ViewGroup)?.removeView(it) }
         removeAllViews()
         setBackgroundColor(pal.bg)
         if (activeConvId == null) buildHomeScreen() else buildChatScreen()
         callScreen?.let { screen ->
             if (activeCallId != null && screen.parent == null && miniCallHost == null) attachCallView(screen)
+        }
+        persistentMini?.let { mini ->
+            if (miniCallHost != null) {
+                addView(mini, LayoutParams(dp(154), dp(218), Gravity.TOP or Gravity.END).apply {
+                    setMargins(0, dp(66), dp(10), 0)
+                })
+                mini.bringToFront()
+            }
         }
     }
 
@@ -446,10 +471,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setOnClickListener { showProfile() }
         }
         if (MessengerPrefs.p(ctx).getBoolean("animated_avatar", true)) {
-            ObjectAnimator.ofFloat(avatar, View.ALPHA, 0.72f, 1f).apply {
-                duration = 1400L; repeatCount = ObjectAnimator.INFINITE; repeatMode = ObjectAnimator.REVERSE
-                interpolator = AccelerateDecelerateInterpolator(); start()
+            val pulse = ObjectAnimator.ofFloat(avatar, View.ALPHA, 0.72f, 1f).apply {
+                duration = 1100L; repeatCount = ObjectAnimator.INFINITE; repeatMode = ObjectAnimator.REVERSE
+                interpolator = AccelerateDecelerateInterpolator()
             }
+            avatar.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) { if (!pulse.isStarted) pulse.start() }
+                override fun onViewDetachedFromWindow(v: View) { pulse.cancel() }
+            })
         }
         top.addView(avatar, LinearLayout.LayoutParams(dp(40), dp(40)))
         val title = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
