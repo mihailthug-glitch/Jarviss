@@ -234,6 +234,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         background = round(pal.panel, 20, pal.stroke)
         contentDescription = desc
         setOnClickListener { action() }
+        Glass.pressable(this)
     }
 
     init {
@@ -928,6 +929,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         loadPeerKey()
         loadMessages(silent = false)
         loadPeerGreeting(conv)
+        Glass.appear(this, 16)
     }
 
     private fun buildChatScreen() {
@@ -1051,6 +1053,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun renderMessages() {
         val host = messagesHost ?: return
+        // Follow new messages only if the reader is already near the bottom.
+        val scroll = messagesScroll
+        val nearBottom = scroll == null || host.height - (scroll.scrollY + scroll.height) < dp(120)
+        val firstRender = host.childCount == 0
+        val last = messages.optJSONObject(messages.length() - 1)
+        val lastId = last?.optString("id").orEmpty()
+        val isNewLast = !firstRender && lastId.isNotBlank() && !messageViews.containsKey(lastId)
+        val ownNew = isNewLast && last != null && MessengerMessageModel.from(resolve(last)).mine
         host.removeAllViews()
         messageViews.clear()
         if (messages.length() == 0) {
@@ -1136,17 +1146,25 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 bottomMargin = dp(7)
             })
         }
-        messagesScroll?.post { messagesScroll?.fullScroll(View.FOCUS_DOWN) }
+        if (isNewLast) messageViews[lastId]?.let { Glass.appear(it) }
+        if (firstRender || nearBottom || ownNew) messagesScroll?.post {
+            val target = messagesScroll ?: return@post
+            // scrollTo instead of fullScroll so the message field keeps focus.
+            if (firstRender) target.scrollTo(0, host.height) else target.smoothScrollTo(0, host.height)
+        }
     }
+
+    private var sendingText = false
 
     private fun sendText() {
         val input = chatInput ?: return
         val text = input.text.toString().trim()
-        if (text.isEmpty()) return
-        input.isEnabled = false
+        if (text.isEmpty() || sendingText) return
+        // The field stays enabled so the keyboard does not close between messages.
+        sendingText = true
         sendPayload("text", text, null) { error ->
-            input.isEnabled = true
-            if (error == null) input.setText("")
+            sendingText = false
+            if (error == null && input.text.toString().trim() == text) input.setText("")
         }
     }
 
@@ -2446,6 +2464,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         musicPanel = panel
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         panel.bringToFront()
+        Glass.appear(panel, 40, 260)
     }
 
     // ---- media in chat: photos, voice messages, call-back ----
