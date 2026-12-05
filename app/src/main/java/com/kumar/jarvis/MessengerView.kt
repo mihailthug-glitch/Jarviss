@@ -347,6 +347,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         // but the foreground call notification must still be able to end the session.
         if (activeCallId == null) unregisterCallActionReceiver()
         callService?.setCallUiListener(null)
+        introGreetingGeneration++
+        stopIntroGreeting()
         super.onDetachedFromWindow()
     }
 
@@ -413,7 +415,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         true
                     }
                     android.view.MotionEvent.ACTION_UP -> {
-                        if (!dragged) expandCallView()
+                        if (!dragged) expandCallView() else {
+                            // Snap the mini window to the nearest side.
+                            val right = (this@MessengerView.width - mini.width - dp(10)).coerceAtLeast(0).toFloat()
+                            val target = if (mini.x + mini.width / 2f < this@MessengerView.width / 2f) dp(10).toFloat() else right
+                            mini.animate().x(target).setDuration(200).start()
+                        }
                         true
                     }
                     android.view.MotionEvent.ACTION_CANCEL -> true
@@ -428,6 +435,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         miniCallHost = mini
         setCallImmersive(false)
         mini.bringToFront()
+        Glass.appear(mini, -12)
     }
 
     fun hasActiveVideoCall(): Boolean = activeCallId != null && activeCallVideo && callScreen != null
@@ -517,6 +525,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             // another in-app tab is selected so incoming calls can still be surfaced.
             // Android background delivery after the process is stopped requires push (FCM).
             stopFallbackRefresh()
+            introGreetingGeneration++
+            stopIntroGreeting()
         }
     }
 
@@ -1354,6 +1364,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var ringtone: android.media.Ringtone? = null
 
     private fun showIncomingCall(id: String, video: Boolean, callerName: String) {
+        introGreetingGeneration++
+        stopIntroGreeting()
         hideIncomingCall(null)
         incomingCallId = id
         val view = KumarIncomingCallView(ctx, callerName, video,
@@ -1494,6 +1506,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun startCall(video: Boolean) {
+        introGreetingGeneration++
+        stopIntroGreeting()
         if (activeCallId != null || outgoingView != null) { toast("Звонок уже активен."); return }
         if (socket == null) { connectRealtime(); toast("Подключаю канал. Повтори вызов через секунду."); return }
         val permissions = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)

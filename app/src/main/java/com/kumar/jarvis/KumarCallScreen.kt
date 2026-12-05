@@ -337,6 +337,9 @@ class KumarCallScreen(
     /** Keep the local camera preview within the call card, including compact PiP mode. */
     fun setCompactMode(compact: Boolean) {
         compactMode = compact
+        // A preview dragged in full screen must not end up outside the small window.
+        localFrame.translationX = 0f
+        localFrame.translationY = 0f
         if (::topOverlay.isInitialized) topOverlay.visibility = if (compact) View.GONE else View.VISIBLE
         if (::bottomOverlay.isInitialized) bottomOverlay.visibility = if (compact) View.GONE else View.VISIBLE
         val lp = localFrame.layoutParams as? LayoutParams ?: return
