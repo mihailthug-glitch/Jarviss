@@ -578,7 +578,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setTypeface(null, Typeface.BOLD)
             setTextColor(pal.onAccent)
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
-            setOnClickListener { showProfile() }
+            setOnClickListener { onOpenProfile?.invoke() }
         }
         if (MessengerPrefs.p(ctx).getBoolean("animated_avatar", true)) {
             val pulse = ObjectAnimator.ofFloat(avatar, View.ALPHA, 0.72f, 1f).apply {
@@ -2073,9 +2073,44 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         fallbackRunnable = null
     }
 
-    private fun showProfile() {
+    /** Opens the bottom "Профиль" tab; set by MainActivity. */
+    var onOpenProfile: (() -> Unit)? = null
+    private var profileColumn: LinearLayout? = null
+    private var profileRoot: ScrollView? = null
+    private var profileLoaded = false
+    private var profileGeneration = 0
+
+    fun profilePage(): View = profileRoot ?: ScrollView(ctx).apply {
+        isFillViewport = true
+        val column = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(16), dp(14), dp(20))
+        }
+        addView(column)
+        profileColumn = column
+        profileRoot = this
+    }
+
+    private fun profileMessage(text: String, retry: Boolean) {
+        val column = profileColumn ?: return
+        column.removeAllViews()
+        column.addView(tv(text, 14f, pal.muted).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(80), dp(16), dp(16)) })
+        if (retry) column.addView(Glass.pillButton(ctx, "Повторить", true) { loadProfile() },
+            LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+    }
+
+    fun loadProfile() {
+        val column = profileColumn ?: return
+        profileRoot?.setBackgroundColor(pal.bg)
+        // Keep the old card on screen while refreshing, so the page does not blink.
+        if (!profileLoaded) profileMessage("Загружаю профиль…", false)
+        val generation = ++profileGeneration
         apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
-            if (error != null) { toast(error); return@apiRequest }
+            if (generation != profileGeneration) return@apiRequest
+            if (error != null) {
+                if (profileLoaded) toast(error) else profileMessage(error, true)
+                return@apiRequest
+            }
             val user = data?.optJSONObject("user") ?: JSONObject()
             val name = user.optString("name", "Пользователь")
             val username = user.optString("username").ifBlank { "не задан" }
@@ -2145,7 +2180,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 setOnClickListener {
                     apiRequest(JSONObject().put("action", "profile_music_update").put("remove", true)) { _, err ->
-                        if (err != null) toast(err) else { toast("Музыка профиля удалена."); showProfile() }
+                        if (err != null) toast(err) else { toast("Музыка профиля удалена."); loadProfile() }
                     }
                 }
             })
@@ -2153,9 +2188,24 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(8), 0, 0)
             })
-            dialog().setTitle("ТВОЙ KUMAR PROFILE").setView(card)
-                .setPositiveButton("РЕДАКТИРОВАТЬ") { _, _ -> showEditProfile(user) }
-                .setNegativeButton("ЗАКРЫТЬ", null).show()
+            avatar.contentDescription = "Сменить аватарку"
+            avatar.setOnClickListener {
+                try { (ctx as? Activity)?.startActivityForResult(
+                    Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQUEST_PICK_PROFILE_IMAGE
+                ) } catch (_: Exception) { toast("Не удалось открыть выбор изображения.") }
+            }
+            Glass.pressable(avatar)
+            column.removeAllViews()
+            column.addView(tv("МОЙ ПРОФИЛЬ", 18f, pal.text, true).apply { setPadding(dp(4), 0, 0, dp(12)) })
+            column.addView(card, LinearLayout.LayoutParams(-1, -2))
+            column.addView(Glass.pillButton(ctx, "Редактировать профиль", true) { showEditProfile(user) },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            if (id != "—") column.addView(Glass.pillButton(ctx, "Поделиться Kumar ID", true) {
+                val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Мой Kumar ID: $id")
+                try { ctx.startActivity(Intent.createChooser(share, "Поделиться")) } catch (_: Exception) { toast("Не удалось открыть отправку.") }
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            if (!profileLoaded) Glass.appear(card)
+            profileLoaded = true
         }
     }
 
@@ -2197,7 +2247,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val about = bio.text.toString().trim()
                 apiRequest(JSONObject().put("action", "profile_update")
                     .put("nickname", nick).put("bio", about)) { _, err ->
-                    if (err != null) toast(err) else { toast("Профиль обновлён."); showProfile(); build() }
+                    if (err != null) toast(err) else { toast("Профиль обновлён."); loadProfile(); build() }
                 }
             }.setNegativeButton("ОТМЕНА", null).show()
     }
@@ -2211,7 +2261,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val payload = JSONObject().put("action", "profile_update").put("avatar",
                 JSONObject().put("mime", "image/jpeg").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
             apiRequest(payload) { _, err ->
-                if (err != null) toast(err) else { toast("Аватарка обновлена."); showProfile(); build() }
+                if (err != null) toast(err) else { toast("Аватарка обновлена."); loadProfile(); build() }
             }
         }
     }
@@ -2308,7 +2358,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                                     .put("duration_ms", 5000)
                                     .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
                             apiRequest(payload) { _, err ->
-                                if (err != null) toast(err) else { toast("Музыкальное приветствие сохранено!"); showProfile() }
+                                if (err != null) toast(err) else { toast("Музыкальное приветствие сохранено!"); loadProfile() }
                             }
                         } catch (e: Exception) { toast("Не удалось сохранить аудио: " + (e.message ?: "ошибка")) }
                     }
