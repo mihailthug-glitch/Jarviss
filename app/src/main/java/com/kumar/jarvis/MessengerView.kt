@@ -234,6 +234,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         background = round(pal.panel, 20, pal.stroke)
         contentDescription = desc
         setOnClickListener { action() }
+        Glass.pressable(this)
     }
 
     init {
@@ -346,6 +347,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         // but the foreground call notification must still be able to end the session.
         if (activeCallId == null) unregisterCallActionReceiver()
         callService?.setCallUiListener(null)
+        introGreetingGeneration++
+        stopIntroGreeting()
         super.onDetachedFromWindow()
     }
 
@@ -412,7 +415,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         true
                     }
                     android.view.MotionEvent.ACTION_UP -> {
-                        if (!dragged) expandCallView()
+                        if (!dragged) expandCallView() else {
+                            // Snap the mini window to the nearest side.
+                            val right = (this@MessengerView.width - mini.width - dp(10)).coerceAtLeast(0).toFloat()
+                            val target = if (mini.x + mini.width / 2f < this@MessengerView.width / 2f) dp(10).toFloat() else right
+                            mini.animate().x(target).setDuration(200).start()
+                        }
                         true
                     }
                     android.view.MotionEvent.ACTION_CANCEL -> true
@@ -427,6 +435,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         miniCallHost = mini
         setCallImmersive(false)
         mini.bringToFront()
+        Glass.appear(mini, -12)
     }
 
     fun hasActiveVideoCall(): Boolean = activeCallId != null && activeCallVideo && callScreen != null
@@ -516,6 +525,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             // another in-app tab is selected so incoming calls can still be surfaced.
             // Android background delivery after the process is stopped requires push (FCM).
             stopFallbackRefresh()
+            introGreetingGeneration++
+            stopIntroGreeting()
         }
     }
 
@@ -928,6 +939,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         loadPeerKey()
         loadMessages(silent = false)
         loadPeerGreeting(conv)
+        Glass.appear(this, 16)
     }
 
     private fun buildChatScreen() {
@@ -1051,6 +1063,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun renderMessages() {
         val host = messagesHost ?: return
+        // Follow new messages only if the reader is already near the bottom.
+        val scroll = messagesScroll
+        val nearBottom = scroll == null || host.height - (scroll.scrollY + scroll.height) < dp(120)
+        val firstRender = host.childCount == 0
+        val last = messages.optJSONObject(messages.length() - 1)
+        val lastId = last?.optString("id").orEmpty()
+        val isNewLast = !firstRender && lastId.isNotBlank() && !messageViews.containsKey(lastId)
+        val ownNew = isNewLast && last != null && MessengerMessageModel.from(resolve(last)).mine
         host.removeAllViews()
         messageViews.clear()
         if (messages.length() == 0) {
@@ -1136,17 +1156,25 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 bottomMargin = dp(7)
             })
         }
-        messagesScroll?.post { messagesScroll?.fullScroll(View.FOCUS_DOWN) }
+        if (isNewLast) messageViews[lastId]?.let { Glass.appear(it) }
+        if (firstRender || nearBottom || ownNew) messagesScroll?.post {
+            val target = messagesScroll ?: return@post
+            // scrollTo instead of fullScroll so the message field keeps focus.
+            if (firstRender) target.scrollTo(0, host.height) else target.smoothScrollTo(0, host.height)
+        }
     }
+
+    private var sendingText = false
 
     private fun sendText() {
         val input = chatInput ?: return
         val text = input.text.toString().trim()
-        if (text.isEmpty()) return
-        input.isEnabled = false
+        if (text.isEmpty() || sendingText) return
+        // The field stays enabled so the keyboard does not close between messages.
+        sendingText = true
         sendPayload("text", text, null) { error ->
-            input.isEnabled = true
-            if (error == null) input.setText("")
+            sendingText = false
+            if (error == null && input.text.toString().trim() == text) input.setText("")
         }
     }
 
@@ -1336,6 +1364,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var ringtone: android.media.Ringtone? = null
 
     private fun showIncomingCall(id: String, video: Boolean, callerName: String) {
+        introGreetingGeneration++
+        stopIntroGreeting()
         hideIncomingCall(null)
         incomingCallId = id
         val view = KumarIncomingCallView(ctx, callerName, video,
@@ -1476,6 +1506,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun startCall(video: Boolean) {
+        introGreetingGeneration++
+        stopIntroGreeting()
         if (activeCallId != null || outgoingView != null) { toast("Звонок уже активен."); return }
         if (socket == null) { connectRealtime(); toast("Подключаю канал. Повтори вызов через секунду."); return }
         val permissions = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
@@ -2446,6 +2478,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         musicPanel = panel
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         panel.bringToFront()
+        Glass.appear(panel, 40, 260)
     }
 
     // ---- media in chat: photos, voice messages, call-back ----

@@ -42,6 +42,27 @@ object Glass {
         setStroke(dp(ctx, 1), rim)
     }
 
+    /** Soft "squish" while a finger is down; clicks keep working because the event is not consumed. */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    fun pressable(v: View) {
+        v.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.94f).scaleY(0.94f).alpha(0.85f).setDuration(80).start()
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                    view.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(160).start()
+            }
+            false
+        }
+    }
+
+    /** Fade and slide up, used when a screen, panel or new message appears. */
+    fun appear(v: View, offsetDp: Int = 12, duration: Long = 220) {
+        v.alpha = 0f
+        v.translationY = dp(v.context, offsetDp).toFloat()
+        v.animate().alpha(1f).translationY(0f).setDuration(duration)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+    }
+
     /** Red when on, dark glass when off; the system Switch keeps its behaviour. */
     fun styleSwitch(sw: Switch) {
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
@@ -67,6 +88,7 @@ object Glass {
         background = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(205, 18, 48), redDeep)).apply { cornerRadius = dp(ctx, 16).toFloat() }
         else GradientDrawable().apply { setColor(Color.argb(60, 255, 255, 255)); cornerRadius = dp(ctx, 16).toFloat() }
         setOnClickListener { click() }
+        pressable(this)
     }
 }
 
@@ -140,6 +162,7 @@ class GlassDialog private constructor(context: Context) : Dialog(context, androi
                 col.addView(row)
             }
             d.setContentView(col)
+            d.setOnShowListener { Glass.appear(col, 18) }
             d.setCancelable(cancelable)
             d.window?.apply {
                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))

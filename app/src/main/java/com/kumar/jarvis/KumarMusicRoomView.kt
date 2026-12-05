@@ -72,11 +72,15 @@ class KumarMusicRoomView(
     private val queueHost = LinearLayout(ctx)
     private val libraryHost = LinearLayout(ctx)
     private var closed = false
+    private val playButton by lazy { button("▶  ИГРАТЬ") {} }
+    private var queueSignature: String? = null
+    private var chatSignature: String? = null
+    private var refreshing = false
 
     private val refreshTask = object : Runnable {
         override fun run() {
             if (closed || roomId.isBlank()) return
-            command("state", refreshOnly = true)
+            if (!refreshing) command("state", refreshOnly = true)
             ui.postDelayed(this, 1000L)
         }
     }
@@ -114,7 +118,8 @@ class KumarMusicRoomView(
                 setStroke(dp(1), Color.rgb(130, 20, 44))
             }
         }
-        addView(root, LayoutParams(-1, -1))
+        // The whole panel scrolls, so queue and library are not squeezed on small screens.
+        addView(ScrollView(ctx).apply { isFillViewport = true; addView(root) }, LayoutParams(-1, -1))
         val header = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
         header.addView(label("♫  KUMAR MUSIC", 17f, Color.WHITE, true),
             LinearLayout.LayoutParams(0, dp(42), 1f))
@@ -148,7 +153,7 @@ class KumarMusicRoomView(
         }
         root.addView(externalPlayer, LinearLayout.LayoutParams(-1, dp(190)))
         val controls = LinearLayout(ctx).apply { gravity = Gravity.CENTER }
-        controls.addView(button("▶ / ⏸") {
+        controls.addView(playButton.apply { setOnClickListener {
             if (!isHost) toast("Воспроизведением управляет ведущий.")
             else if (currentExternal != null) {
                 val resume = !sharedPlaying
@@ -157,7 +162,7 @@ class KumarMusicRoomView(
                 externalPlayer.evaluateJavascript(if (resume) "window.kumarPlay && window.kumarPlay()" else "window.kumarPause && window.kumarPause()", null)
                 command(if (resume) "resume_external" else "pause_external")
             } else command(if (sharedPlaying) "pause" else "play")
-        })
+        } })
         controls.addView(button("⏭") { if (isHost) command("next") else toast("Следующий трек выбирает ведущий.") }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         controls.addView(button("↗ ФРАГМЕНТ") { shareFragment() }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         root.addView(controls)
@@ -177,12 +182,10 @@ class KumarMusicRoomView(
         root.addView(linkRow)
         root.addView(label("ОЧЕРЕДЬ", 10f, Color.rgb(235, 60, 90), true).apply { setPadding(0, dp(12), 0, dp(6)) })
         queueHost.orientation = LinearLayout.VERTICAL
-        root.addView(ScrollView(ctx).apply { isNestedScrollingEnabled = true; addView(queueHost) },
-            LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(queueHost, LinearLayout.LayoutParams(-1, -2))
         root.addView(label("БИБЛИОТЕКА ТРЕКОВ", 10f, Color.rgb(235, 60, 90), true).apply { setPadding(0, dp(12), 0, dp(6)) })
         libraryHost.orientation = LinearLayout.VERTICAL
-        root.addView(ScrollView(ctx).apply { isNestedScrollingEnabled = true; addView(libraryHost) },
-            LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(libraryHost, LinearLayout.LayoutParams(-1, -2))
     }
 
     fun refresh() {
@@ -246,7 +249,9 @@ class KumarMusicRoomView(
             val key = keys.next()
             body.put(key, extra.get(key))
         }
+        if (refreshOnly) refreshing = true
         api(body) { data, error ->
+            if (refreshOnly) refreshing = false
             if (error != null) {
                 if (!refreshOnly) toast(error)
                 return@api
@@ -259,6 +264,7 @@ class KumarMusicRoomView(
         val room = data?.optJSONObject("room") ?: return
         isHost = room.optBoolean("is_host")
         sharedPlaying = room.optBoolean("playing")
+        playButton.text = if (sharedPlaying) "⏸  ПАУЗА" else "▶  ИГРАТЬ"
         queue = room.optJSONArray("queue") ?: JSONArray()
         externalQueue = room.optJSONArray("external_queue") ?: JSONArray()
         roomChat = room.optJSONArray("chat") ?: JSONArray()
@@ -277,7 +283,7 @@ class KumarMusicRoomView(
             player.pause()
             externalPlayer.visibility = VISIBLE
             current.text = "♫  " + external.optString("title", external.optString("provider")) +
-                "\\n" + if (isHost) "Ты ведущий комнаты" else "Слушаешь вместе с комнатой"
+                "\n" + if (isHost) "Ты ведущий комнаты" else "Слушаешь вместе с комнатой"
             val playingNow = room.optBoolean("playing")
             if (externalPlaying != playingNow) {
                 externalPlaying = playingNow
@@ -354,6 +360,9 @@ class KumarMusicRoomView(
     }
 
     private fun renderQueue() {
+        val signature = "$queue|$externalQueue"
+        if (signature == queueSignature) return
+        queueSignature = signature
         queueHost.removeAllViews()
         if (queue.length() == 0 && externalQueue.length() == 0) queueHost.addView(label("Очередь пока пуста", 12f, Color.LTGRAY))
         for (i in 0 until queue.length()) {
@@ -379,6 +388,9 @@ class KumarMusicRoomView(
     }
 
     private fun renderChat() {
+        val signature = roomChat.toString()
+        if (signature == chatSignature) return
+        chatSignature = signature
         chatHost.removeAllViews()
         if (roomChat.length() == 0) {
             chatHost.addView(label("Пока нет ссылок. Отправь YouTube или SoundCloud.", 11f, Color.LTGRAY))
@@ -398,8 +410,13 @@ class KumarMusicRoomView(
     private fun sendMusicLink() {
         val link = linkInput.text?.toString()?.trim().orEmpty()
         if (link.isBlank()) return
-        command("send_link", JSONObject().put("url", link))
-        linkInput.setText("")
+        // Keep the link in the field if the server rejects it.
+        api(JSONObject().put("action", "send_link").put("room_id", roomId).put("url", link)) { data, error ->
+            if (error != null) toast(error) else {
+                if (linkInput.text?.toString()?.trim() == link) linkInput.setText("")
+                applyRoom(data)
+            }
+        }
     }
 
     private fun loadExternalPlayer(item: JSONObject, positionMs: Long) {
@@ -509,6 +526,7 @@ class KumarMusicRoomView(
             setStroke(dp(1), Color.rgb(135, 24, 48))
         }
         setOnClickListener { action() }
+        Glass.pressable(this)
     }
 
     private fun label(value: String, size: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
