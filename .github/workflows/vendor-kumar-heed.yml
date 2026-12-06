@@ -31,7 +31,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: /tmp/kumar-heed
 
-      - name: Vendor verified FP32 model and metadata into app assets
+      - name: Vendor verified TFLite model and metadata into app assets
         shell: bash
         run: |
           set -euo pipefail
@@ -44,7 +44,7 @@ jobs:
           cp "$MODEL" app/src/main/assets/kumar-heed/wake.tflite
           rm -f app/src/main/assets/kumar-heed/wake.onnx
           cp "$META" app/src/main/assets/kumar-heed/wake.json
-          test "$(stat -c%s app/src/main/assets/kumar-heed/wake.onnx)" -gt 100000
+          test "$(stat -c%s app/src/main/assets/kumar-heed/wake.tflite)" -gt 100000
 
       - name: Commit bundled model assets
         run: |
