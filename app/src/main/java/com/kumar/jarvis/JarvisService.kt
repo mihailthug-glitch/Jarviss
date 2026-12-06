@@ -718,20 +718,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         process(command)
     }
 
-    private fun isAgentActionFailure(result: String): Boolean {
-        val value = result.trim().lowercase().replace('ё', 'е')
-        // Action results are free-form Russian strings. Check failure markers anywhere,
-        // not only at the beginning, so explanatory prefixes cannot hide a failed action.
-        return listOf(
-            "ошибка", "действие не выполнено", "действие отклонено",
-            "не нашел", "не смог", "не удалось", "заблокировано",
-            "не установлен", "не установлено", "контакт не найден",
-            "сначала включи", "android не дал", "нет доступа",
-            "не поддерживает ссылку", "не открылся", "не открылась",
-            "нет фонарика", "не услышал текст"
-        ).any { value.contains(it) }
-    }
-
     private fun process(command: String) {
         val generation = ++taskGeneration
         busy = true
@@ -841,7 +827,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             if (generation != taskGeneration) return@execute
                             val action = actions.optJSONObject(index) ?: continue
                             val actionKey = action.toString()
-                            if (!executedActionKeys.add(actionKey)) {
+                            if (!executedActionKeys.add(AgentLoopGuard.actionKey(action))) {
                                 Bus.log("⛔ Agent Loop остановлен: Кумар повторил уже выполненное действие.")
                                 stopAgentLoop = true
                                 break
@@ -851,7 +837,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             history += "${action.optString("type")}: $result; "
                             overlayText = (overlayText + "\n→ " + result).trim()
                             if (phrase.isBlank()) AssistantCard.answer(this, result)
-                            if (isAgentActionFailure(result)) {
+                            if (AgentLoopGuard.isActionFailure(result)) {
                                 Bus.log("⛔ Agent Loop остановлен: действие не выполнено.")
                                 stopAgentLoop = true
                                 break
