@@ -111,10 +111,13 @@ class GlassDialog private constructor(context: Context) : Dialog(context, androi
         private var positive: Pair<CharSequence, ((DialogInterface, Int) -> Unit)?>? = null
         private var negative: Pair<CharSequence, ((DialogInterface, Int) -> Unit)?>? = null
         private var cancelable = true
+        private var bottomSheet = false
 
         fun setTitle(t: CharSequence?) = apply { title = t }
         fun setMessage(m: CharSequence?) = apply { message = m }
         fun setView(v: View?) = apply { custom = v }
+        /** Slide-up sheet anchored to the bottom edge instead of a centred dialog. */
+        fun bottom() = apply { bottomSheet = true }
         fun setCancelable(c: Boolean) = apply { cancelable = c }
         fun setItems(list: Array<out CharSequence>, l: ((DialogInterface, Int) -> Unit)?) = apply { items = list; itemListener = l }
         fun setPositiveButton(t: CharSequence, l: ((DialogInterface, Int) -> Unit)? = null) = apply { positive = t to l }
@@ -162,13 +165,17 @@ class GlassDialog private constructor(context: Context) : Dialog(context, androi
                 col.addView(row)
             }
             d.setContentView(col)
-            d.setOnShowListener { Glass.appear(col, 18) }
+            d.setOnShowListener { Glass.appear(col, if (bottomSheet) 60 else 18) }
             d.setCancelable(cancelable)
             d.window?.apply {
                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 setDimAmount(0.62f)
                 addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                setLayout((ctx.resources.displayMetrics.widthPixels * 0.9f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+                setLayout((ctx.resources.displayMetrics.widthPixels * (if (bottomSheet) 0.94f else 0.9f)).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+                if (bottomSheet) {
+                    setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                    attributes = attributes.apply { y = Glass.dp(ctx, 12) }
+                }
                 setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             }
             return d
