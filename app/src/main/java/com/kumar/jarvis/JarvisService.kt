@@ -719,13 +719,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun isAgentActionFailure(result: String): Boolean {
-        val value = result.trim().lowercase()
+        val value = result.trim().lowercase().replace('ё', 'е')
+        // Action results are free-form Russian strings. Check failure markers anywhere,
+        // not only at the beginning, so explanatory prefixes cannot hide a failed action.
         return listOf(
             "ошибка", "действие не выполнено", "действие отклонено",
-            "не нашёл", "не смог", "не удалось", "заблокировано",
+            "не нашел", "не смог", "не удалось", "заблокировано",
             "не установлен", "не установлено", "контакт не найден",
-            "сначала включи", "android не дал", "нет доступа"
-        ).any { value.startsWith(it) }
+            "сначала включи", "android не дал", "нет доступа",
+            "не поддерживает ссылку", "не открылся", "не открылась",
+            "нет фонарика", "не услышал текст"
+        ).any { value.contains(it) }
     }
 
     private fun process(command: String) {
