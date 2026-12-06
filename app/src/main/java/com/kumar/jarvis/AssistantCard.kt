@@ -197,7 +197,13 @@ object AssistantCard {
 
     /** Новая сессия: чистим окно и показываем «Слушаю». */
     fun listening(ctx: Context) { Hud.state("СЛУШАЮ", Color.rgb(111, 226, 244)); Hud.heard(""); Hud.answer(""); listeningCard(ctx) }
-    private fun listeningCard(ctx: Context) = show(ctx, Mode.LISTENING) { setText(userV, ""); setText(actionV, ""); setText(answerV, "") }
+    /** Окно не создаём, пока нет команды: оно появляется только когда Кумар думает/выполняет/отвечает. Уже открытое окно просто переводим в «Слушаю». */
+    private fun listeningCard(ctx: Context) = main.post {
+        if (root == null) return@post
+        main.removeCallbacks(hide)
+        setMode(Mode.LISTENING)
+        setText(userV, ""); setText(actionV, ""); setText(answerV, "")
+    }
 
     fun user(ctx: Context, text: String) = main.post {
         Hud.heard(text)

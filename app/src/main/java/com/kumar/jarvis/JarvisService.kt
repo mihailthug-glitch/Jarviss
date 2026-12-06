@@ -263,8 +263,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     .setUsage(C.USAGE_ASSISTANT)
                     .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
                     .build(),
-                true
+                false
             )
+            requestSpeechFocus()
             exo.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (isPlaying && !started && gen == speakGen) {
@@ -303,6 +304,31 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             streamPlayer = null
             if (gen == speakGen) say(text)
         }
+    }
+
+    private var speechFocus: android.media.AudioFocusRequest? = null
+
+    /** Фокус для голоса вручную: ExoPlayer умеет сам только для USAGE_MEDIA/GAME, а у нас USAGE_ASSISTANT. Музыка при этом приглушается. */
+    private fun requestSpeechFocus() {
+        try {
+            if (speechFocus != null) return
+            val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .build()
+            getSystemService(AudioManager::class.java).requestAudioFocus(req)
+            speechFocus = req
+        } catch (_: Exception) { }
+    }
+
+    private fun abandonSpeechFocus() {
+        val req = speechFocus ?: return
+        speechFocus = null
+        try { getSystemService(AudioManager::class.java).abandonAudioFocusRequest(req) } catch (_: Exception) { }
     }
 
     /** Complete a streamed phrase and drain the queue before returning to listening. */
@@ -498,6 +524,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun afterSpeech() = main.post {
         speaking = false
+        abandonSpeechFocus()
         stopBarge(); bargeRestarts = 0
         if (!busy) {
             armFollowUp()
@@ -703,6 +730,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             AssistantCard.error(this@JarvisService, msg)
                         }
                         return
+                    }
+                    if (awaiting && SystemClock.elapsedRealtime() > awaitingUntil + 4000L) {
+                        // Окно ожидания команды истекло: возвращаемся к режиму «жду слово Кумар».
+                        awaiting = false
+                        autoFollow = false
+                        Bubble.setState(idleState())
+                        AssistantCard.done(this@JarvisService, 300L)
                     }
                     val delay = when (error) {
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1800L
@@ -981,6 +1015,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        abandonSpeechFocus()
         taskGeneration++
         busy = false
         running = false
