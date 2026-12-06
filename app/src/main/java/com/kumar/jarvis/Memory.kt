@@ -184,10 +184,11 @@ object Memory {
     ): Boolean = synchronized(lock) {
         val searchable = values.toString()
         if (isSensitive(searchable)) return@synchronized false
+        val identity = identityField?.let { normalizeMemoryText(values.optString(it)) }
+        if (identityField != null && identity.isNullOrBlank()) return@synchronized false
         val value = load(ctx)
         val array = value.optJSONArray(key) ?: JSONArray()
         val items = (0 until array.length()).mapNotNull { array.optJSONObject(it) }.toMutableList()
-        val identity = identityField?.let { normalizeMemoryText(values.optString(it)) }
         val existing = if (identity.isNullOrBlank()) -1 else items.indexOfFirst {
             normalizeMemoryText(it.optString(identityField)) == identity
         }
@@ -204,7 +205,7 @@ object Memory {
 
     fun addFact(ctx: Context, fact: String): Boolean = synchronized(lock) {
         val cleaned = clean(fact.trim('.', ' '), 200)
-        if (cleaned.length < 3 || isSensitive(cleaned)) return false
+        if (cleaned.length < 3 || normalizeMemoryText(cleaned).isBlank() || isSensitive(cleaned)) return false
         val value = load(ctx)
         val array = value.optJSONArray("facts") ?: JSONArray()
         val items = (0 until array.length()).map { array.optString(it) }.toMutableList()
@@ -420,7 +421,7 @@ object Memory {
         val value = load(ctx)
         val q = normalizeMemoryText(query)
         var removed = 0
-        if (q.isEmpty() || q == "всё" || q == "все") {
+        if (query.isBlank() || q == "все") {
             arrayKeys.forEach { key ->
                 val array = value.optJSONArray(key) ?: JSONArray()
                 removed += array.length()
@@ -428,6 +429,8 @@ object Memory {
             }
             return if (save(ctx, value)) removed else -1
         }
+        // Punctuation-only input must never be interpreted as a request to erase everything.
+        if (q.isBlank()) return 0
 
         fun filterStrings(key: String) {
             val array = value.optJSONArray(key) ?: JSONArray()
