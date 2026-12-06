@@ -1,0 +1,111 @@
+# Kumar wake word model: Russian «Кумар».
+# Based on the public microWakeWord trainer schema.
+# Train on a Linux x86_64 machine; do not run this on the phone.
+model_name: ru_kumar
+wake_word: "Кумар"
+author: Kumar Project
+trained_languages: ["ru"]
+version: 1
+train_with_recordings: false
+
+target_phrases:
+  - Кумар
+  - Кумар!
+  - Кумар?
+
+training:
+  # First candidate: keep the run manageable, then scale after evaluation.
+  n_samples: 25000
+  n_samples_val: 5000
+
+voices:
+  primary:
+    base_url: https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU
+    models:
+      ru_RU-dmitri-medium: dmitri/medium
+      ru_RU-denis-medium: denis/medium
+      ru_RU-irina-medium: irina/medium
+      ru_RU-ruslan-medium: ruslan/medium
+
+negative_phrases:
+  # Direct phonetic confusables
+  - Комар
+  - Комары
+  - Комара
+  - Комару
+  - Комарик
+  - Комарина
+  - Кум
+  - Кума
+  - Кумыс
+  - Кумысный
+  - Куратор
+  - Кураторы
+  - Гумар
+  - Губар
+  - Кувар
+  - Куман
+  - Куран
+  - Куранты
+  - Кулинар
+  - Кулинария
+  # Common speech with similar consonants/vowels
+  - Куда
+  - Куда-то
+  - Купи
+  - Купил
+  - Купили
+  - Куда идти
+  - Куда едем
+  - Как дела
+  - Ну-ка
+  - Давай
+  - Привет
+  - Здравствуй
+  - Спасибо
+  - Пожалуйста
+  - Хорошо
+  - Конечно
+  # Other assistant names and commands
+  - Алиса
+  - Маруся
+  - Салют
+  - Джарвис
+  - Компьютер
+  - Стоп
+  - Хватит
+  - Начни
+  - Открой
+  - Включи
+  - Выключи
+  - Помоги
+  - Ответь
+  # English / mixed-language confusables likely in media
+  - Kumar
+  - Kumara
+  - Come on
+  - Come here
+  - You are
+  - Google
+  - Jarvis
+
+microwakeword:
+  architecture: mixednet
+  pointwise_filters: "64,64,64,64"
+  repeat_in_block: "1,1,1,1"
+  mixconv_kernel_sizes: "[5], [7,11], [9,15], [23]"
+  first_conv_filters: 32
+  first_conv_kernel_size: 5
+  stride: 3
+  spectrogram_length: 204
+  training_steps: 10000
+  batch_size: 128
+  learning_rate: 0.001
+  positive_class_weight: 1.5
+  negative_class_weight: 1.0
+  time_mask_max_size: 5
+  time_mask_count: 2
+  freq_mask_max_size: 5
+  freq_mask_count: 2
+  probability_cutoff: 0.9
+  sliding_window_size: 10
