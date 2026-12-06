@@ -5,22 +5,20 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Process
-import ai.onnxruntime.OnnxTensor
-import ai.onnxruntime.OrtEnvironment
-import ai.onnxruntime.OrtSession
 import org.json.JSONObject
+import org.tensorflow.lite.DataType
+import org.tensorflow.lite.Interpreter
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.nio.FloatBuffer
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.exp
 
 /**
- * On-device Heed ONNX detector. Audio is processed locally and never uploaded.
- * Bundled model assets are copied to private app storage on first use.
+ * On-device Heed LiteRT detector. The small TFLite model is bundled in the APK
+ * and copied into private app storage on first use. Audio never leaves device.
  */
 internal class KumarHeedEngine(
     private val context: Context,
@@ -30,13 +28,14 @@ internal class KumarHeedEngine(
     private val active = AtomicBoolean(false)
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var worker: Thread? = null
-    @Volatile private var session: OrtSession? = null
-    private var environment: OrtEnvironment? = null
+    @Volatile private var interpreter: Interpreter? = null
     private var preprocessor: HeedPreprocessor? = null
     private var threshold = DEFAULT_THRESHOLD
     private var consecutiveFrames = 2
     private var refractoryMs = 700L
     @Volatile private var lastTriggerAt = 0L
+    private val input = Array(1) { Array(40) { FloatArray(101) } }
+    private val output = Array(1) { FloatArray(1) }
 
     @Synchronized
     fun start() {
@@ -52,16 +51,22 @@ internal class KumarHeedEngine(
             consecutiveFrames = meta.optJSONObject("trigger")?.optInt("consecutive_frames", 2) ?: 2
             refractoryMs = ((meta.optJSONObject("trigger")?.optDouble("refractory_seconds", 0.7) ?: 0.7) * 1000).toLong()
 
-            val env = OrtEnvironment.getEnvironment()
-            val options = OrtSession.SessionOptions()
+            val options = Interpreter.Options().setNumThreads(2)
+            val tflite = Interpreter(model, options)
             try {
-                options.setIntraOpNumThreads(1)
-                options.setInterOpNumThreads(1)
-                environment = env
-                session = env.createSession(model.absolutePath, options)
-            } finally {
-                options.close()
+                val inputTensor = tflite.getInputTensor(0)
+                val outputTensor = tflite.getOutputTensor(0)
+                require(inputTensor.shape().contentEquals(intArrayOf(1, 40, 101))) {
+                    "Ожидается вход Heed [1, 40, 101], получено: ${inputTensor.shape().contentToString()}"
+                }
+                require(inputTensor.dataType() == DataType.FLOAT32) { "Вход Heed должен быть FLOAT32" }
+                require(outputTensor.dataType() == DataType.FLOAT32) { "Выход Heed должен быть FLOAT32" }
+                require(outputTensor.numElements() == 1) { "Ожидается один logit на выходе Heed" }
+            } catch (e: Throwable) {
+                tflite.close()
+                throw e
             }
+            interpreter = tflite
 
             val minBytes = AudioRecord.getMinBufferSize(
                 HeedPreprocessor.SAMPLE_RATE,
@@ -107,26 +112,13 @@ internal class KumarHeedEngine(
                         continue
                     }
                     val features = processor.features()
-                    val env = environment ?: break
-                    val currentSession = session ?: break
-                    val tensor = OnnxTensor.createTensor(
-                        env,
-                        FloatBuffer.wrap(features),
-                        longArrayOf(1, 40, 101)
-                    )
-                    val probability = try {
-                        currentSession.run(mapOf("mel" to tensor)).use { result ->
-                            val raw = result[0].value
-                            val logit = when (raw) {
-                                is Array<*> -> (raw[0] as FloatArray)[0]
-                                is FloatArray -> raw[0]
-                                else -> error("Неожиданный формат выхода ONNX: ${raw?.javaClass?.name}")
-                            }
-                            (1.0 / (1.0 + exp(-logit.toDouble()))).toFloat()
-                        }
-                    } finally {
-                        tensor.close()
+                    for (mel in 0 until 40) {
+                        System.arraycopy(features, mel * 101, input[0][mel], 0, 101)
                     }
+                    val currentInterpreter = interpreter ?: break
+                    currentInterpreter.run(input, output)
+                    val logit = output[0][0]
+                    val probability = (1.0 / (1.0 + exp(-logit.toDouble()))).toFloat()
                     if (probability > threshold) above++ else above = 0
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (above >= consecutiveFrames && now - lastTriggerAt >= refractoryMs) {
@@ -153,8 +145,8 @@ internal class KumarHeedEngine(
 
     @Synchronized
     private fun releaseResources() {
-        try { session?.close() } catch (_: Exception) { }
-        session = null
+        try { interpreter?.close() } catch (_: Exception) { }
+        interpreter = null
         preprocessor = null
     }
 
@@ -177,20 +169,21 @@ internal class KumarHeedEngine(
     companion object {
         private const val DEFAULT_THRESHOLD = 0.626f
         private const val CHUNK_SAMPLES = 1600 // 100 ms
-        private const val MODEL_SHA256 = "c1acbbe842b2e8f081b9748130e8fefe8f1d46dd5aa14345bbc38402fec90991"
+        private const val MODEL_SHA256 = "TFLITE_MODEL_SHA256"
         private const val META_SHA256 = "3a6471eb1d1bd9529a40bdcb617c235742f4a5693f133f49cc2e4251bb627066"
 
         @Synchronized
         fun installModel(context: Context): File {
             val dir = File(context.filesDir, "wakeword").apply { mkdirs() }
-            val model = File(dir, "wake.onnx")
+            val model = File(dir, "wake.tflite")
             val metadata = File(dir, "wake.json")
-            copyVerifiedAsset(context, "kumar-heed/wake.onnx", model, MODEL_SHA256)
+            copyVerifiedAsset(context, "kumar-heed/wake.tflite", model, MODEL_SHA256)
             copyVerifiedAsset(context, "kumar-heed/wake.json", metadata, META_SHA256)
             return model
         }
 
         private fun copyVerifiedAsset(context: Context, asset: String, target: File, expectedHash: String) {
+            require(expectedHash.length == 64) { "Хеш модели ещё не настроен: $asset" }
             if (target.isFile && sha256(target) == expectedHash) return
             val temp = File(target.parentFile, target.name + ".tmp")
             context.assets.open(asset).use { input ->
