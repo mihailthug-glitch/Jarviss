@@ -5,7 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -15,6 +18,7 @@ import android.os.Handler
 import android.os.SystemClock
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -41,11 +45,20 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_LISTEN = "com.kumar.jarvis.LISTEN"
         const val ACTION_CANCEL = "com.kumar.jarvis.CANCEL"
         @Volatile var running = false
-        private val WAKE = Regex("(кумар|кумер|кумор|kumar|kumaar)", RegexOption.IGNORE_CASE)
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newFixedThreadPool(2)
+    @Volatile private var screenInteractive = true
+    private var screenReceiverRegistered = false
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> pauseVoiceForScreenOff()
+                Intent.ACTION_SCREEN_ON -> resumeVoiceForScreenOn()
+            }
+        }
+    }
     private var rec: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -72,8 +85,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var lastPartialAt = 0L
     private var lastVoiceAt = 0L
     private var speechEndedAt = 0L
-    private val BARGE = Regex("(кумар|кумер|кумор|kumar).{0,14}(стоп|хватит|замолчи|тихо|отмена|заткнись|хорош)|^\\s*(стоп|хватит|замолчи|тихо)\\s*[.!]?\\s*$", RegexOption.IGNORE_CASE)
-
     private fun whisper() = Brain.prefs(this).getBoolean("whisper", false)
     private fun voiceVol() = if (whisper()) 0.3f else 1f
     private fun bargeEnabled() = Brain.prefs(this).getBoolean("barge_in", false)
@@ -86,7 +97,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             if (lastPartial.isNotBlank()) {
                 val lastActivity = maxOf(lastPartialAt, lastVoiceAt)
                 val gap = SystemClock.elapsedRealtime() - lastActivity
-                if (gap > (if (whisper()) 1100L else 850L)) {
+                if (gap > (if (whisper()) 1800L else 1400L)) {
                     try { r.stopListening() } catch (_: Exception) { }
                     return
                 }
@@ -113,7 +124,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     /** Пока Кумар говорит, слушаем «Кумар, стоп». */
     private fun startBarge() {
-        if (!running || !speaking || !bargeEnabled() || bargeRec != null) return
+        if (!running || !screenInteractive || !speaking || !bargeEnabled() || bargeRec != null) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
         if (bargeRestarts > 60) return
@@ -125,13 +136,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 val list = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return false
                 val heard = list.firstOrNull()?.trim().orEmpty()
                 if (heard.isBlank()) return false
-                if (BARGE.containsMatchIn(heard)) {
+                if (VoiceCommandText.isStopCommand(heard)) {
                     Bus.log("Перебил: «Кумар, стоп»")
                     stopBarge(); cancelAll(); return true
                 }
-                val wake = WAKE.find(heard)
-                if (wake != null) {
-                    val command = heard.substring(wake.range.last + 1).trim(' ', ',', '.', '!', '?', ':')
+                val command = VoiceCommandText.commandAfterWake(heard)
+                if (command != null) {
                     // Execute a new command only after a final result, never from a truncated partial transcript.
                     if (finalResult) {
                         Bus.log(if (command.isBlank()) "Перебил ответ словом активации" else "Перебил ответ новой командой: $command")
@@ -357,7 +367,31 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", false)
     private fun keepListening(): Boolean =
-        alwaysListen() || (awaiting && SystemClock.elapsedRealtime() < awaitingUntil)
+        screenInteractive && (alwaysListen() || (awaiting && SystemClock.elapsedRealtime() < awaitingUntil))
+
+    /** Ordinary SpeechRecognizer is not a low-power hotword engine: release the mic while the display is off. */
+    private fun pauseVoiceForScreenOff() {
+        screenInteractive = false
+        main.removeCallbacks(retryListening)
+        retryPending = false
+        main.removeCallbacks(silenceCheck)
+        stopBarge()
+        val active = rec
+        rec = null
+        listening = false
+        try { active?.cancel() } catch (_: Exception) { }
+        try { active?.destroy() } catch (_: Exception) { }
+        awaiting = false
+        followUp = false
+        unmuteBeeps()
+        Bubble.setState(idleState())
+        Bus.log("Экономия батареи: микрофон при выключенном экране приостановлен.")
+    }
+
+    private fun resumeVoiceForScreenOn() {
+        screenInteractive = true
+        if (running && alwaysListen()) scheduleListen(1200L)
+    }
 
     /** Глушим писк распознавателя (старт/конец прослушивания), но не трогаем звук, если играет музыка. */
     private fun muteBeeps() {
@@ -394,6 +428,22 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     override fun onCreate() {
         super.onCreate()
+        screenInteractive = getSystemService(PowerManager::class.java)?.isInteractive ?: true
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(screenStateReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        } catch (_: Exception) {
+            Bus.log("Не удалось включить энергосбережение экрана.")
+        }
         tts = TextToSpeech(this, this)
     }
 
@@ -420,11 +470,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             } else {
                 Bus.log("Мужской русский голос не найден в движке Android. Использую низкий тембр.")
             }
-            engine?.setPitch(0.78f)
+            engine?.setPitch(0.72f)
         } catch (e: Exception) {
             Bus.log("Не удалось выбрать мужской TTS: ${e.message}")
         }
-        tts?.setSpeechRate(0.96f)
+        tts?.setSpeechRate(0.92f)
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) { finishTtsSpeech() }
@@ -647,10 +697,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     }
                     val delay = when (error) {
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1800L
-                        SpeechRecognizer.ERROR_SERVER -> 1200L
-                        SpeechRecognizer.ERROR_AUDIO -> 1000L
-                        SpeechRecognizer.ERROR_CLIENT -> 800L
-                        else -> 450L
+                        SpeechRecognizer.ERROR_SERVER -> 2500L
+                        SpeechRecognizer.ERROR_AUDIO -> 1500L
+                        SpeechRecognizer.ERROR_CLIENT -> 1200L
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 4000L
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> if (alwaysListen()) 1100L else 450L
+                        else -> 900L
                     }
                     scheduleListen(delay)
                 }
@@ -672,9 +724,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                .putExtra("android.speech.extra.SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS", 1200L)
-                .putExtra("android.speech.extra.SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS", 900L)
+                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, !useNetworkRecognizerFallback)
+                .putExtra("android.speech.extra.SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS", 1700L)
+                .putExtra("android.speech.extra.SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS", 1300L)
             muteBeeps()
             instance.startListening(intent)
             listening = true
@@ -688,29 +740,32 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun handle(heard: List<String>) {
         if (!running) return
-        if (heard.isEmpty()) { scheduleListen(250L); return }
+        if (heard.isEmpty()) { scheduleListen(if (alwaysListen()) 900L else 250L); return }
         var command: String? = null
+        var wakeOnly = false
+        val candidates = heard.map { it.trim() }.filter { it.isNotBlank() }
         if (awaiting && SystemClock.elapsedRealtime() < awaitingUntil + 4000L) {
-            command = heard[0]
+            command = candidates.firstOrNull()
             awaiting = false
         } else {
             awaiting = false
-            for (h in heard) {
-                val match = WAKE.find(h) ?: continue
-                command = h.substring(match.range.last + 1).trim(' ', ',', '.', '!', '?', ':')
-                if (command.isEmpty()) {
-                    awaiting = true
-                    awaitingUntil = SystemClock.elapsedRealtime() + 8000L
-                    Bus.log("Услышал «Кумар», жду команду")
-                    AssistantCard.listening(this)
-                    Bubble.setState(Bubble.State.LISTENING)
-                    say("Слушаю")
-                    return
-                }
+            for (candidate in candidates) {
+                val extracted = VoiceCommandText.commandAfterWake(candidate) ?: continue
+                command = extracted
+                wakeOnly = extracted.isBlank()
                 break
             }
         }
-        if (command.isNullOrBlank()) { scheduleListen(250L); return }
+        if (wakeOnly) {
+            awaiting = true
+            awaitingUntil = SystemClock.elapsedRealtime() + 8000L
+            Bus.log("Услышал «Кумар», жду команду")
+            AssistantCard.listening(this)
+            Bubble.setState(Bubble.State.LISTENING)
+            say("Слушаю")
+            return
+        }
+        if (command.isNullOrBlank()) { scheduleListen(if (alwaysListen()) 900L else 250L); return }
         Bus.log("Команда: $command")
         AssistantCard.user(this, command)
         AssistantCard.thinking(this)
@@ -933,6 +988,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         rec?.let { old -> rec = null; try { old.destroy() } catch (_: Exception) { } }
         tts?.shutdown()
         worker.shutdownNow()
+        main.removeCallbacks(silenceCheck)
+        if (screenReceiverRegistered) {
+            try { unregisterReceiver(screenStateReceiver) } catch (_: Exception) { }
+            screenReceiverRegistered = false
+        }
         try { streamPlayer?.release() } catch (_: Exception) { }
         streamPlayer = null
         Bus.log("Кумар остановлен")

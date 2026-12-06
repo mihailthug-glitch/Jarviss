@@ -373,7 +373,7 @@ class MainActivity : Activity() {
             p.edit().putBoolean("share_screen_context", enabled).apply()
             log(if (enabled) "✅ Передача текста и снимков экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача экрана ВЫКЛЮЧЕНА.")
         }
-        addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Локальное распознавание, если Android поддерживает русский офлайн-пакет; иначе системный режим.", p.getBoolean("always_listen", false)) { enabled ->
+        addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Постоянное распознавание расходует заряд. Микрофон автоматически выключается при блокировке экрана; для максимальной экономии оставь режим выключенным и используй кнопку «Говорить».", p.getBoolean("always_listen", false)) { enabled ->
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 p.edit().putBoolean("always_listen", false).apply()
                 log("❌ Не включено: сначала разреши доступ к микрофону.")
@@ -405,7 +405,7 @@ class MainActivity : Activity() {
             if (enabled && !Settings.canDrawOverlays(this)) { p.edit().putBoolean("bubble_enabled", false).apply(); log("⚠️ Не включено: разреши показ поверх других окон."); openOverlaySettings() }
             else { p.edit().putBoolean("bubble_enabled", enabled).apply(); if (enabled && JarvisService.running) Bubble.show(this) else Bubble.hide(); log(if (enabled) "✅ Плавающая кнопка включена." else "⏸ Плавающая кнопка выключена.") }
         }
-        addSwitch(setup, "neural_voice", "Нейроголос", "Мужской голос с сервера; при сбое используется системный.", p.getBoolean("neural_voice", true)) { enabled ->
+        addSwitch(setup, "neural_voice", "Нейроголос", "Низкий мужской голос Дмитрий: спокойная подача и чуть замедленный темп; при сбое используется системный.", p.getBoolean("neural_voice", true)) { enabled ->
             p.edit().putBoolean("neural_voice", enabled).apply()
             log(if (enabled) "✅ Нейроголос включён (если сервер доступен)." else "⏸ Используется системный голос.")
         }
