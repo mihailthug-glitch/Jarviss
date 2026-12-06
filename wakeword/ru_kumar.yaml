@@ -26,6 +26,13 @@ voices:
       ru_RU-denis-medium: denis/medium
       ru_RU-irina-medium: irina/medium
       ru_RU-ruslan-medium: ruslan/medium
+  # English voices synthesize Latin-script near-matches such as "Kumar".
+  secondary:
+    base_url: https://huggingface.co/rhasspy/piper-voices/resolve/main
+    models:
+      en_US-amy-medium: en/en_US/amy/medium
+      en_US-john-medium: en/en_US/john/medium
+      en_GB-alan-medium: en/en_GB/alan/medium
 
 negative_phrases:
   # Direct phonetic confusables
