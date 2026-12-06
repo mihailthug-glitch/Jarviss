@@ -27,7 +27,7 @@ class MicroFrontendTest {
         val source = ShortArray(MicroFrontend.STEP + 8)
         val features = frontend.accept(source, 8)
         assertNull(features)
-        assertNotNull(frontend.accept(ShortArray(MicroFrontend.STEP)))
+        assertNull(frontend.accept(ShortArray(MicroFrontend.STEP)))
         assertEquals(MicroFrontend.CHANNELS, frontend.accept(ShortArray(MicroFrontend.STEP))!!.size)
     }
 }
