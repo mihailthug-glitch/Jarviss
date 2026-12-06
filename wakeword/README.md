@@ -36,9 +36,14 @@ and evaluated independently.
 
 ## Train the first candidate
 
-Use a Linux x86_64 machine with Python 3.9+, enough free disk space (reserve at
-least 15 GB), and preferably an NVIDIA GPU. Training is not intended for the
-Android phone or a low-memory free notebook.
+An interactive Google Colab notebook is included at
+[`train_kumar_colab.ipynb`](train_kumar_colab.ipynb). It downloads the trainer,
+uses this YAML and saves only the exported model and manifest to Google Drive.
+Select a GPU runtime if available and expect several hours of work.
+
+Alternatively, use a Linux x86_64 machine with Python 3.9+, enough free disk
+space (reserve at least 15 GB), and preferably an NVIDIA GPU. Training is not
+intended for the Android phone.
 
 ```bash
 git clone https://github.com/interkelstar/microwakeword-trainer.git
@@ -78,7 +83,8 @@ Implemented in this branch:
 Still required before enabling this in a release:
 
 1. Train and export `ru_kumar_mww.tflite` and validate its tensor shape and
-   quantization against this runtime. Install it at
+   quantization against this runtime. The runtime rejects non-streaming exports
+   and requires INT8 input `[1, 3, 40]` plus one UINT8 output. Install it at
    `filesDir/wakeword/ru_kumar_mww.tflite` (app-private storage).
 2. Add Python reference WAV fixtures and compare Kotlin feature rows and model
    scores with the trainer's reference implementation.
