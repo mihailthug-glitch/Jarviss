@@ -4,6 +4,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Process
+import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 import java.io.Closeable
 import java.io.File
@@ -47,10 +48,13 @@ internal class KumarWakeWordEngine(
                 val input = tflite.getInputTensor(0)
                 val output = tflite.getOutputTensor(0)
                 val shape = input.shape()
-                require(shape.size == 3 && shape[0] == 1 && shape[2] == MicroFrontend.CHANNELS) {
-                    "Неподдерживаемый вход модели: ${shape.contentToString()}"
+                require(shape.size == 3 && shape[0] == 1 && shape[1] == 3 && shape[2] == MicroFrontend.CHANNELS) {
+                    "Ожидается streaming-вход [1, 3, 40], получено: ${shape.contentToString()}"
                 }
-                require(output.numElements() == 1) { "Модель должна возвращать одну вероятность" }
+                require(input.dataType() == DataType.INT8) { "Вход модели должен быть INT8" }
+                require(output.dataType() == DataType.UINT8 && output.numElements() == 1) {
+                    "Выход модели должен быть одним UINT8 score"
+                }
                 val tensors = KumarMicroTensors(
                     stride = shape[1],
                     inputScale = input.quantizationParams().scale,
