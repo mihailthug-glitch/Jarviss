@@ -58,27 +58,33 @@ Do not commit generated training audio, model checkpoints, or downloaded voice
 models to the Android repository. Keep model artifacts versioned separately
 until licensing, hashes, size and Android compatibility have been checked.
 
-## Android integration gates
+## Runtime integration status
 
-Before this detector can replace the existing wake path:
+Implemented in this branch:
 
-1. Port the trainer-compatible micro-speech frontend to Android (16 kHz mono,
-   10 ms / 160-sample frames, 40 feature bins). Verify feature values against
-   Python reference vectors from the exact trainer version.
-2. Add a streaming TFLite runtime that preserves model state between frames,
-   consumes the configured stride, applies the JSON sliding-window average and
-   threshold, and resets state after a trigger.
-3. Add unit tests using identical WAV input and reference features/probabilities
-   from the Python implementation. Include silence, music, TV speech and
-   phonetic negatives such as «комар», «кума», «кумыс» and «куратор».
-4. Connect the detector to JarvisService: local wake detection only, then stop
-   the detector and start the existing SpeechRecognizer for the command.
-   Return to wake detection after command handling and TTS playback.
-5. Handle screen-off operation only while the microphone foreground service
-   was started from a permitted visible interaction. Pause for calls/audio
-   capture conflicts and stop cleanly when the user disables Kumar.
-6. Measure CPU, memory, latency, battery drain, false wakes/hour and missed
-   wakes on the actual Xiaomi 11T. Do not claim 24/7 reliability until tested.
+- `MicroFrontend.kt`: Kotlin port of the microWakeWord/TFLite Micro frontend.
+- `KumarWakeWordEngine.kt`: 16 kHz mono PCM capture, streaming LiteRT inference,
+  int8 quantization and sliding-window scoring. The detector stops before the
+  existing SpeechRecognizer starts, so the two components do not compete for
+  the microphone.
+- `JarvisService`: starts local detection when the model file exists; after a
+  wake it hands the microphone to the existing Russian SpeechRecognizer and
+  returns to local detection after the response. The previous behavior remains
+  the fallback while no model is installed.
+- Unit tests cover the frontend's 10 ms frame cadence and 40-feature output.
+
+Still required before enabling this in a release:
+
+1. Train and export `ru_kumar_mww.tflite` and validate its tensor shape and
+   quantization against this runtime. Install it at
+   `filesDir/wakeword/ru_kumar_mww.tflite` (app-private storage).
+2. Add Python reference WAV fixtures and compare Kotlin feature rows and model
+   scores with the trainer's reference implementation.
+3. Add phone-call/audio-capture arbitration and verify microphone recovery.
+4. Test on Xiaomi 11T: CPU, memory, latency, battery drain, false wakes/hour,
+   missed wakes, screen-off behavior and HyperOS background restrictions.
+5. Do not ship wake detection as enabled by default until the model and device
+   tests pass.
 
 ## Privacy and battery
 
