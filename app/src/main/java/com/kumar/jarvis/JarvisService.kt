@@ -821,30 +821,47 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         AssistantCard.answer(this, phrase)
                     }
                     val actions = response.optJSONArray("actions")
+                    val requestedActionCount = actions?.length() ?: 0
+                    var successfulActionCount = 0
                     if (actions != null) {
-                        if (actions.length() > 8) Bus.log("⚠️ Лишние действия ИИ отброшены (лимит 8).")
-                        for (index in 0 until minOf(actions.length(), 8)) {
-                            if (generation != taskGeneration) return@execute
-                            val action = actions.optJSONObject(index) ?: continue
-                            val actionKey = action.toString()
-                            if (!executedActionKeys.add(AgentLoopGuard.actionKey(action))) {
-                                Bus.log("⛔ Agent Loop остановлен: Кумар повторил уже выполненное действие.")
-                                stopAgentLoop = true
-                                break
-                            }
-                            val result = Actions.run(this, action)
-                            Bus.log("→ ${action.optString("type")}: $result")
-                            history += "${action.optString("type")}: $result; "
-                            overlayText = (overlayText + "\n→ " + result).trim()
-                            if (phrase.isBlank()) AssistantCard.answer(this, result)
-                            if (AgentLoopGuard.isActionFailure(result)) {
-                                Bus.log("⛔ Agent Loop остановлен: действие не выполнено.")
-                                stopAgentLoop = true
-                                break
+                        if (requestedActionCount > 8) {
+                            Bus.log("⛔ Agent Loop остановлен: модель вернула больше 8 действий за один шаг.")
+                            stopAgentLoop = true
+                        } else {
+                            for (index in 0 until requestedActionCount) {
+                                if (generation != taskGeneration) return@execute
+                                val action = actions.optJSONObject(index)
+                                if (action == null) {
+                                    Bus.log("⛔ Agent Loop остановлен: некорректное действие в плане.")
+                                    stopAgentLoop = true
+                                    break
+                                }
+                                if (!executedActionKeys.add(AgentLoopGuard.actionKey(action))) {
+                                    Bus.log("⛔ Agent Loop остановлен: Кумар повторил уже выполненное действие.")
+                                    stopAgentLoop = true
+                                    break
+                                }
+                                val result = Actions.run(this, action)
+                                Bus.log("→ ${action.optString("type")}: $result")
+                                history += "${action.optString("type")}: $result; "
+                                overlayText = (overlayText + "\n→ " + result).trim()
+                                if (phrase.isBlank()) AssistantCard.answer(this, result)
+                                if (AgentLoopGuard.isActionFailure(result)) {
+                                    Bus.log("⛔ Agent Loop остановлен: действие не выполнено.")
+                                    stopAgentLoop = true
+                                    break
+                                }
+                                successfulActionCount++
                             }
                         }
                     }
-                    if (stopAgentLoop || !response.optBoolean("continue", false)) break
+                    if (!AgentLoopGuard.shouldContinue(
+                            response.optBoolean("continue", false),
+                            requestedActionCount,
+                            successfulActionCount,
+                            stopAgentLoop
+                        )
+                    ) break
                 }
             } catch (e: Exception) {
                 if (generation == taskGeneration) {
