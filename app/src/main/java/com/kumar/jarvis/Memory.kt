@@ -314,7 +314,7 @@ object Memory {
         val safeFacts = (0 until facts.length()).map { facts.optString(it) }
             .filter { it.isNotBlank() && !isSensitive(it) }
         if (safeFacts.isNotEmpty()) {
-            sections.add("Факты:\\n" + safeFacts.takeLast(limitPerCategory.coerceIn(1, 10)).joinToString("\\n") { "• $it" })
+            sections.add("Факты:\n" + safeFacts.takeLast(limitPerCategory.coerceIn(1, 10)).joinToString("\n") { "• $it" })
         }
         fun appendObjects(key: String, title: String, fields: Array<String>) {
             val items = value.optJSONArray(key) ?: JSONArray()
@@ -322,14 +322,14 @@ object Memory {
                 val item = items.optJSONObject(index) ?: return@mapNotNull null
                 objectText(item, *fields).takeIf { it.isNotBlank() && !isSensitive(it) }?.let { "• $it" }
             }.takeLast(limitPerCategory.coerceIn(1, 10))
-            if (lines.isNotEmpty()) sections.add(title + ":\\n" + lines.joinToString("\\n"))
+            if (lines.isNotEmpty()) sections.add(title + ":\n" + lines.joinToString("\n"))
         }
         appendObjects("projects", "Проекты", arrayOf("name", "summary", "status"))
         appendObjects("episodes", "События", arrayOf("title", "detail"))
         appendObjects("knowledge", "Знания", arrayOf("topic", "content"))
         appendObjects("tasks", "Задачи", arrayOf("task", "status", "result"))
         if (sections.isEmpty()) "Память пуста."
-        else sections.joinToString("\\n\\n").take(2600)
+        else sections.joinToString("\n\n").take(2600)
     }
 
     /** Удаляет совпадающие записи во всех разделах; пустой запрос или «всё» очищает всю память. */
