@@ -39,6 +39,8 @@ object LocalCommands {
     }
 
     @Volatile var lastResult: String = ""
+    @Volatile private var lastAppLabel: String = ""
+    @Volatile private var lastAppAt: Long = 0L
 
     private class Pending(val until: Long, val run: () -> String)
     @Volatile private var pending: Pending? = null
@@ -255,6 +257,20 @@ object LocalCommands {
             }
         }
 
+        // --- YouTube: «включи там музыку кизару» после открытия Ютуба ---
+        val ytContext = t.contains("ютуб") || t.contains("youtube") ||
+            (lastAppLabel.contains("youtube", true) && System.currentTimeMillis() - lastAppAt < 90_000L)
+        if (ytContext) {
+            Regex("^(?:включи|поставь|запусти|вруби|воспроизведи|найди|поищи|покажи|включить)(?: там| мне)?(?: в ютубе| на ютубе| в ютуб| на ютуб| в youtube)?(?: музыку| песню| песни| трек| видео| клип| композицию)?(?: в ютубе| на ютубе| в ютуб| на ютуб| в youtube)? (.+)$")
+                .find(t)?.let { mt ->
+                    val q = mt.groupValues[1].replace(Regex("\\s*(?:в|на) (?:ютубе|ютуб|youtube)$"), "").trim()
+                    if (q.isNotBlank() && q != "ютуб" && q != "youtube") {
+                        val r = act(ctx, "open_url", "url" to "https://www.youtube.com/results?search_query=" + android.net.Uri.encode(q))
+                        return result(r, "Ищу на YouTube: $q")
+                    }
+                }
+        }
+
         // --- поиск ---
         Regex("^(найди|загугли|поищи|погугли|найти)( в гугле| в интернете| в google)? (.+)$").find(t)?.let { mt ->
             val q = mt.groupValues[3].trim()
@@ -268,6 +284,7 @@ object LocalCommands {
             if (app != null) {
                 val r = act(ctx, "open_app", "name" to name)
                 val label = app.loadLabel(ctx.packageManager).toString()
+                lastAppLabel = label; lastAppAt = System.currentTimeMillis()
                 return result(r, "Открываю $label")
             }
         }

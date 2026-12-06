@@ -39,6 +39,21 @@ class VoiceCommandTextTest {
         assertNull(VoiceCommandText.bestCommand(listOf("включи фонарик"), wakeRequired = true))
     }
 
+    @Test fun splitsCompoundCommands() {
+        assertEquals(listOf("включи Ютуб", "включи там музыку кизару"),
+            VoiceCommandText.splitCommands("включи Ютуб и включи там музыку кизару"))
+        assertEquals(listOf("открой телеграм", "поставь таймер на 5 минут"),
+            VoiceCommandText.splitCommands("открой телеграм, а потом поставь таймер на 5 минут"))
+        assertEquals(listOf("включи Ютуб", "найди кизару"),
+            VoiceCommandText.splitCommands("включи Ютуб и потом найди кизару"))
+    }
+
+    @Test fun doesNotSplitInsideOneCommand() {
+        assertEquals(listOf("найди кошки и собаки"), VoiceCommandText.splitCommands("найди кошки и собаки"))
+        assertEquals(listOf("напиши маме привет и позвони мне"), VoiceCommandText.splitCommands("напиши маме привет и позвони мне"))
+        assertEquals(listOf("включи фонарик"), VoiceCommandText.splitCommands("включи фонарик"))
+    }
+
     @Test fun recognizesStopPhrases() {
         assertTrue(VoiceCommandText.isStopCommand("Кумар, стоп!"))
         assertTrue(VoiceCommandText.isStopCommand("хватит"))

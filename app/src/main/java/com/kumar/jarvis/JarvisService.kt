@@ -70,6 +70,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     @Volatile private var taskGeneration = 0
     private var audioMon: AudioDeviceMonitor? = null
     private var followUp = false
+    /** Окно «слушаю дальше» после выполненной команды: тишина в нём — не ошибка. */
+    @Volatile private var autoFollow = false
     private var awaitingUntil = 0L
     private var beepsMuted = false
     private var retriedOnce = false
@@ -489,7 +491,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (followUp) {
             followUp = false
             awaiting = true
-            awaitingUntil = SystemClock.elapsedRealtime() + 6000L
+            awaitingUntil = SystemClock.elapsedRealtime() + (if (autoFollow) 8000L else 6000L)
+            retriedOnce = false
         }
     }
 
@@ -682,6 +685,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         if (transient && !retriedOnce && awaiting) {
                             retriedOnce = true
                             scheduleListen(900L)
+                        } else if (autoFollow && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                            // Окно после команды истекло тихо: без сообщения об ошибке.
+                            autoFollow = false
+                            awaiting = false
+                            unmuteBeeps()
+                            endSession(300L)
                         } else {
                             val msg = when (error) {
                                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Не расслышал. Нажми и скажи ещё раз."
@@ -745,6 +754,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         val directMode = awaiting && SystemClock.elapsedRealtime() < awaitingUntil + 4000L
         val command = VoiceCommandText.bestCommand(candidates, wakeRequired = !directMode)
         awaiting = false
+        autoFollow = false
         val wakeOnly = command != null && command.isBlank()
         if (wakeOnly) {
             awaiting = true
@@ -763,16 +773,22 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         process(command)
     }
 
-    private fun process(command: String) {
+    private fun process(fullCommand: String) {
         val generation = ++taskGeneration
         busy = true
         worker.execute {
             var history = ""
             var asked = false
             var stopAgentLoop = false
+            var stoppedByUser = false
             val executedActionKeys = HashSet<String>()
             try {
+                // «Включи Ютуб и включи там музыку» — это две команды: выполняем по очереди.
+                val parts = VoiceCommandText.splitCommands(fullCommand)
+                if (parts.size > 1) Bus.log("Составная команда: ${parts.joinToString(" → ")}")
+                parts@ for ((partIndex, command) in parts.withIndex()) {
                 if (generation != taskGeneration) return@execute
+                if (partIndex > 0) Thread.sleep(1800) // даём предыдущему приложению открыться
                 val local = try { LocalCommands.tryHandle(this, command) }
                 catch (e: Exception) { Bus.log("Локальная команда: ${e.message}"); null }
                 if (generation != taskGeneration) return@execute
@@ -781,10 +797,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         Bus.log("Кумар: $local")
                         say(local)
                         if (local.trim().endsWith("?")) asked = true
-                    }
+                    } else if (VoiceCommandText.isStopCommand(command)) stoppedByUser = true
                     val shown = if (local.isNotBlank()) local else LocalCommands.lastResult
                     if (shown.isNotBlank()) AssistantCard.answer(this, shown)
-                    return@execute
+                    history += "$command: ${LocalCommands.lastResult.ifBlank { "выполнено" }}; "
+                    continue@parts
                 }
                 for (step in 0 until 6) {
                     if (generation != taskGeneration) break
@@ -914,6 +931,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         )
                     ) break
                 }
+                if (stopAgentLoop) break@parts
+                }
             } catch (e: Exception) {
                 if (generation == taskGeneration) {
                     Bus.log("Ошибка: ${e.message}")
@@ -924,7 +943,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             } finally {
                 if (generation == taskGeneration) {
                     busy = false
-                    followUp = asked
+                    // После команды слушаем дальше без слова «Кумар» (кроме «стоп» и пустого ответа при ошибке).
+                    autoFollow = !asked && !stoppedByUser
+                    followUp = asked || autoFollow
                     main.post {
                         if (generation != taskGeneration) return@post
                         if (!speaking) {

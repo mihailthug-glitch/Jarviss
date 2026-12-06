@@ -48,4 +48,27 @@ internal object VoiceCommandText {
     }
 
     fun isStopCommand(hypothesis: String): Boolean = stopPattern.matches(hypothesis.trim())
+
+    private const val VERBS = "открой|открыть|включи|включить|запусти|запустить|поставь|поставить|найди|поищи|загугли|погугли|" +
+        "позвони|набери|вызови|выключи|выключить|прокрути|листай|пролистай|увеличь|прибавь|убавь|уменьши|сделай|нажми|" +
+        "вруби|воспроизведи|покажи|зайди|перейди|вернись|закрой|пауза|дальше|громче|тише|домой|назад|играй|продолжи"
+    private val splitPattern = Regex(
+        """\s*[,;]?\s+(?:а\s+)?(?:(?:и\s+)?(?:потом|затем|после\s+этого)|и)\s+(?=(?:$VERBS)(?![\p{L}\p{N}]))""",
+        RegexOption.IGNORE_CASE
+    )
+    /** В тексте сообщения «и» делить нельзя: «напиши маме привет и позвони» остаётся одной командой. */
+    private val noSplitPrefix = Regex("""^\s*(?:напиши|отправь|пошли|скажи|запомни|запиши|забудь)(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Делит «включи Ютуб и включи там музыку» на отдельные команды. Делим только перед новым
+     * глаголом-командой, чтобы «найди кошки и собаки» осталось целым.
+     */
+    fun splitCommands(command: String): List<String> {
+        val text = command.trim()
+        if (text.isBlank() || noSplitPrefix.containsMatchIn(text)) return listOf(text)
+        val parts = text.split(splitPattern)
+            .map { it.trim().trim(',', '.', ';', '!', '?').trim() }
+            .filter { it.isNotBlank() }
+        return if (parts.isEmpty()) listOf(text) else parts.take(4)
+    }
 }
