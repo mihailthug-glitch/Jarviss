@@ -146,7 +146,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (finalResult) {
                         Bus.log(if (command.isBlank()) "Перебил ответ словом активации" else "Перебил ответ новой командой: $command")
                         interruptSpeechForCommand()
-                        handle(listOf(heard))
+                        handle(candidates)
                         return true
                     }
                 }
