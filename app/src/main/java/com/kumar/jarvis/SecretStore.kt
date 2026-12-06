@@ -39,8 +39,10 @@ object SecretStore {
 
     fun get(ctx: Context, field: String = FIELD): String {
         val p = ctx.getSharedPreferences("kumar", Context.MODE_PRIVATE)
-        val raw = p.getString(field, null) ?: return ""
         return try {
+            // Include the preference read itself: a wrong stored value type can throw
+            // ClassCastException before decryption even starts.
+            val raw = p.getString(field, null) ?: return ""
             val b = Base64.decode(raw, Base64.NO_WRAP)
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b.copyOfRange(0, 12)))
