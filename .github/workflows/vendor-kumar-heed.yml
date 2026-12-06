@@ -27,7 +27,7 @@ jobs:
         with:
           name: kumar-heed-candidate
           repository: ${{ github.repository }}
-          run-id: 47715261709
+          run-id: 47717583745
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: /tmp/kumar-heed
 
@@ -35,13 +35,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          MODEL="$(find /tmp/kumar-heed -type f -name wake.onnx -print -quit)"
+          MODEL="$(find /tmp/kumar-heed -type f -name wake.tflite -print -quit)"
           META="$(find /tmp/kumar-heed -type f -name wake.json -print -quit)"
           test -n "$MODEL" && test -n "$META"
-          echo "c1acbbe842b2e8f081b9748130e8fefe8f1d46dd5aa14345bbc38402fec90991  $MODEL" | sha256sum -c -
-          echo "3a6471eb1d1bd9529a40bdcb617c235742f4a5693f133f49cc2e4251bb627066  $META" | sha256sum -c -
+          echo "87a4433ba3ff8ea1990d7401227041fb215a1f80e6850919def3eb5eca64c841  $MODEL" | sha256sum -c -
+          echo "113903c1d42b5ae7a1f0a81e84ad38f4608bb18dfb9df1040fc523fa70707329  $META" | sha256sum -c -
           mkdir -p app/src/main/assets/kumar-heed
-          cp "$MODEL" app/src/main/assets/kumar-heed/wake.onnx
+          cp "$MODEL" app/src/main/assets/kumar-heed/wake.tflite
+          rm -f app/src/main/assets/kumar-heed/wake.onnx
           cp "$META" app/src/main/assets/kumar-heed/wake.json
           test "$(stat -c%s app/src/main/assets/kumar-heed/wake.onnx)" -gt 100000
 
@@ -49,7 +50,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add app/src/main/assets/kumar-heed/wake.onnx app/src/main/assets/kumar-heed/wake.json
+          git add -A app/src/main/assets/kumar-heed/
           if ! git diff --cached --quiet; then
             git commit -m "Bundle verified Kumar Heed wake-word model"
             git push origin HEAD:${{ github.ref_name }}
