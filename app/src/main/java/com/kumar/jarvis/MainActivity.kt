@@ -320,7 +320,7 @@ class MainActivity : Activity() {
         add(hero, helperRow, 10)
         val serviceState = label("Проверка состояния…", 12f, muted).apply { tag = "service_state"; gravity = Gravity.CENTER }
         add(hero, serviceState, 12)
-        add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на HTTPS-сервер. Текст экрана передаётся только после отдельного включения этой функции.", 10.5f, muted).apply { gravity = Gravity.CENTER }, 16)
+        add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на HTTPS-сервер. Текст и снимок экрана передаются только после отдельного включения этой функции.", 10.5f, muted).apply { gravity = Gravity.CENTER }, 16)
         add(root, hero, 8)
         val controls = LinearLayout(this) // kept as an empty anchor for showPanel()
         add(root, controls, 0)
