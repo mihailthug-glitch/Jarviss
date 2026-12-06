@@ -226,6 +226,119 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         setTextColor(color)
         if (bold) setTypeface(null, Typeface.BOLD)
     }
+    /** Flat vector icon button without a frame: the minimal look used in headers and the composer. */
+    private fun flatIcon(res: Int, desc: String, tint: Int = pal.text, action: () -> Unit) = ImageView(ctx).apply {
+        setImageResource(res)
+        setColorFilter(tint)
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        contentDescription = desc
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(Color.argb(50, 255, 255, 255)), null,
+            GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) })
+        setOnClickListener { action() }
+    }
+
+    private var actionButton: ImageView? = null
+
+    /** One smart button: microphone while the field is empty, send when there is text, stop while recording. */
+    private fun refreshActionButton() {
+        val b = actionButton ?: return
+        val hasText = chatInput?.text?.toString()?.isNotBlank() == true
+        val recording = recorder != null
+        b.setImageResource(when { recording -> R.drawable.ic_stop; hasText -> R.drawable.ic_send; else -> R.drawable.ic_mic })
+        val filled = recording || hasText
+        b.setColorFilter(if (filled) pal.onAccent else pal.muted)
+        b.background = if (filled) round(if (recording) Color.rgb(224, 18, 49) else pal.accent, 24) else null
+        b.setPadding(dp(11), dp(11), dp(11), dp(11))
+        b.contentDescription = when { recording -> "Остановить и отправить"; hasText -> "Отправить сообщение"; else -> "Записать голосовое" }
+    }
+
+    private fun isPinned(id: String) = MessengerPrefs.p(ctx).getStringSet("pinned", emptySet())?.contains(id) == true
+    private fun togglePin(id: String) {
+        val set = (MessengerPrefs.p(ctx).getStringSet("pinned", emptySet()) ?: emptySet()).toMutableSet()
+        if (!set.add(id)) set.remove(id)
+        MessengerPrefs.p(ctx).edit().putStringSet("pinned", set).apply()
+        renderList()
+    }
+
+    private fun showConvMenu(conv: JSONObject) {
+        val id = conv.optString("id")
+        val labels = arrayOf("Открыть чат", if (isPinned(id)) "Открепить" else "Закрепить")
+        dialog().bottom().setTitle(conv.optString("title", "Чат")).setItems(labels) { _, i ->
+            if (i == 0) openConversation(conv) else togglePin(id)
+        }.show()
+    }
+
+    private fun dayLabel(seconds: Double): String {
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = (seconds * 1000).toLong() }
+        val now = java.util.Calendar.getInstance()
+        fun same(a: java.util.Calendar, b: java.util.Calendar) =
+            a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR) && a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR)
+        if (same(cal, now)) return "Сегодня"
+        now.add(java.util.Calendar.DAY_OF_YEAR, -1)
+        if (same(cal, now)) return "Вчера"
+        return SimpleDateFormat("d MMMM", Locale.getDefault()).format(cal.time)
+    }
+
+    private fun showChatMenu() {
+        val dm = isDm()
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+        fun item(label: String, run: () -> Unit) { labels += label; actions += run }
+        if (dm) item("Профиль собеседника") { showUserProfile(peerId()) } else item("О группе") { showConversationInfo() }
+        item("Поиск по чату") { showChatSearch() }
+        item("Kumar Music") { showMusicRoomForCurrentChat() }
+        item(when {
+            !dm -> "Защита чата"
+            peerKeyState == E2ee.Pin.CHANGED -> "Ключ изменился: проверить"
+            peerKey.isNotBlank() -> "Защита чата: шифрование включено"
+            else -> "Защита чата"
+        }) { showSecurityMenu() }
+        dialog().bottom().setItems(labels.toTypedArray()) { _, i -> actions[i]() }.show()
+    }
+
+    // ---- profile of another user, same card as the bottom "Профиль" tab ----
+    private var peerProfileOverlay: FrameLayout? = null
+
+    private fun closeUserProfile() {
+        peerProfileOverlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        peerProfileOverlay = null
+    }
+
+    private fun showUserProfile(userId: Long) {
+        if (userId == 0L) return
+        closeUserProfile()
+        val overlay = FrameLayout(ctx).apply { setBackgroundColor(pal.bg); isClickable = true }
+        val column = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(20)) }
+        overlay.addView(ScrollView(ctx).apply { isFillViewport = true; addView(column) }, FrameLayout.LayoutParams(-1, -1))
+        val header = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(flatIcon(R.drawable.ic_back, "Назад") { closeUserProfile() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        header.addView(tv("Профиль", 18f, pal.text, true).apply { setPadding(dp(6), 0, 0, 0) })
+        column.addView(header)
+        column.addView(tv("Загружаю профиль…", 14f, pal.muted).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(80), dp(16), dp(16)) })
+        peerProfileOverlay = overlay
+        addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        overlay.bringToFront()
+        Glass.appear(overlay, 24)
+        apiRequest(JSONObject().put("view", true).put("section", "profile").put("user_id", userId)) { data, error ->
+            if (peerProfileOverlay !== overlay) return@apiRequest
+            column.removeAllViews()
+            column.addView(header)
+            if (error != null) {
+                column.addView(tv(error, 14f, pal.muted).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(60), dp(16), dp(16)) })
+                column.addView(Glass.pillButton(ctx, "Повторить", true) { showUserProfile(userId) }, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+                return@apiRequest
+            }
+            val user = data?.optJSONObject("user") ?: JSONObject()
+            column.addView(profileCard(user, false), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            val inThisChat = activeConversation?.optJSONObject("peer")?.optLong("id", 0L) == userId
+            column.addView(Glass.pillButton(ctx, if (inThisChat) "Вернуться в чат" else "Написать", true) {
+                closeUserProfile()
+                if (!inThisChat) openDm(userId)
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        }
+    }
+
     private fun iconButton(symbol: String, desc: String, action: () -> Unit) = TextView(ctx).apply {
         text = symbol
         textSize = 18f
@@ -356,6 +469,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Back first collapses an active call, then returns from a chat to the conversation list. */
     fun handleBackPressed(): Boolean {
+        if (peerProfileOverlay != null) { closeUserProfile(); return true }
+        if (activeConvId == null && searchBox?.visibility == View.VISIBLE) { toggleSearch(); return true }
         if (musicPanel != null) {
             musicPanel?.closePanel()
             return true
@@ -541,6 +656,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val persistentMusic = musicPanel
         persistentMini?.let { (it.parent as? ViewGroup)?.removeView(it) }
         persistentMusic?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        val persistentPeer = peerProfileOverlay
+        persistentPeer?.let { (it.parent as? ViewGroup)?.removeView(it) }
         removeAllViews()
         setBackgroundColor(pal.bg)
         if (activeConvId == null) buildHomeScreen() else buildChatScreen()
@@ -561,6 +678,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 panel.bringToFront()
             }
         }
+        persistentPeer?.let { overlay ->
+            if (peerProfileOverlay != null) {
+                addView(overlay, LayoutParams(-1, -1))
+                overlay.bringToFront()
+            }
+        }
     }
 
     private fun buildHomeScreen() {
@@ -568,37 +691,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         addView(col, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val top = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(6))
+            setPadding(dp(18), dp(12), dp(8), dp(2))
         }
-        val initial = (Brain.prefs(ctx).getString("profile_name", "") ?: "").trim().take(1).ifBlank { "K" }.uppercase()
-        val avatar = TextView(ctx).apply {
-            text = initial
-            gravity = Gravity.CENTER
-            textSize = 16f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(pal.onAccent)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
-            setOnClickListener { onOpenProfile?.invoke() }
-        }
-        if (MessengerPrefs.p(ctx).getBoolean("animated_avatar", true)) {
-            val pulse = ObjectAnimator.ofFloat(avatar, View.ALPHA, 0.72f, 1f).apply {
-                duration = 1100L; repeatCount = ObjectAnimator.INFINITE; repeatMode = ObjectAnimator.REVERSE
-                interpolator = AccelerateDecelerateInterpolator()
-            }
-            avatar.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) { if (!pulse.isStarted) pulse.start() }
-                override fun onViewDetachedFromWindow(v: View) { pulse.cancel() }
-            })
-        }
-        top.addView(avatar, LinearLayout.LayoutParams(dp(40), dp(40)))
-        val title = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
-        title.addView(tv("KUMAR MESSENGER", 15f, pal.text, true))
-        title.addView(tv("единое пространство Kumar", 10f, pal.muted))
-        top.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val sz = dp(40)
-        top.addView(iconButton("⌕", "Поиск чатов") { toggleSearch() }, LinearLayout.LayoutParams(sz, sz).apply { leftMargin = dp(6) })
-        top.addView(iconButton("＋", "Новый чат") { showNewChat() }, LinearLayout.LayoutParams(sz, sz).apply { leftMargin = dp(6) })
-        top.addView(iconButton("⚙", "Настройки мессенджера") { showSettings() }, LinearLayout.LayoutParams(sz, sz).apply { leftMargin = dp(6) })
+        top.addView(tv("Чаты", 24f, pal.text, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(flatIcon(R.drawable.ic_search, "Поиск чатов") { toggleSearch() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        top.addView(flatIcon(R.drawable.ic_plus, "Новый чат") { showNewChat() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         col.addView(top)
 
         val search = EditText(ctx).apply {
@@ -610,6 +707,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             background = round(pal.panel, 16, pal.stroke)
             setPadding(dp(14), dp(10), dp(14), dp(10))
             setText(query)
+            visibility = if (query.isNotBlank()) View.VISIBLE else View.GONE
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) { query = s?.toString().orEmpty().trim(); renderList(); scheduleGlobalSearch() }
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -622,12 +720,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         })
 
         val chips = LinearLayout(ctx).apply { setPadding(dp(14), dp(10), dp(14), dp(6)) }
-        val names = listOf("all" to "Все", "dm" to "Личные", "group" to "Группы", "unread" to "Непрочитанные", "fav" to "Избранное")
+        val unreadTotal = (0 until conversations.length()).sumOf { conversations.optJSONObject(it)?.optInt("unread", 0) ?: 0 }
+        val names = mutableListOf("all" to "Все", "dm" to "Личные", "group" to "Группы")
+        if (unreadTotal > 0) names += "unread" to "Новые $unreadTotal"
+        if (filter == "fav" || (filter == "unread" && unreadTotal == 0)) filter = "all"
         for ((key, name) in names) {
             val on = key == filter
             val chip = tv(name, 13f, if (on) pal.onAccent else pal.text, on).apply {
                 setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = round(if (on) pal.accent else pal.panel, 18, if (on) pal.accent else pal.stroke)
+                background = if (on) round(pal.accent, 18) else null
+                setTextColor(if (on) pal.onAccent else pal.muted)
                 setOnClickListener { filter = key; build(); renderList() }
             }
             chips.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
@@ -661,6 +763,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (query.isNotBlank() && !title.contains(query, true) && !preview.contains(query, true)) continue
             visible.add(c)
         }
+        visible.sortBy { if (isPinned(it.optString("id"))) 0 else 1 }
         val searching = query.length >= 2
         if (searching) {
             host.addView(sectionTitle("ЛЮДИ"))
@@ -701,7 +804,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
             host.addView(card)
         } else {
-            for (conv in visible) host.addView(conversationRow(conv).also { (it.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin = dp(8) })
+            for (conv in visible) host.addView(conversationRow(conv), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(2) })
         }
         if (searching && messageHits.isNotEmpty()) {
             host.addView(sectionTitle("СООБЩЕНИЯ"))
@@ -724,9 +827,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(11), dp(12), dp(11))
-            background = round(pal.panel, 18, pal.stroke)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), round(Color.argb(40, 128, 128, 128), 14))
+                addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            }
             setOnClickListener { openConversation(conv) }
+            setOnLongClickListener { showConvMenu(conv); true }
         }
         val avatar = TextView(ctx).apply {
             text = if (type == "group") "👥" else name.trim().take(1).ifBlank { "K" }.uppercase()
@@ -739,7 +846,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         row.addView(avatar, LinearLayout.LayoutParams(dp(48), dp(48)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(11), 0, dp(8), 0) }
         val titleLine = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
-        titleLine.addView(tv(name, 14f, pal.text, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        titleLine.addView(tv(name, 15f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (isPinned(conv.optString("id"))) titleLine.addView(ImageView(ctx).apply { setImageResource(R.drawable.ic_pin); setColorFilter(pal.muted) }, LinearLayout.LayoutParams(dp(13), dp(13)).apply { rightMargin = dp(4) })
         if (conv.optBoolean("online") && type == "dm") titleLine.addView(tv("●", 9f, pal.ok))
         info.addView(titleLine)
         val typingNow = (conv.optJSONArray("typing")?.length() ?: 0) > 0
@@ -761,7 +869,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun toggleSearch() {
         val s = searchBox ?: return
-        if (s.text.isNotEmpty()) s.setText("") else focusSearch()
+        if (s.visibility == View.VISIBLE) {
+            s.setText("")
+            s.visibility = View.GONE
+            (ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.hideSoftInputFromWindow(s.windowToken, 0)
+        } else {
+            s.visibility = View.VISIBLE
+            Glass.appear(s, -8, 160)
+            focusSearch()
+        }
     }
 
     private fun focusSearch() {
@@ -956,23 +1072,37 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val name = conv.optString("title", peer?.optString("name") ?: "Чат")
         val top = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(10), dp(12), dp(10))
+            setPadding(dp(4), dp(6), dp(8), dp(6))
             background = round(pal.panel, 0)
         }
-        top.addView(iconButton("‹", "Назад к чатам") { closeConversation() }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
-        info.addView(tv(name, 15f, pal.text, true))
-        headerSubtitle = tv("", 10f, pal.muted).also { info.addView(it) }
+        top.addView(flatIcon(R.drawable.ic_back, "Назад к чатам") { closeConversation() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        val who = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setOnClickListener { if (isDm()) showUserProfile(peerId()) else showConversationInfo() }
+        }
+        who.addView(TextView(ctx).apply {
+            text = if (conv.optString("type") == "group") "#" else name.trim().take(1).ifBlank { "K" }.uppercase()
+            gravity = Gravity.CENTER
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(pal.onAccent)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
+        }, LinearLayout.LayoutParams(dp(38), dp(38)))
+        val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(6), 0) }
+        info.addView(tv(name, 16f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        headerSubtitle = tv("", 11f, pal.muted).also { info.addView(it) }
         updateHeaderStatus()
-        top.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(iconButton("⌕", "Поиск по чату") { showChatSearch() }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        top.addView(iconButton("♫", "Kumar Music") { showMusicRoomForCurrentChat() }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        lockButton = iconButton("🔓", "Защита чата") { showSecurityMenu() }
-        top.addView(lockButton, LinearLayout.LayoutParams(dp(42), dp(42)))
-        updateLockIcon()
-        top.addView(iconButton("☎", "Голосовой звонок") { startCall(false) }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        top.addView(iconButton("▣", "Видеозвонок") { startCall(true) }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        top.addView(iconButton("⋮", "Информация о чате") { showConversationInfo() }, LinearLayout.LayoutParams(dp(42), dp(42)))
+        who.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(who, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(flatIcon(R.drawable.ic_video, "Видеозвонок") { startCall(true) }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        // Voice call: a filled accent button with a proper handset icon.
+        val callButton = flatIcon(R.drawable.ic_call, "Голосовой звонок", pal.onAccent) { startCall(false) }.apply {
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            background = round(pal.accent, 20)
+            Glass.pressable(this)
+        }
+        top.addView(callButton, LinearLayout.LayoutParams(dp(38), dp(38)).apply { leftMargin = dp(4); rightMargin = dp(2) })
+        top.addView(flatIcon(R.drawable.ic_more, "Меню чата") { showChatMenu() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         root.addView(top)
 
         val host = LinearLayout(ctx).apply {
@@ -1010,27 +1140,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             background = round(pal.bg, 18, pal.stroke)
             setPadding(dp(14), dp(10), dp(14), dp(10))
             addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) { scheduleTyping() }
+                override fun afterTextChanged(s: Editable?) { scheduleTyping(); refreshActionButton() }
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             })
         }
         chatInput = input
-        composer.addView(iconButton("＋", "Прикрепить") { showAttachMenu() }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(6) })
-        val micButton = iconButton("🎙", "Записать голосовое") { }
-        micButton.setOnClickListener { toggleVoiceRecording(micButton) }
-        composer.addView(micButton, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(6) })
-        composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val send = TextView(ctx).apply {
-            text = "➤"
-            textSize = 20f
-            gravity = Gravity.CENTER
-            setTextColor(pal.onAccent)
-            background = round(pal.accent, 24)
-            contentDescription = "Отправить сообщение"
-            setOnClickListener { sendText() }
+        composer.addView(flatIcon(R.drawable.ic_plus, "Прикрепить") { showAttachMenu() }, LinearLayout.LayoutParams(dp(42), dp(42)))
+        composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(4) })
+        val action = ImageView(ctx)
+        actionButton = action
+        action.setOnClickListener {
+            if (recorder == null && chatInput?.text?.toString()?.isNotBlank() == true) sendText() else toggleVoiceRecording(action)
         }
-        composer.addView(send, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
+        Glass.pressable(action)
+        composer.addView(action, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
+        refreshActionButton()
         root.addView(composer)
         renderMessages()
     }
@@ -1081,6 +1206,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             return
         }
         val nowSec = System.currentTimeMillis() / 1000.0
+        var prevKey = ""
+        var prevTs = 0.0
+        var prevDay = ""
         for (i in 0 until messages.length()) {
             val raw = messages.optJSONObject(i) ?: continue
             val msg = resolve(raw)
@@ -1088,6 +1216,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val expires = model.expiresAt
             if (expires > 0.0 && expires < nowSec) continue
             val mine = model.mine
+            val ts = msg.optDouble("created")
+            val authorId = msg.optJSONObject("author")?.optLong("id", 0L) ?: 0L
+            val groupKey = if (mine) "me" else authorId.toString() + model.authorName
+            val dayKey = if (ts > 0.0) SimpleDateFormat("yyyyDDD", Locale.US).format(Date((ts * 1000).toLong())) else ""
+            val newDay = dayKey.isNotEmpty() && dayKey != prevDay
+            if (newDay) host.addView(tv(dayLabel(ts), 11f, pal.muted, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(12), 0, dp(6))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val sameGroup = !newDay && groupKey == prevKey && ts - prevTs < 300.0 && model.type != "call"
             val type = model.type
             val body = when (type) {
                 "location", "poll" -> ""
@@ -1103,7 +1241,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 background = round(if (mine) pal.accent else pal.panel, 18, if (mine) pal.accent else pal.stroke)
             }
             if (!mine && activeConversation?.optString("type") == "group") {
-                bubble.addView(tv(model.authorName, 10f, pal.accent, true))
+                if (!sameGroup) bubble.addView(tv(model.authorName, 11f, pal.accent, true).apply {
+                    setOnClickListener { showUserProfile(authorId) }
+                })
             }
             quoteViewFor(msg, mine)?.let { bubble.addView(it) }
             mediaViewFor(msg, type, mine)?.let { bubble.addView(it) }
@@ -1139,7 +1279,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 formatTime(msg.optDouble("created")) + "  " + status
             } else formatTime(msg.optDouble("created"))
             val metaFull = (if (raw.optString("type") == "e2e") "🔒 " else "") + (if (expires > 0.0) "⏱ " else "") + meta
-            bubble.addView(tv(metaFull, 9f, if (mine) Color.DKGRAY else pal.muted).apply {
+            bubble.addView(tv(metaFull, 9f, if (mine) Color.argb(200, 255, 255, 255) else pal.muted).apply {
                 gravity = Gravity.END
                 setPadding(0, dp(3), 0, 0)
             })
@@ -1153,8 +1293,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             messageViews[msg.optString("id")] = line
             host.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(7)
+                topMargin = if (sameGroup) dp(2) else dp(8)
             })
+            prevKey = groupKey; prevTs = ts; if (dayKey.isNotEmpty()) prevDay = dayKey
         }
         if (isNewLast) messageViews[lastId]?.let { Glass.appear(it) }
         if (firstRender || nearBottom || ownNew) messagesScroll?.post {
@@ -2073,45 +2214,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         fallbackRunnable = null
     }
 
-    /** Opens the bottom "Профиль" tab; set by MainActivity. */
-    var onOpenProfile: (() -> Unit)? = null
-    private var profileColumn: LinearLayout? = null
-    private var profileRoot: ScrollView? = null
-    private var profileLoaded = false
-    private var profileGeneration = 0
-
-    fun profilePage(): View = profileRoot ?: ScrollView(ctx).apply {
-        isFillViewport = true
-        val column = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(16), dp(14), dp(20))
-        }
-        addView(column)
-        profileColumn = column
-        profileRoot = this
-    }
-
-    private fun profileMessage(text: String, retry: Boolean) {
-        val column = profileColumn ?: return
-        column.removeAllViews()
-        column.addView(tv(text, 14f, pal.muted).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(80), dp(16), dp(16)) })
-        if (retry) column.addView(Glass.pillButton(ctx, "Повторить", true) { loadProfile() },
-            LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
-    }
-
-    fun loadProfile() {
-        val column = profileColumn ?: return
-        profileRoot?.setBackgroundColor(pal.bg)
-        // Keep the old card on screen while refreshing, so the page does not blink.
-        if (!profileLoaded) profileMessage("Загружаю профиль…", false)
-        val generation = ++profileGeneration
-        apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
-            if (generation != profileGeneration) return@apiRequest
-            if (error != null) {
-                if (profileLoaded) toast(error) else profileMessage(error, true)
-                return@apiRequest
-            }
-            val user = data?.optJSONObject("user") ?: JSONObject()
+    private fun profileCard(user: JSONObject, own: Boolean): LinearLayout {
             val name = user.optString("name", "Пользователь")
             val username = user.optString("username").ifBlank { "не задан" }
             val id = user.optString("kumar_id").ifBlank { "—" }
@@ -2164,6 +2267,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     }, LinearLayout.LayoutParams(dp(176), dp(176)))
                 } catch (_: Exception) { }
             }
+            if (own) {
             val music = user.optJSONObject("intro_music")
             card.addView(tv(
                 if (music != null) "♫ Музыкальное приветствие: " + if (music.optBoolean("enabled", true)) "включено" else "выключено"
@@ -2184,10 +2288,56 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     }
                 }
             })
+            }
             card.addView(tv("Отсканируй QR-код или скопируй Kumar ID, чтобы поделиться профилем.", 10.5f, pal.muted).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(8), 0, 0)
             })
+            return card
+    }
+
+    /** Opens the bottom "Профиль" tab; set by MainActivity. */
+    var onOpenProfile: (() -> Unit)? = null
+    private var profileColumn: LinearLayout? = null
+    private var profileRoot: ScrollView? = null
+    private var profileLoaded = false
+    private var profileGeneration = 0
+
+    fun profilePage(): View = profileRoot ?: ScrollView(ctx).apply {
+        isFillViewport = true
+        val column = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(16), dp(14), dp(20))
+        }
+        addView(column)
+        profileColumn = column
+        profileRoot = this
+    }
+
+    private fun profileMessage(text: String, retry: Boolean) {
+        val column = profileColumn ?: return
+        column.removeAllViews()
+        column.addView(tv(text, 14f, pal.muted).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(80), dp(16), dp(16)) })
+        if (retry) column.addView(Glass.pillButton(ctx, "Повторить", true) { loadProfile() },
+            LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+    }
+
+    fun loadProfile() {
+        val column = profileColumn ?: return
+        profileRoot?.setBackgroundColor(pal.bg)
+        // Keep the old card on screen while refreshing, so the page does not blink.
+        if (!profileLoaded) profileMessage("Загружаю профиль…", false)
+        val generation = ++profileGeneration
+        apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
+            if (generation != profileGeneration) return@apiRequest
+            if (error != null) {
+                if (profileLoaded) toast(error) else profileMessage(error, true)
+                return@apiRequest
+            }
+            val user = data?.optJSONObject("user") ?: JSONObject()
+            val card = profileCard(user, true)
+            val id = user.optString("kumar_id").ifBlank { "—" }
+            val avatar = card.getChildAt(0) as ImageView
             avatar.contentDescription = "Сменить аватарку"
             avatar.setOnClickListener {
                 try { (ctx as? Activity)?.startActivityForResult(
@@ -2204,6 +2354,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Мой Kumar ID: $id")
                 try { ctx.startActivity(Intent.createChooser(share, "Поделиться")) } catch (_: Exception) { toast("Не удалось открыть отправку.") }
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            column.addView(Glass.pillButton(ctx, "Настройки мессенджера", false) { showSettings() },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             if (!profileLoaded) Glass.appear(card)
             profileLoaded = true
         }
@@ -2664,12 +2816,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Tap to start recording, tap again to stop and send (max 30 s). */
     @Suppress("DEPRECATION")
-    private fun toggleVoiceRecording(button: TextView) {
+    private fun toggleVoiceRecording(button: View) {
         val cid = activeConvId ?: return
         if (recorder != null) { stopRecording(button, true, cid); return }
         if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             (ctx as? android.app.Activity)?.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 14)
-            toast("Разреши микрофон и нажми 🎙 ещё раз.")
+            toast("Разреши микрофон и повтори.")
             return
         }
         if (activeCallId != null) { toast("Во время звонка запись недоступна."); return }
@@ -2690,24 +2842,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             recordFile = file
             recordStartedAt = System.currentTimeMillis()
-            button.text = "⏹"
-            button.background = round(Color.rgb(224, 18, 49), 20)
-            toast("Запись… нажми ⏹, чтобы отправить.")
+            refreshActionButton()
+            toast("Идёт запись. Нажми ещё раз, чтобы отправить.")
         } catch (_: Exception) {
             recorder?.release(); recorder = null
             toast("Не удалось начать запись.")
         }
     }
 
-    private fun stopRecording(button: TextView, send: Boolean, cid: String) {
+    private fun stopRecording(button: View, send: Boolean, cid: String) {
         val r = recorder ?: return
         recorder = null
         val seconds = ((System.currentTimeMillis() - recordStartedAt) / 1000).toInt()
         var ok = true
         try { r.stop() } catch (_: Exception) { ok = false }
         r.release()
-        button.text = "🎙"
-        button.background = round(pal.panel, 20, pal.stroke)
+        refreshActionButton()
         val file = recordFile; recordFile = null
         if (!send || !ok || file == null || seconds < 1) { file?.delete(); if (send) toast("Слишком короткая запись."); return }
         val bytes = file.readBytes(); file.delete()
@@ -2723,6 +2873,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun encryptionActive() = isDm() && peerKey.isNotBlank() && peerKeyState != E2ee.Pin.CHANGED
 
     private fun updateLockIcon() {
+        updateHeaderStatus()
         val b = lockButton ?: return
         b.text = when {
             !isDm() -> "⚙"
@@ -2885,7 +3036,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun showAttachMenu() {
         val items = mutableListOf("📷  Фото", "📍  Геопозиция", "😀  Стикеры")
         if (activeConversation?.optString("type") == "group") items += "📊  Опрос"
-        dialog().setItems(items.toTypedArray()) { _, which ->
+        dialog().bottom().setItems(items.toTypedArray()) { _, which ->
             when (items[which].substring(3).trim()) {
                 "Фото" -> pickImage()
                 "Геопозиция" -> shareLocation()
@@ -3004,7 +3155,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             conv.optBoolean("online") -> "● в сети" to pal.ok
             else -> lastSeenText(peer?.optDouble("last_active_ts", 0.0) ?: 0.0).ifBlank { "Kumar Messenger" } to pal.muted
         }
-        view.text = text
+        val lock = if (isDm()) when {
+            peerKeyState == E2ee.Pin.CHANGED -> "⚠ "
+            peerKey.isNotBlank() -> "🔒 "
+            else -> ""
+        } else ""
+        view.text = lock + text
         view.setTextColor(color)
     }
 
@@ -3157,7 +3313,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 if (error != null) toast(error) else loadMessages(silent = true)
             }
         }
-        val built = dialog().setView(col).create()
+        val built = dialog().bottom().setView(col).create()
         dlg = built
         built.show()
     }

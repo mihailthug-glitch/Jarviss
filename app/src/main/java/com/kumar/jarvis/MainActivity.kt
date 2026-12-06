@@ -146,7 +146,47 @@ class MainActivity : Activity() {
         moveTaskToBack(true)
     }
     private var openMessengerTab: (() -> Unit)? = null
-    companion object { private const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app" }
+    companion object {
+        private const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app"
+        private var promptedBuild = 0 // one update prompt per app launch
+    }
+
+    private var pendingApk: java.io.File? = null
+
+    private fun installApk(file: java.io.File) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            pendingApk = file
+            GlassToast.show(this, "Разреши установку из Kumar и вернись назад: обновление продолжится.", true)
+            try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) } catch (_: Exception) {}
+            return
+        }
+        pendingApk = null
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) { GlassToast.show(this, "Не удалось открыть установку: ${e.message}", true) }
+    }
+
+    /** Downloads the new APK with a progress bar and opens the system installer. */
+    private fun downloadAndInstall(info: Updater.Info, fallback: () -> Unit) {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(8), dp(4), dp(8)) }
+        val status = TextView(this).apply { text = "Скачиваю обновление… 0%"; setTextColor(Color.WHITE); textSize = 14f }
+        val track = FrameLayout(this).apply { background = GradientDrawable().apply { setColor(Color.argb(60, 255, 255, 255)); cornerRadius = dp(3).toFloat() } }
+        val fill = View(this).apply { background = GradientDrawable().apply { setColor(Glass.red); cornerRadius = dp(3).toFloat() } }
+        track.addView(fill, FrameLayout.LayoutParams(0, dp(6)))
+        col.addView(status)
+        col.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)).apply { topMargin = dp(12) })
+        val dlg = GlassDialog.Builder(this).setTitle("Обновление Kumar build ${info.build}").setView(col).setCancelable(false).show()
+        Updater.download(this, info, { pc ->
+            status.text = "Скачиваю обновление… $pc%"
+            fill.layoutParams = fill.layoutParams.apply { width = track.width * pc / 100 }
+        }) { file, err ->
+            try { dlg.dismiss() } catch (_: Exception) {}
+            if (file != null) installApk(file)
+            else { GlassToast.show(this, "Не удалось скачать: $err", true); fallback() }
+        }
+    }
     private lateinit var logView: TextView
     private lateinit var url: EditText
     private lateinit var userField: EditText
@@ -216,7 +256,7 @@ class MainActivity : Activity() {
         }
         add(updateBox, button("⬇  СКАЧАТЬ ОБНОВЛЕНИЕ", true) {
             val u = updateInfo ?: return@button
-            openUpdate(u)
+            downloadAndInstall(u) { openUpdate(u) }
         }, 10)
         add(updateBox, button("ПОЗЖЕ") {
             p.edit().putInt("update_dismissed", updateInfo?.build ?: 0).apply(); updateBox.visibility = View.GONE
@@ -234,8 +274,8 @@ class MainActivity : Activity() {
         fun promptUpdate(info: Updater.Info) {
             if (isFinishing || isDestroyed) return
             if (intent?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) == true) return // never cover an incoming call
-            if (p.getInt("update_prompted", 0) >= info.build) return
-            p.edit().putInt("update_prompted", info.build).apply()
+            if (promptedBuild >= info.build) return
+            promptedBuild = info.build
             val notes = info.notes.lines().map { it.trim() }
                 .filter { it.isNotBlank() && !it.equals("Signed release APK", ignoreCase = true) }
                 .take(4).joinToString("\n")
@@ -243,12 +283,12 @@ class MainActivity : Activity() {
                 .setTitle("🆕 Вышла новая версия Kumar")
                 .setMessage("Сборка ${info.build}, у тебя ${Updater.currentBuild(this)}." +
                     (if (notes.isNotBlank()) "\n\n$notes" else "") +
-                    "\n\nОбнови приложение, чтобы получить последние исправления и новые функции.")
-                .setPositiveButton("Обновить") { _, _ -> openUpdate(info) }
+                    "\n\nПриложение скачает обновление и предложит установить его поверх.")
+                .setPositiveButton("Скачать и установить") { _, _ -> downloadAndInstall(info) { openUpdate(info) } }
                 .setNegativeButton("Позже", null)
                 .show()
         }
-        Updater.check(this, false) { info, _ ->
+        Updater.check(this, true) { info, _ ->
             showUpdate(info, false)
             if (info != null) promptUpdate(info)
         }
@@ -724,6 +764,9 @@ class MainActivity : Activity() {
         super.onResume()
         KumarPushRegistration.sync(this)
         messengerView?.ensureKeyPublished()
+        pendingApk?.let { file ->
+            if (file.exists() && (android.os.Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) installApk(file)
+        }
         if (::logView.isInitialized && !Auth.isLoggedIn(this)) showAuthGate()  // session ended (revoked or logged out)
         if (::logView.isInitialized) {
             refreshDashboard()
