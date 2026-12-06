@@ -751,7 +751,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     val speechBuffer = StringBuilder()
                     val response = try {
                         Brain.askStreaming(
-                            this, command, screen, step, history, Memory.context(this),
+                            this, command, screen, step, history, Memory.context(this, command),
                             screenImage = screenImage,
                             isActive = { generation == taskGeneration },
                             onDelta = { piece ->
@@ -771,7 +771,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                                     }
                                 }
                             }
-                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this), screenImage = screenImage)
+                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this, command), screenImage = screenImage)
                     } catch (e: Exception) {
                         if (generation == taskGeneration) {
                             Bus.log("Сервер недоступен: ${e.message}")
@@ -797,7 +797,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     response.optJSONArray("remember")?.let { arr ->
                         for (i in 0 until arr.length()) {
                             if (generation != taskGeneration) return@execute
-                            Memory.addFact(this, arr.optString(i))
+                            when (val item = arr.opt(i)) {
+                                is org.json.JSONObject -> when (item.optString("type")) {
+                                    "fact" -> Memory.addFact(this, item.optString("text"))
+                                    "project" -> Memory.addProject(this, item.optString("name"), item.optString("summary"), item.optString("status", "active"))
+                                    "episode" -> Memory.addEpisode(this, item.optString("title"), item.optString("detail"))
+                                    "knowledge" -> Memory.addKnowledge(this, item.optString("topic"), item.optString("content"))
+                                    "task" -> Memory.recordTask(this, item.optString("task"), item.optString("status"), item.optString("result"))
+                                }
+                                is String -> Memory.addFact(this, item)
+                            }
                         }
                     }
                     if (phrase.isNotBlank()) Memory.addTurn(this, command, phrase)
