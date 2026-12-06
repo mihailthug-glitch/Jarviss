@@ -58,11 +58,26 @@ object Memory {
                 throw IllegalStateException("Invalid memory turn at index $i")
             }
         }
+        val recordFields = mapOf(
+            "projects" to setOf("name", "summary", "status"),
+            "episodes" to setOf("title", "detail"),
+            "knowledge" to setOf("topic", "content"),
+            "tasks" to setOf("task", "status", "result"),
+        )
         (arrayKeys - setOf("facts", "turns")).forEach { key ->
             val rows = value.getJSONArray(key)
             for (i in 0 until rows.length()) {
-                if (rows.get(i) !is JSONObject) {
-                    throw IllegalStateException("Invalid memory record in $key at index $i")
+                val item = rows.get(i) as? JSONObject
+                    ?: throw IllegalStateException("Invalid memory record in $key at index $i")
+                recordFields[key].orEmpty().forEach { field ->
+                    if (item.has(field) && item.get(field) !is String) {
+                        throw IllegalStateException("Invalid $key.$field at index $i")
+                    }
+                }
+                listOf("created_at", "updated_at").forEach { field ->
+                    if (item.has(field) && item.get(field) !is Number) {
+                        throw IllegalStateException("Invalid $key.$field at index $i")
+                    }
                 }
             }
         }
