@@ -34,7 +34,7 @@ jobs:
       - name: Install Heed, export tools and Piper
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "heed-wakeword[export]>=0.1.4" "piper-tts>=1.5"
+          python -m pip install "heed-wakeword[export]>=0.1.4" "piper-tts>=1.5" "litert-torch"
       - name: Download Russian Piper voices
         shell: bash
         run: |
@@ -58,8 +58,8 @@ jobs:
             --aug-neg 6 \
             --target-fpr 0.01 \
             --model-size medium
-      - name: Export ONNX models and deployment contract
-        run: heed export kumar --no-tflite
+      - name: Export ONNX and TFLite models with deployment contract
+        run: heed export kumar --no-int8 --tflite
       - name: Save training report
         if: always()
         run: |
