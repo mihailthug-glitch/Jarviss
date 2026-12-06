@@ -72,5 +72,44 @@ object Updater {
         }.start()
     }
 
+    /** Downloads the APK into the app cache; callbacks run on the main thread. */
+    fun download(ctx: Context, info: Info, onProgress: (Int) -> Unit, done: (java.io.File?, String?) -> Unit) {
+        val app = ctx.applicationContext
+        Thread {
+            var file: java.io.File? = null
+            var err: String? = null
+            try {
+                val dir = java.io.File(app.cacheDir, "updates").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+                val out = java.io.File(dir, "Jarviss-${info.build}.apk")
+                val c = URL(info.apkUrl).openConnection() as HttpURLConnection
+                c.connectTimeout = 10000; c.readTimeout = 20000
+                c.setRequestProperty("User-Agent", "KumarJarviss")
+                if (c.responseCode != 200) throw IllegalStateException("Сервер ответил ${c.responseCode}")
+                val total = c.contentLengthLong
+                c.inputStream.use { input ->
+                    out.outputStream().use { o ->
+                        val buf = ByteArray(64 * 1024)
+                        var read = 0L
+                        var last = -1
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            o.write(buf, 0, n)
+                            read += n
+                            if (total > 0) {
+                                val pc = (read * 100 / total).toInt()
+                                if (pc != last) { last = pc; post { onProgress(pc) } }
+                            }
+                        }
+                    }
+                }
+                c.disconnect()
+                if (out.length() < 1_000_000L) throw IllegalStateException("Файл загружен не полностью")
+                file = out
+            } catch (e: Exception) { err = e.message ?: "нет связи" }
+            post { done(file, err) }
+        }.start()
+    }
+
     private fun post(r: () -> Unit) = Handler(Looper.getMainLooper()).post(r)
 }
