@@ -27,7 +27,26 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Create temporary Firebase config for compile-only CI
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "123456789012",
+              "project_id": "kumar-ci-placeholder",
+              "storage_bucket": "kumar-ci-placeholder.appspot.com"
+            },
+            "client": [{
+              "client_info": {
+                "mobilesdk_app_id": "1:123456789012:android:0000000000000000",
+                "android_client_info": { "package_name": "com.kumar.jarvis" }
+              },
+              "api_key": [{ "current_key": "ci-placeholder-not-a-real-key" }]
+            }],
+            "configuration_version": "1"
+          }
+          JSON
       - name: Unit tests
-        run: gradle --no-daemon testDebugUnitTest -x processDebugGoogleServices
+        run: gradle --no-daemon testDebugUnitTest
       - name: Assemble debug APK
-        run: gradle --no-daemon assembleDebug -x processDebugGoogleServices
+        run: gradle --no-daemon assembleDebug
