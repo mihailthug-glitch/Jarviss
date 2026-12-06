@@ -405,8 +405,11 @@ object Memory {
             builder.append("Недавний разговор:\n")
             for (i in maxOf(0, turns.length() - 4) until turns.length()) {
                 val turn = turns.optJSONArray(i) ?: continue
-                builder.append("Хозяин: ").append(turn.optString(0))
-                    .append("\nКумар: ").append(turn.optString(1)).append('\n')
+                val userText = turn.optString(0)
+                val answerText = turn.optString(1)
+                if (isSensitive("$userText $answerText")) continue
+                builder.append("Хозяин: ").append(userText)
+                    .append("\nКумар: ").append(answerText).append('\n')
             }
         }
         builder.toString().takeLast(CONTEXT_LIMIT)
