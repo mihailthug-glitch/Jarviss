@@ -21,9 +21,9 @@ import android.widget.TextView
  * Talks to [Auth] directly; [onSuccess] runs on the main thread after a successful login or registration.
  */
 class AuthGateView(context: Context, private val onSuccess: () -> Unit) : FrameLayout(context) {
-    private val red = Color.rgb(224, 18, 49)
-    private val textColor = Color.rgb(255, 235, 239)
-    private val muted = Color.rgb(191, 145, 155)
+    private val red = Color.rgb(225, 29, 72)
+    private val textColor = Color.rgb(248, 234, 240)
+    private val muted = Color.rgb(176, 146, 160)
     private val ui = Handler(Looper.getMainLooper())
     private var registerMode = false
     private var busy = false
@@ -40,7 +40,7 @@ class AuthGateView(context: Context, private val onSuccess: () -> Unit) : FrameL
         isClickable = true
         isFocusableInTouchMode = true
         background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.rgb(40, 5, 15), Color.rgb(16, 2, 8), Color.rgb(6, 1, 3)))
+            intArrayOf(Color.rgb(33, 16, 23), Color.rgb(16, 10, 13), Color.rgb(16, 10, 13)))
 
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -68,7 +68,7 @@ class AuthGateView(context: Context, private val onSuccess: () -> Unit) : FrameL
         submit = Button(context).apply {
             isAllCaps = false; textSize = 15f; setTextColor(Color.WHITE)
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.rgb(205, 18, 48), Color.rgb(105, 5, 23))).apply { cornerRadius = dp(15).toFloat() }
+                intArrayOf(Color.rgb(225, 29, 72), Color.rgb(159, 18, 57))).apply { cornerRadius = dp(15).toFloat() }
             setOnClickListener { go() }
         }
         column.addView(submit, lp(top = 14, height = dp(50)))
@@ -124,7 +124,7 @@ class AuthGateView(context: Context, private val onSuccess: () -> Unit) : FrameL
         else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         setPadding(dp(14), dp(12), dp(14), dp(12))
         background = GradientDrawable().apply {
-            setColor(Color.argb(225, 24, 5, 12)); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Color.rgb(115, 24, 43))
+            setColor(Color.argb(235, 22, 12, 17)); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Color.argb(130, 159, 18, 57))
         }
     }
 

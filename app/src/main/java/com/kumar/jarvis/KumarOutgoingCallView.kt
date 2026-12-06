@@ -31,12 +31,12 @@ class KumarOutgoingCallView(
     private val onCamera: (Boolean) -> Unit,
     private val onSpeaker: () -> String
 ) : FrameLayout(context) {
-    private val red = Color.rgb(224, 18, 49)
-    private val glass = Color.argb(226, 37, 7, 16)
-    private val dimRed = Color.rgb(65, 12, 24)
-    private val textColor = Color.rgb(255, 235, 239)
-    private val muted = Color.rgb(191, 145, 155)
-    private val rim = Color.rgb(105, 18, 39)
+    private val red = Color.rgb(225, 29, 72)
+    private val glass = Color.argb(235, 33, 16, 23)
+    private val dimRed = Color.rgb(41, 25, 35)
+    private val textColor = Color.rgb(248, 234, 240)
+    private val muted = Color.rgb(176, 146, 160)
+    private val rim = Color.rgb(159, 18, 57)
 
     /** Choices made on this screen before the media session exists; the controller applies them afterwards. */
     var micOn = true
@@ -63,7 +63,7 @@ class KumarOutgoingCallView(
         isClickable = true // swallow touches so nothing underneath reacts during the call
         background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.rgb(40, 5, 15), Color.rgb(16, 2, 8), Color.rgb(6, 1, 3))
+            intArrayOf(Color.rgb(33, 16, 23), Color.rgb(16, 10, 13), Color.rgb(16, 10, 13))
         )
 
         val column = LinearLayout(context).apply {
@@ -83,7 +83,7 @@ class KumarOutgoingCallView(
                 gradientType = GradientDrawable.RADIAL_GRADIENT
                 gradientRadius = dp(150).toFloat()
                 setGradientCenter(0.5f, 0.5f)
-                colors = intArrayOf(Color.argb(150, 150, 12, 40), Color.TRANSPARENT)
+                colors = intArrayOf(Color.argb(110, 159, 18, 57), Color.TRANSPARENT)
             }
         }
         avatarBox.addView(glow, FrameLayout.LayoutParams(dp(300), dp(300), Gravity.CENTER))
@@ -119,7 +119,7 @@ class KumarOutgoingCallView(
             setTextColor(textColor)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.rgb(52, 9, 22))
+                setColor(Color.rgb(41, 25, 35))
                 setStroke(dp(3), red)
             }
         }
