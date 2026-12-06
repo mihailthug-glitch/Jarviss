@@ -177,7 +177,7 @@ internal class KumarHeedEngine(
     companion object {
         private const val DEFAULT_THRESHOLD = 0.626f
         private const val CHUNK_SAMPLES = 1600 // 100 ms
-        private const val MODEL_SHA256 = "c1acbbe842b2e8f081b974813e0f8eefe8f1d46dd5aa14345bbc38402fec90991"
+        private const val MODEL_SHA256 = "c1acbbe842b2e8f081b974813e0e8fefe8f1d46dd5aa14345bbc38402fec90991"
         private const val META_SHA256 = "3a6471eb1d1bd9529a40bdcb617c235742f4a5693f133f49cc2e4251bb627066"
 
         @Synchronized
