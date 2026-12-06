@@ -23,5 +23,25 @@ internal object VoiceCommandText {
             .trim()
     }
 
+    /**
+     * Picks a useful transcript from Android's N-best list. A bare wake-word hypothesis
+     * never hides a later candidate that contains the actual command.
+     */
+    fun bestCommand(hypotheses: List<String>, wakeRequired: Boolean): String? {
+        var wakeOnlySeen = false
+        for (hypothesis in hypotheses) {
+            val candidate = hypothesis.trim()
+            if (candidate.isBlank()) continue
+            val afterWake = commandAfterWake(candidate)
+            if (afterWake != null) {
+                if (afterWake.isNotBlank()) return afterWake
+                wakeOnlySeen = true
+            } else if (!wakeRequired) {
+                return candidate
+            }
+        }
+        return if (wakeOnlySeen) "" else null
+    }
+
     fun isStopCommand(hypothesis: String): Boolean = stopPattern.matches(hypothesis.trim())
 }

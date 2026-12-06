@@ -134,13 +134,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             bargeRec = inst
             fun check(b: Bundle?, finalResult: Boolean = false): Boolean {
                 val list = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return false
-                val heard = list.firstOrNull()?.trim().orEmpty()
-                if (heard.isBlank()) return false
-                if (VoiceCommandText.isStopCommand(heard)) {
+                val candidates = list.map { it.trim() }.filter { it.isNotBlank() }
+                if (candidates.isEmpty()) return false
+                if (candidates.any { VoiceCommandText.isStopCommand(it) }) {
                     Bus.log("Перебил: «Кумар, стоп»")
                     stopBarge(); cancelAll(); return true
                 }
-                val command = VoiceCommandText.commandAfterWake(heard)
+                val command = VoiceCommandText.bestCommand(candidates, wakeRequired = true)
                 if (command != null) {
                     // Execute a new command only after a final result, never from a truncated partial transcript.
                     if (finalResult) {
@@ -741,21 +741,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private fun handle(heard: List<String>) {
         if (!running) return
         if (heard.isEmpty()) { scheduleListen(if (alwaysListen()) 900L else 250L); return }
-        var command: String? = null
-        var wakeOnly = false
         val candidates = heard.map { it.trim() }.filter { it.isNotBlank() }
-        if (awaiting && SystemClock.elapsedRealtime() < awaitingUntil + 4000L) {
-            command = candidates.firstOrNull()
-            awaiting = false
-        } else {
-            awaiting = false
-            for (candidate in candidates) {
-                val extracted = VoiceCommandText.commandAfterWake(candidate) ?: continue
-                command = extracted
-                wakeOnly = extracted.isBlank()
-                break
-            }
-        }
+        val directMode = awaiting && SystemClock.elapsedRealtime() < awaitingUntil + 4000L
+        val command = VoiceCommandText.bestCommand(candidates, wakeRequired = !directMode)
+        awaiting = false
+        val wakeOnly = command != null && command.isBlank()
         if (wakeOnly) {
             awaiting = true
             awaitingUntil = SystemClock.elapsedRealtime() + 8000L

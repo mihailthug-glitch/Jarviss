@@ -22,6 +22,19 @@ class VoiceCommandTextTest {
         assertNull(VoiceCommandText.commandAfterWake("кумарский"))
     }
 
+    @Test fun prefersCommandHypothesisOverBareWakeWord() {
+        assertEquals("включи фонарик", VoiceCommandText.bestCommand(
+            listOf("Кумар", "Кумар, включи фонарик"), wakeRequired = true
+        ))
+    }
+
+    @Test fun manualListeningAcceptsCommandsWithoutWakeWord() {
+        assertEquals("включи фонарик", VoiceCommandText.bestCommand(
+            listOf("Кумар", "включи фонарик"), wakeRequired = false
+        ))
+        assertNull(VoiceCommandText.bestCommand(listOf("Кумар"), wakeRequired = true).takeIf { it?.isNotEmpty() == true })
+    }
+
     @Test fun recognizesStopPhrases() {
         assertTrue(VoiceCommandText.isStopCommand("Кумар, стоп!"))
         assertTrue(VoiceCommandText.isStopCommand("хватит"))
