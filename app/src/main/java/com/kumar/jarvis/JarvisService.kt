@@ -393,9 +393,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         streamPlayer = null
         speakGen++
         speaking = false
+        stopWakeWordDetection()
+        wakeCommandPending = false
         rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
         listening = false
         endSession(300L)
+        if (wakeWordAvailable()) main.postDelayed({ listen() }, 350L)
     }
 
     private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", false)
@@ -594,7 +597,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (!busy) {
             armFollowUp()
             if (wakeWordAvailable()) {
-                wakeCommandPending = false
+                // Preserve the existing short follow-up conversation window, then return to the local detector.
+                wakeCommandPending = awaiting && SystemClock.elapsedRealtime() < awaitingUntil
                 listen()
             } else if (keepListening()) listen() else endSession(2500L)
         }
@@ -813,6 +817,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (awaiting && SystemClock.elapsedRealtime() > awaitingUntil + 4000L) {
                         // Окно ожидания команды истекло: возвращаемся к режиму «жду слово Кумар».
                         awaiting = false
+                        wakeCommandPending = false
                         autoFollow = false
                         Bubble.setState(idleState())
                         AssistantCard.done(this@JarvisService, 300L)
