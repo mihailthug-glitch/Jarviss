@@ -320,9 +320,12 @@ object Memory {
         fun appendObjects(key: String, title: String, fields: Array<String>) {
             val items = value.optJSONArray(key) ?: JSONArray()
             val lines = (0 until items.length()).mapNotNull { index ->
-                val item = items.optJSONObject(index) ?: return@mapNotNull null
+                items.optJSONObject(index)
+            }.sortedByDescending {
+                maxOf(it.optLong("updated_at"), it.optLong("created_at"))
+            }.mapNotNull { item ->
                 objectText(item, *fields).takeIf { it.isNotBlank() && !isSensitive(it) }?.let { "• $it" }
-            }.takeLast(limitPerCategory.coerceIn(1, 10))
+            }.take(limitPerCategory.coerceIn(1, 10))
             if (lines.isNotEmpty()) sections.add(title + ":\n" + lines.joinToString("\n"))
         }
         appendObjects("projects", "Проекты", arrayOf("name", "summary", "status"))
