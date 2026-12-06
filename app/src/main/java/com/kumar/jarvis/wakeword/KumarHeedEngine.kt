@@ -53,13 +53,15 @@ internal class KumarHeedEngine(
             refractoryMs = ((meta.optJSONObject("trigger")?.optDouble("refractory_seconds", 0.7) ?: 0.7) * 1000).toLong()
 
             val env = OrtEnvironment.getEnvironment()
-            val options = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(1)
-                setInterOpNumThreads(1)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+            val options = OrtSession.SessionOptions()
+            try {
+                options.setIntraOpNumThreads(1)
+                options.setInterOpNumThreads(1)
+                environment = env
+                session = env.createSession(model.absolutePath, options)
+            } finally {
+                options.close()
             }
-            environment = env
-            session = env.createSession(model.absolutePath, options)
 
             val minBytes = AudioRecord.getMinBufferSize(
                 HeedPreprocessor.SAMPLE_RATE,
@@ -153,8 +155,6 @@ internal class KumarHeedEngine(
     private fun releaseResources() {
         try { session?.close() } catch (_: Exception) { }
         session = null
-        try { environment?.close() } catch (_: Exception) { }
-        environment = null
         preprocessor = null
     }
 
