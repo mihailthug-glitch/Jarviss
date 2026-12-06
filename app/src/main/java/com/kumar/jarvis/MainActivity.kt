@@ -423,12 +423,11 @@ class MainActivity : Activity() {
             p.edit().putBoolean("conversation", enabled).apply(); log(if (enabled) "✅ Режим диалога включён." else "⏸ Режим диалога выключен.")
         }
         add(setup, button("ПАМЯТЬ КУМАРА: ПОКАЗАТЬ", action = {
-            val f = Memory.facts(this)
-            log(if (f.isEmpty()) "Память пуста. Скажи: «Кумар, запомни, что меня зовут …»" else "Память (${f.size}):\n" + f.joinToString("\n") { "• $it" })
+            log(Memory.overview(this))
         }), 8)
         add(setup, button("ПАМЯТЬ КУМАРА: ОЧИСТИТЬ ВСЁ", action = {
             val n = Memory.forget(this, "")
-            log("Память очищена ($n фактов и история разговоров).")
+            log("Память очищена: удалено записей $n.")
         }), 8)
         add(setup, button("ПРОВЕРИТЬ ОБНОВЛЕНИЯ (сейчас build ${Updater.currentBuild(this)})", action = {
             log("⏳ Проверяю обновления…")
