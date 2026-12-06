@@ -7,6 +7,10 @@ on:
     paths:
       - ".github/workflows/train-kumar-heed.yml"
       - "wakeword/heed/**"
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - feature/kumar-microwakeword
   workflow_dispatch:
 
 permissions:
