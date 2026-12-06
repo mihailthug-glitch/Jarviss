@@ -143,8 +143,8 @@ object Memory {
 
     private fun normalizeMemoryText(text: String): String = text.trim().lowercase()
         .replace('ё', 'е')
-        .replace(Regex("[^\\\\p{L}\\\\p{N}]+"), " ")
-        .replace(Regex("\\\\s+"), " ")
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+        .replace(Regex("\\s+"), " ")
         .trim()
 
     private fun objectText(value: JSONObject, vararg fields: String): String =
@@ -393,12 +393,7 @@ object Memory {
     /** Удаляет совпадающие записи во всех разделах; пустой запрос или «всё» очищает всю память. */
     fun forget(ctx: Context, query: String): Int = synchronized(lock) {
         val value = load(ctx)
-        fun normalizeMemoryText(text: String): String = text.trim().lowercase()
-            .replace('ё', 'е')
-            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        val q = normalizeForgetText(query)
+        val q = normalizeMemoryText(query)
         var removed = 0
         if (q.isEmpty() || q == "всё" || q == "все") {
             arrayKeys.forEach { key ->
@@ -412,7 +407,7 @@ object Memory {
         fun filterStrings(key: String) {
             val array = value.optJSONArray(key) ?: JSONArray()
             val keep = (0 until array.length()).map { array.optString(it) }.filterNot {
-                if (normalizeForgetText(it).contains(q)) { removed++; true } else false
+                if (normalizeMemoryText(it).contains(q)) { removed++; true } else false
             }
             value.put(key, JSONArray(keep))
         }
@@ -423,7 +418,7 @@ object Memory {
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
                 val text = objectText(item, *fields)
-                if (normalizeForgetText(text).contains(q)) removed++ else keep.add(item)
+                if (normalizeMemoryText(text).contains(q)) removed++ else keep.add(item)
             }
             value.put(key, JSONArray(keep))
         }
@@ -434,7 +429,7 @@ object Memory {
         for (i in 0 until turns.length()) {
             val turn = turns.optJSONArray(i) ?: continue
             val combined = turn.optString(0) + " " + turn.optString(1)
-            if (normalizeForgetText(combined).contains(q)) removed++ else keepTurns.put(turn)
+            if (normalizeMemoryText(combined).contains(q)) removed++ else keepTurns.put(turn)
         }
         value.put("turns", keepTurns)
         filterObjects("projects", arrayOf("name", "summary", "status"))
