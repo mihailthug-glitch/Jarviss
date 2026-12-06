@@ -38,7 +38,7 @@ jobs:
           MODEL="$(find /tmp/kumar-heed -type f -name wake.onnx -print -quit)"
           META="$(find /tmp/kumar-heed -type f -name wake.json -print -quit)"
           test -n "$MODEL" && test -n "$META"
-          echo "c1acbbe842b2e8f081b974813e0e8fefe8f1d46dd5aa14345bbc38402fec90991  $MODEL" | sha256sum -c -
+          echo "c1acbbe842b2e8f081b9748130e8fefe8f1d46dd5aa14345bbc38402fec90991  $MODEL" | sha256sum -c -
           echo "3a6471eb1d1bd9529a40bdcb617c235742f4a5693f133f49cc2e4251bb627066  $META" | sha256sum -c -
           mkdir -p app/src/main/assets/kumar-heed
           cp "$MODEL" app/src/main/assets/kumar-heed/wake.onnx
