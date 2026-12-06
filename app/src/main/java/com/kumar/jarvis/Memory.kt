@@ -35,17 +35,25 @@ object Memory {
         return value
     }
 
-    private fun parse(raw: String): JSONObject = try {
-        JSONObject(raw).also { value ->
-            arrayKeys.forEach { if (value.optJSONArray(it) == null) value.put(it, JSONArray()) }
+    private fun parse(raw: String): JSONObject {
+        val value = JSONObject(raw)
+        arrayKeys.forEach { key ->
+            if (value.has(key) && value.optJSONArray(key) == null) {
+                throw IllegalStateException("Invalid memory section: $key")
+            }
+            if (!value.has(key)) value.put(key, JSONArray())
         }
-    } catch (_: Exception) {
-        empty()
+        return value
     }
 
     private fun load(ctx: Context): JSONObject {
         val encrypted = SecretStore.get(ctx, ENCRYPTED_FIELD)
-        if (encrypted.isNotBlank()) return parse(encrypted)
+        if (encrypted.isNotBlank()) {
+            return try { parse(encrypted) } catch (_: Exception) { empty() }
+        }
+        // A present but unreadable encrypted value is corruption, not an empty first run.
+        // Keep it intact and block writes until the user can recover or reset storage.
+        if (SecretStore.hasValue(ctx, ENCRYPTED_FIELD)) return empty()
 
         // One-time migration from the old plaintext file. Never write plaintext again.
         val legacy = file(ctx)
@@ -114,6 +122,11 @@ object Memory {
 
     private fun save(ctx: Context, value: JSONObject): Boolean {
         return try {
+            if (SecretStore.hasValue(ctx, ENCRYPTED_FIELD)) {
+                val current = SecretStore.get(ctx, ENCRYPTED_FIELD)
+                if (current.isBlank()) return false
+                parse(current)
+            }
             val persisted = SecretStore.put(ctx, value.toString(), ENCRYPTED_FIELD)
             if (persisted) file(ctx).delete()
             persisted
