@@ -198,49 +198,104 @@ object Memory {
         )
     }
 
-    /** Локальный поиск по смысловым словам и совпадениям. Не использует платные embeddings/API. */
+    /** Локальный гибридный поиск: фраза, точные токены, префиксы и свежесть записи. */
     fun search(ctx: Context, query: String, limit: Int = 8): List<String> = synchronized(lock) {
-        val terms = query.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
-            .filter { it.length >= 2 }.distinct().take(12)
-        if (terms.isEmpty()) return emptyList()
-        val value = load(ctx)
-        val candidates = mutableListOf<Pair<Int, String>>()
+        fun normalize(text: String): String = text.lowercase()
+            .replace('ё', 'е')
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+            .trim()
 
-        fun score(text: String): Int {
-            val normalized = text.lowercase()
-            val exact = if (normalized.contains(query.trim().lowercase())) 3 else 0
-            return exact + terms.count { normalized.contains(it) } * 2
+        val stopWords = setOf(
+            "и", "в", "во", "на", "а", "но", "или", "что", "это", "как", "где",
+            "когда", "мне", "меня", "мой", "моя", "мое", "мои", "ты", "мы",
+            "the", "and", "for", "with", "from", "that", "this"
+        )
+        val normalizedQuery = normalize(query)
+        val terms = normalizedQuery.split(' ')
+            .filter { it.length >= 2 && it !in stopWords }
+            .distinct()
+            .take(12)
+        if (terms.isEmpty()) return emptyList()
+
+        val value = load(ctx)
+        data class Candidate(val score: Int, val updatedAt: Long, val text: String)
+        val candidates = mutableListOf<Candidate>()
+
+        fun score(primary: String, fullText: String): Int {
+            val normalizedPrimary = normalize(primary)
+            val normalizedFull = normalize(fullText)
+            val primaryTokens = normalizedPrimary.split(' ').filter { it.isNotBlank() }.toSet()
+            val allTokens = normalizedFull.split(' ').filter { it.isNotBlank() }.toSet()
+            val phraseBonus = if (normalizedQuery.length >= 3 && normalizedFull.contains(normalizedQuery)) 10 else 0
+            var points = phraseBonus
+            var matched = 0
+            for (term in terms) {
+                val exactPrimary = term in primaryTokens
+                val prefixPrimary = term.length >= 4 && primaryTokens.any { it.startsWith(term) || term.startsWith(it) && it.length >= 4 }
+                val exactAny = term in allTokens
+                val prefixAny = term.length >= 4 && allTokens.any { it.startsWith(term) || term.startsWith(it) && it.length >= 4 }
+                when {
+                    exactPrimary -> { points += 6; matched++ }
+                    prefixPrimary -> { points += 4; matched++ }
+                    exactAny -> { points += 3; matched++ }
+                    prefixAny -> { points += 2; matched++ }
+                }
+            }
+            if (matched == terms.size && terms.size > 1) points += 4
+            return points
         }
 
-        fun add(text: String, prefix: String) {
-            if (text.isBlank() || isSensitive(text)) return
-            val points = score(text)
-            if (points > 0) candidates.add(points to "$prefix: $text")
+        fun add(primary: String, fullText: String, prefix: String, updatedAt: Long = 0L) {
+            if (fullText.isBlank() || isSensitive(fullText)) return
+            val points = score(primary, fullText)
+            if (points > 0) candidates.add(
+                Candidate(points, updatedAt, "$prefix: $fullText")
+            )
         }
 
         val facts = value.optJSONArray("facts") ?: JSONArray()
-        for (i in 0 until facts.length()) add(facts.optString(i), "Факт")
+        for (i in 0 until facts.length()) {
+            val fact = facts.optString(i)
+            add(fact, fact, "Факт")
+        }
+
         val projects = value.optJSONArray("projects") ?: JSONArray()
         for (i in 0 until projects.length()) {
             val item = projects.optJSONObject(i) ?: continue
-            add(objectText(item, "name", "summary", "status"), "Проект")
+            val primary = item.optString("name")
+            val full = objectText(item, "name", "summary", "status")
+            add(primary, full, "Проект", item.optLong("updated_at"))
         }
+
         val episodes = value.optJSONArray("episodes") ?: JSONArray()
         for (i in 0 until episodes.length()) {
             val item = episodes.optJSONObject(i) ?: continue
-            add(objectText(item, "title", "detail"), "Событие")
+            val primary = item.optString("title")
+            val full = objectText(item, "title", "detail")
+            add(primary, full, "Событие", item.optLong("created_at"))
         }
+
         val knowledge = value.optJSONArray("knowledge") ?: JSONArray()
         for (i in 0 until knowledge.length()) {
             val item = knowledge.optJSONObject(i) ?: continue
-            add(objectText(item, "topic", "content"), "Знание")
+            val primary = item.optString("topic")
+            val full = objectText(item, "topic", "content")
+            add(primary, full, "Знание", item.optLong("updated_at"))
         }
+
         val tasks = value.optJSONArray("tasks") ?: JSONArray()
         for (i in 0 until tasks.length()) {
             val item = tasks.optJSONObject(i) ?: continue
-            add(objectText(item, "task", "status", "result"), "Задача")
+            val primary = item.optString("task")
+            val full = objectText(item, "task", "status", "result")
+            add(primary, full, "Задача", item.optLong("updated_at"))
         }
-        candidates.sortedByDescending { it.first }.take(limit.coerceIn(1, 20)).map { it.second.take(320) }
+
+        candidates
+            .sortedWith(compareByDescending<Candidate> { it.score }.thenByDescending { it.updatedAt })
+            .distinctBy { it.text.lowercase() }
+            .take(limit.coerceIn(1, 20))
+            .map { it.text.take(320) }
     }
 
     /** Удаляет совпадающие записи во всех разделах; пустой запрос или «всё» очищает всю память. */
