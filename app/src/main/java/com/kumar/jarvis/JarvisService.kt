@@ -718,12 +718,24 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         process(command)
     }
 
+    private fun isAgentActionFailure(result: String): Boolean {
+        val value = result.trim().lowercase()
+        return listOf(
+            "ошибка", "действие не выполнено", "действие отклонено",
+            "не нашёл", "не смог", "не удалось", "заблокировано",
+            "не установлен", "не установлено", "контакт не найден",
+            "сначала включи", "android не дал", "нет доступа"
+        ).any { value.startsWith(it) }
+    }
+
     private fun process(command: String) {
         val generation = ++taskGeneration
         busy = true
         worker.execute {
             var history = ""
             var asked = false
+            var stopAgentLoop = false
+            val executedActionKeys = HashSet<String>()
             try {
                 if (generation != taskGeneration) return@execute
                 val local = try { LocalCommands.tryHandle(this, command) }
@@ -824,14 +836,25 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         for (index in 0 until minOf(actions.length(), 8)) {
                             if (generation != taskGeneration) return@execute
                             val action = actions.optJSONObject(index) ?: continue
+                            val actionKey = action.toString()
+                            if (!executedActionKeys.add(actionKey)) {
+                                Bus.log("⛔ Agent Loop остановлен: Кумар повторил уже выполненное действие.")
+                                stopAgentLoop = true
+                                break
+                            }
                             val result = Actions.run(this, action)
                             Bus.log("→ ${action.optString("type")}: $result")
                             history += "${action.optString("type")}: $result; "
                             overlayText = (overlayText + "\n→ " + result).trim()
                             if (phrase.isBlank()) AssistantCard.answer(this, result)
+                            if (isAgentActionFailure(result)) {
+                                Bus.log("⛔ Agent Loop остановлен: действие не выполнено.")
+                                stopAgentLoop = true
+                                break
+                            }
                         }
                     }
-                    if (!response.optBoolean("continue", false)) break
+                    if (stopAgentLoop || !response.optBoolean("continue", false)) break
                 }
             } catch (e: Exception) {
                 if (generation == taskGeneration) {
