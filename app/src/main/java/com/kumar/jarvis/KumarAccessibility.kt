@@ -57,10 +57,11 @@ class KumarAccessibility : AccessibilityService() {
     fun isProtectedApp(): Boolean = isProtectedWindow(rootInActiveWindow)
 
     private fun rejectProtectedAction(): Boolean {
-        if (!isProtectedApp()) return false
+        if (!AgentLoopGuard.shouldBlockProtectedInteraction(isProtectedApp())) return false
         Bus.log("🛡️ Действие заблокировано в финансовом приложении или аутентификаторе.")
         return true
     }
+
 
     override fun onServiceConnected() {
         super.onServiceConnected()
