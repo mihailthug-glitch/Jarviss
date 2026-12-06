@@ -70,7 +70,11 @@ internal class HeedPreprocessor {
     )
 
     private val audio = FloatArray(WINDOW)
+    private val melBuffer = FloatArray(MELS * FRAMES)
+    private val output = FloatArray(MELS * FRAMES)
     private var filled = 0
+    private var pendingSamples = 0
+    private var initialized = false
     private val hann = DoubleArray(WIN) { 0.5 - 0.5 * cos(2.0 * PI * it / WIN) }
     private val melWeights = buildMelWeights()
     private val fftCos = DoubleArray(FFT / 2) { cos(-2.0 * PI * it / FFT) }
@@ -89,6 +93,7 @@ internal class HeedPreprocessor {
             for (i in 0 until count) audio[WINDOW - count + i] = tmp[i].toFloat()
             filled = min(WINDOW, filled + count)
         }
+        pendingSamples = min(WINDOW, pendingSamples + count)
     }
 
     fun energyPasses(): Boolean {
@@ -101,37 +106,52 @@ internal class HeedPreprocessor {
     }
 
     fun features(): FloatArray {
-        val mel = FloatArray(MELS * FRAMES)
+        val advance = min(FRAMES, pendingSamples / HOP)
+        pendingSamples -= advance * HOP
+        if (!initialized || advance >= FRAMES - 3) {
+            for (frame in 0 until FRAMES) computeFrame(frame)
+            initialized = true
+        } else if (advance > 0) {
+            for (mel in 0 until MELS) {
+                val base = mel * FRAMES
+                System.arraycopy(melBuffer, base + advance, melBuffer, base, FRAMES - advance)
+            }
+            computeFrame(0)
+            computeFrame(1)
+            val firstChanged = max(2, FRAMES - advance - 2)
+            for (frame in firstChanged until FRAMES) computeFrame(frame)
+        }
+        for (mel in 0 until MELS) {
+            val base = mel * FRAMES
+            var mean = 0.0
+            for (frame in 0 until FRAMES) mean += melBuffer[base + frame]
+            mean /= FRAMES
+            for (frame in 0 until FRAMES) output[base + frame] = (melBuffer[base + frame] - mean).toFloat()
+        }
+        return output
+    }
+
+    private fun computeFrame(frame: Int) {
         val re = DoubleArray(FFT)
         val im = DoubleArray(FFT)
         val power = DoubleArray(BINS)
-        for (frame in 0 until FRAMES) {
-            val start = frame * HOP - FFT / 2
-            for (n in 0 until FFT) {
-                var idx = start + n
-                if (idx < 0) idx = -idx
-                else if (idx >= WINDOW) idx = 2 * (WINDOW - 1) - idx
-                idx = idx.coerceIn(0, WINDOW - 1)
-                val wIndex = n - (FFT - WIN) / 2
-                re[n] = if (wIndex in 0 until WIN) audio[idx] * hann[wIndex] else 0.0
-                im[n] = 0.0
-            }
-            fft(re, im)
-            for (k in 0 until BINS) power[k] = re[k] * re[k] + im[k] * im[k]
-            for (m in 0 until MELS) {
-                var acc = 0.0
-                for (k in 0 until BINS) acc += melWeights[m][k] * power[k]
-                mel[m * FRAMES + frame] = ln(max(acc, 1e-9)).toFloat()
-            }
+        val start = frame * HOP - FFT / 2
+        for (n in 0 until FFT) {
+            var idx = start + n
+            if (idx < 0) idx = -idx
+            else if (idx >= WINDOW) idx = 2 * (WINDOW - 1) - idx
+            idx = idx.coerceIn(0, WINDOW - 1)
+            val wIndex = n - (FFT - WIN) / 2
+            re[n] = if (wIndex in 0 until WIN) audio[idx] * hann[wIndex] else 0.0
+            im[n] = 0.0
         }
-        for (m in 0 until MELS) {
-            val base = m * FRAMES
-            var mean = 0.0
-            for (f in 0 until FRAMES) mean += mel[base + f]
-            mean /= FRAMES
-            for (f in 0 until FRAMES) mel[base + f] = (mel[base + f] - mean).toFloat()
+        fft(re, im)
+        for (k in 0 until BINS) power[k] = re[k] * re[k] + im[k] * im[k]
+        for (mel in 0 until MELS) {
+            var acc = 0.0
+            for (k in 0 until BINS) acc += melWeights[mel][k] * power[k]
+            melBuffer[mel * FRAMES + frame] = ln(max(acc, 1e-9)).toFloat()
         }
-        return mel
     }
 
     private fun fft(re: DoubleArray, im: DoubleArray) {
