@@ -6,18 +6,20 @@ audio must not be sent to a server during wake-word detection.
 
 ## Status
 
-**Training recipe only. Android inference is not wired up yet.** Do not enable
-the existing `always_listen` setting expecting this model to be active. The
-current JarvisService still uses Android SpeechRecognizer while the display is
-on and pauses its recognizer when the display turns off.
+**Training recipe + Android runtime groundwork. The custom model is not trained
+or installed yet.** The app now contains a Kotlin microfrontend port, a
+streaming LiteRT detector and an AudioRecord capture loop. JarvisService uses
+them only when the model file exists at
+`filesDir/wakeword/ru_kumar_mww.tflite`; otherwise the existing SpeechRecognizer
+path remains unchanged. Screen-off wake detection is not active until the
+trained model is installed and the device tests pass.
 
-The selected microWakeWord trainer exports a streaming, quantized TFLite model.
-Its documented inference pipeline also requires the matching 16 kHz audio
-frontend (`pymicro-features`), stateful model invocation, and sliding-window
-thresholding. A TFLite file alone is not a compatible Android implementation.
-The trainer's reference runtime is Python/Linux and ESPHome-oriented, so this
-project must port or package the exact frontend for Android before enabling
-the feature. No placeholder detector or unverified TFLite dependency is added.
+The trainer exports a streaming, quantized TFLite model. The Android runtime
+uses the matching 16 kHz frontend, stateful LiteRT invocation and sliding-window
+thresholding. The frontend is derived from the Kotlin port in
+GlassworksHQ/glassworks; its Apache-2.0 and BSD-3-Clause notices are included
+under `wakeword/`. The custom model itself is still missing, so the runtime
+cannot activate yet.
 
 ## Why this route
 
