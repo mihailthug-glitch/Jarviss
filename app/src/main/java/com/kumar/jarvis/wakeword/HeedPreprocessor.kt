@@ -77,6 +77,9 @@ internal class HeedPreprocessor {
     private var initialized = false
     private val hann = DoubleArray(WIN) { 0.5 - 0.5 * cos(2.0 * PI * it / WIN) }
     private val melWeights = buildMelWeights()
+    private val fftRe = DoubleArray(FFT)
+    private val fftIm = DoubleArray(FFT)
+    private val fftPower = DoubleArray(BINS)
     private val fftCos = DoubleArray(FFT / 2) { cos(-2.0 * PI * it / FFT) }
     private val fftSin = DoubleArray(FFT / 2) { sin(-2.0 * PI * it / FFT) }
     private val bitReverse = IntArray(FFT) { i -> Integer.reverse(i) ushr (32 - 9) }
@@ -132,9 +135,9 @@ internal class HeedPreprocessor {
     }
 
     private fun computeFrame(frame: Int) {
-        val re = DoubleArray(FFT)
-        val im = DoubleArray(FFT)
-        val power = DoubleArray(BINS)
+        val re = fftRe
+        val im = fftIm
+        val power = fftPower
         val start = frame * HOP - FFT / 2
         for (n in 0 until FFT) {
             var idx = start + n
