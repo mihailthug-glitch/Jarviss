@@ -21,6 +21,13 @@ internal object AgentLoopGuard {
         return failureMarkers.any { marker -> normalized.contains(marker) }
     }
 
+    /** A protected app must not receive automated UI or global-navigation actions. */
+    fun shouldBlockProtectedInteraction(isProtectedWindow: Boolean): Boolean = isProtectedWindow
+
+    /** Continue only after a non-empty batch where every requested action succeeded. */
+    fun shouldContinue(modelRequested: Boolean, actionCount: Int, successfulCount: Int, stopped: Boolean): Boolean =
+        modelRequested && !stopped && actionCount > 0 && successfulCount == actionCount
+
     /** Canonical JSON key: object property order must not bypass duplicate-action protection. */
     fun actionKey(action: JSONObject): String {
         val canonical = JSONObject()
