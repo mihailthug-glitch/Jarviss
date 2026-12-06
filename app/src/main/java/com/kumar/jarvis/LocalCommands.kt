@@ -63,19 +63,23 @@ object LocalCommands {
 
         // --- память ---
         val rawT = raw.trim()
-        Regex("^(кумар[, ]+)?(запомни|запиши|запомни пожалуйста)[, ]+(что )?(.+)$", RegexOption.IGNORE_CASE).find(rawT)?.let { m ->
-            val fact = m.groupValues[4].trim()
-            return if (Memory.addFact(ctx, fact)) "Запомнил" else "Это я запоминать не буду"
+        Regex("^(кумар[, ]+)?(запомни пожалуйста|запомни|запиши)[, ]+(?:что[, ]*)?(.+)$", RegexOption.IGNORE_CASE).find(rawT)?.let { m ->
+            val fact = m.groupValues[3].trim().trimEnd('.', '!', '?', ',')
+            return if (Memory.addFact(ctx, fact)) "Запомнил" else "Не удалось сохранить: данные могут быть чувствительными или хранилище недоступно"
         }
-        Regex("^(кумар[, ]+)?забудь[, ]*(всё|все|что )?(.*)$", RegexOption.IGNORE_CASE).find(rawT)?.let { m ->
-            val q = (m.groupValues[2] + m.groupValues[3]).trim().removePrefix("что").trim()
-            val all = q.isEmpty() || m.groupValues[2].lowercase().startsWith("вс")
-            val n = Memory.forget(ctx, if (all) "" else q)
-            return if (n > 0) "Забыл" else "Такого я и не помнил"
+        Regex("^(кумар[, ]+)?забудь(?:[, ]+|[, ]*)(.*)$", RegexOption.IGNORE_CASE).find(rawT)?.let { m ->
+            val rawQuery = m.groupValues[2].trim()
+            val q = rawQuery.trimEnd('.', '!', '?', ',')
+            val normalized = q.lowercase().replace('ё', 'е')
+            if (rawQuery.isNotBlank() && q.isBlank()) return "Не понял, что именно забыть"
+            val all = rawQuery.isBlank() || normalized in setOf("все", "все записи", "все данные", "всю память")
+            val target = if (normalized.startsWith("что ")) q.drop(4).trim() else q
+            if (!all && target.isBlank()) return "Не понял, что именно забыть"
+            val n = Memory.forget(ctx, if (all) "" else target)
+            return when { n > 0 -> "Забыл"; n < 0 -> "Не удалось обновить память: хранилище недоступно"; else -> "Такого я и не помнил" }
         }
         if (Regex("(что ты (помнишь|знаешь) (обо мне|про меня)|что ты обо мне знаешь|покажи память)").containsMatchIn(t)) {
-            val f = Memory.facts(ctx)
-            return if (f.isEmpty()) "Пока ничего не запомнил. Скажи «запомни, что…»" else "Помню: " + f.takeLast(6).joinToString("; ")
+            return Memory.overview(ctx)
         }
         // --- режим шёпота ---
         if (Regex("(выключи|отключи|убери) (режим )?шепот|говори (нормально|громко|обычно)|шепот (выключи|отключи)").containsMatchIn(t)) {
@@ -91,7 +95,7 @@ object LocalCommands {
             val fresh = System.currentTimeMillis() < pd.until
             pending = null
             if (fresh) {
-                if (Regex("^(да|давай|отправляй|отправь|ага|угу|ок|окей|конечно|шли|подтверждаю)$").matches(t)) return result(pd.run(), "Готово")
+                if (Regex("^(да|давай|отправляй|отправь|ага|угу|ок|окей|конечно|шли|подтверждаю)$").matches(t)) return result(pd.run(), "Сообщение подготовлено. Проверь текст и отправь вручную.")
                 if (Regex("^(нет|не надо|не отправляй|отмена|отставить|стоп)$").matches(t)) return "Отменил"
             }
         }
@@ -114,9 +118,9 @@ object LocalCommands {
             val who = mWho.trim()
             val text = mText.trim().replaceFirstChar { it.uppercase() }
             pending = Pending(System.currentTimeMillis() + 25000L) {
-                act(ctx, "messenger_message", "app" to app, "contact" to who, "text" to text, "send" to true)
+                act(ctx, "messenger_message", "app" to app, "contact" to who, "text" to text)
             }
-            return "Отправить $who в $app: «$text»? Скажи «да» или «нет»?"
+            return "Подготовить сообщение для $who в $app: «$text»? Скажи «да» или «нет»?"
         }
         val callA = Regex("^(?:кумар )?(?:позвони|набери|вызови|звони)(?: в| через| по)? $appRe (\\S+)$", RegexOption.IGNORE_CASE).find(cleaned)
         val callB = Regex("^(?:кумар )?(?:позвони|набери|вызови|звони) (\\S+) (?:в |во |через |по )$appRe$", RegexOption.IGNORE_CASE).find(cleaned)
@@ -128,7 +132,7 @@ object LocalCommands {
         if (callPair != null) {
             val app = appName(callPair.first.lowercase())
             val who = callPair.second.trim()
-            return result(act(ctx, "messenger_call", "app" to app, "contact" to who), "Звоню $who в $app")
+            return result(act(ctx, "messenger_call", "app" to app, "contact" to who), "Открыл чат с $who в $app. Нажми кнопку вызова самостоятельно.")
         }
         val chatM = Regex("^(?:кумар )?(?:открой|покажи) чат (?:с |со )?(\\S+) (?:в |во )$appRe$", RegexOption.IGNORE_CASE).find(cleaned)
         if (chatM != null) {
@@ -244,10 +248,10 @@ object LocalCommands {
             val target = mt.groupValues[3].trim()
             val digits = target.replace(" ", "")
             return if (digits.length >= 5 && digits.all { it.isDigit() || it == '+' }) {
-                result(act(ctx, "call", "number" to digits), "Звоню")
+                result(act(ctx, "call", "number" to digits), "Номер открыт в звонилке. Проверь его и нажми вызов самостоятельно.")
             } else {
                 val r = act(ctx, "call", "contact" to target)
-                result(r, "Звоню: $target")
+                result(r, "Открыл звонилку для $target. Проверь контакт и нажми вызов самостоятельно.")
             }
         }
 

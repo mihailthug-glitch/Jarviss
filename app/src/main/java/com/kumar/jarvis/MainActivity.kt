@@ -320,7 +320,7 @@ class MainActivity : Activity() {
         add(hero, helperRow, 10)
         val serviceState = label("Проверка состояния…", 12f, muted).apply { tag = "service_state"; gravity = Gravity.CENTER }
         add(hero, serviceState, 12)
-        add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на HTTPS-сервер. Текст экрана передаётся только после отдельного включения этой функции.", 10.5f, muted).apply { gravity = Gravity.CENTER }, 16)
+        add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на HTTPS-сервер. Текст и снимок экрана передаются только после отдельного включения этой функции.", 10.5f, muted).apply { gravity = Gravity.CENTER }, 16)
         add(root, hero, 8)
         val controls = LinearLayout(this) // kept as an empty anchor for showPanel()
         add(root, controls, 0)
@@ -369,9 +369,9 @@ class MainActivity : Activity() {
                 shortToast("Сначала включи блокировку экрана (PIN, ключ или отпечаток) в настройках Android.")
             } else p.edit().putBoolean("app_lock", enabled).apply()
         }
-        addSwitch(setup, "share_screen_context", "Чтение текста экрана для ИИ", "Передаёт видимые подписи и кнопки серверу только после включения.", p.getBoolean("share_screen_context", false)) { enabled ->
+        addSwitch(setup, "share_screen_context", "Передача экрана для ИИ", "После включения отправляет Gemini видимый текст и снимок текущего экрана для понимания интерфейса. Не включай в банковских и приватных приложениях.", p.getBoolean("share_screen_context", false)) { enabled ->
             p.edit().putBoolean("share_screen_context", enabled).apply()
-            log(if (enabled) "✅ Передача текста экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача текста экрана ВЫКЛЮЧЕНА.")
+            log(if (enabled) "✅ Передача текста и снимков экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача экрана ВЫКЛЮЧЕНА.")
         }
         addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Локальное распознавание, если Android поддерживает русский офлайн-пакет; иначе системный режим.", p.getBoolean("always_listen", false)) { enabled ->
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -423,12 +423,11 @@ class MainActivity : Activity() {
             p.edit().putBoolean("conversation", enabled).apply(); log(if (enabled) "✅ Режим диалога включён." else "⏸ Режим диалога выключен.")
         }
         add(setup, button("ПАМЯТЬ КУМАРА: ПОКАЗАТЬ", action = {
-            val f = Memory.facts(this)
-            log(if (f.isEmpty()) "Память пуста. Скажи: «Кумар, запомни, что меня зовут …»" else "Память (${f.size}):\n" + f.joinToString("\n") { "• $it" })
+            log(Memory.overview(this))
         }), 8)
         add(setup, button("ПАМЯТЬ КУМАРА: ОЧИСТИТЬ ВСЁ", action = {
             val n = Memory.forget(this, "")
-            log("Память очищена ($n фактов и история разговоров).")
+            log("Память очищена: удалено записей $n.")
         }), 8)
         add(setup, button("ПРОВЕРИТЬ ОБНОВЛЕНИЯ (сейчас build ${Updater.currentBuild(this)})", action = {
             log("⏳ Проверяю обновления…")

@@ -1,6 +1,7 @@
 package com.kumar.jarvis
 
 import android.content.Context
+import android.util.Base64
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -11,7 +12,7 @@ object Brain {
         if (!contains("url")) edit().putString("url", DEFAULT_SERVER_URL).apply()
     }
 
-    fun ask(ctx: Context, text: String, screen: String, step: Int, history: String, memory: String = "", retry: Boolean = true): JSONObject {
+    fun ask(ctx: Context, text: String, screen: String, step: Int, history: String, memory: String = "", retry: Boolean = true, screenImage: ByteArray? = null): JSONObject {
         val p = prefs(ctx)
         val base = (p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
         if (base.isBlank()) return JSONObject().put("say", "Не задан адрес сервера.")
@@ -36,12 +37,15 @@ object Brain {
                 .put("step", step.coerceIn(0, 5))
                 .put("history", history.take(1000))
                 .put("memory", memory.take(2400))
+            if (screenImage != null && screenImage.size <= 180_000) {
+                body.put("screen_image", Base64.encodeToString(screenImage, Base64.NO_WRAP))
+            }
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
             if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")
             if (code == 401) {
                 Auth.expireAccess(ctx)
-                return if (retry) ask(ctx, text, screen, step, history, memory, retry = false)
+                return if (retry) ask(ctx, text, screen, step, history, memory, retry = false, screenImage = screenImage)
                 else JSONObject().put("say", "Сессия истекла. Войди в аккаунт заново в настройках.")
             }
             val stream = if (code < 400) c.inputStream else c.errorStream
@@ -72,6 +76,7 @@ object Brain {
         step: Int,
         history: String,
         memory: String = "",
+        screenImage: ByteArray? = null,
         isActive: () -> Boolean = { true },
         onDelta: (String) -> Unit
     ): JSONObject? {
@@ -104,12 +109,15 @@ object Brain {
                 .put("step", step.coerceIn(0, 5))
                 .put("history", history.take(1000))
                 .put("memory", memory.take(2400))
+            if (screenImage != null && screenImage.size <= 180_000) {
+                body.put("screen_image", Base64.encodeToString(screenImage, Base64.NO_WRAP))
+            }
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
             if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")
             if (code == 401) {
                 Auth.expireAccess(ctx)
-                return ask(ctx, text, screen, step, history, memory)
+                return ask(ctx, text, screen, step, history, memory, screenImage = screenImage)
             }
             if (code == 404 || code == 405 || code == 501 || code >= 500) return null
             if (code != 200) return JSONObject().put("say", "Ошибка потокового сервера: $code")

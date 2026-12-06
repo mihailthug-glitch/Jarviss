@@ -49,7 +49,8 @@ object Auth {
         try {
             val (code, json) = post(ctx, "/auth/refresh", JSONObject().put("refresh_token", refresh))
             when {
-                code == 200 && json.optString("access_token").isNotBlank() -> { store(ctx, json); json.optString("access_token") }
+                code == 200 && json.optString("access_token").isNotBlank() ->
+                    if (store(ctx, json)) json.optString("access_token") else ""
                 code == 401 -> { clear(ctx); "" }          // сессия отозвана или истекла — нужно войти заново
                 else -> if (access.isNotBlank()) access else ""
             }
@@ -69,7 +70,9 @@ object Auth {
         return try {
             val (code, json) = post(ctx, path, JSONObject().put("username", u).put("password", password))
             if (code == 200 && json.optString("access_token").isNotBlank()) {
-                store(ctx, json)
+                if (!store(ctx, json)) {
+                    return Result(false, "Не удалось безопасно сохранить сессию. Проверь память телефона и повтори вход.")
+                }
                 Brain.prefs(ctx).edit().putString("username", u).apply()
                 Result(true, if (path.endsWith("register")) "Аккаунт создан, ты вошёл как $u" else "Ты вошёл как $u")
             } else {
@@ -80,11 +83,29 @@ object Auth {
         }
     }
 
-    private fun store(ctx: Context, json: JSONObject) {
-        SecretStore.put(ctx, json.optString("access_token"), ACCESS)
-        SecretStore.put(ctx, json.optString("refresh_token"), REFRESH)
-        val ttl = json.optLong("expires_in", 3600L)
-        Brain.prefs(ctx).edit().putLong("access_exp", System.currentTimeMillis() + ttl * 1000L).apply()
+    /** Store both session tokens atomically from the app's point of view. Never report login success
+     * when either encrypted write or the expiry metadata commit fails. */
+    private fun store(ctx: Context, json: JSONObject): Boolean {
+        val access = json.optString("access_token")
+        val refresh = json.optString("refresh_token")
+        if (access.isBlank() || refresh.isBlank()) return false
+
+        if (!SecretStore.put(ctx, access, ACCESS)) return false
+        if (!SecretStore.put(ctx, refresh, REFRESH)) {
+            SecretStore.put(ctx, "", ACCESS)
+            SecretStore.put(ctx, "", REFRESH)
+            return false
+        }
+
+        val ttl = json.optLong("expires_in", 3600L).coerceIn(60L, 86400L * 90L)
+        val committed = Brain.prefs(ctx).edit()
+            .putLong("access_exp", System.currentTimeMillis() + ttl * 1000L)
+            .commit()
+        if (!committed) {
+            SecretStore.put(ctx, "", ACCESS)
+            SecretStore.put(ctx, "", REFRESH)
+        }
+        return committed
     }
 
     private fun clear(ctx: Context) {

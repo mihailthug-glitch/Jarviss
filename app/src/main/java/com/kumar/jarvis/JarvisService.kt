@@ -724,6 +724,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         worker.execute {
             var history = ""
             var asked = false
+            var stopAgentLoop = false
+            val executedActionKeys = HashSet<String>()
             try {
                 if (generation != taskGeneration) return@execute
                 val local = try { LocalCommands.tryHandle(this, command) }
@@ -741,15 +743,18 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 }
                 for (step in 0 until 6) {
                     if (generation != taskGeneration) break
-                    val screen = if (Brain.prefs(this).getBoolean("share_screen_context", false)) {
+                    val shareScreen = Brain.prefs(this).getBoolean("share_screen_context", false)
+                    val screen = if (shareScreen) {
                         KumarAccessibility.instance?.dump().orEmpty().take(1800)
                     } else ""
+                    val screenImage = if (shareScreen) KumarAccessibility.instance?.captureScreenshotJpeg() else null
                     val t0 = SystemClock.elapsedRealtime()
                     val streamedText = StringBuilder()
                     val speechBuffer = StringBuilder()
                     val response = try {
                         Brain.askStreaming(
-                            this, command, screen, step, history, Memory.context(this),
+                            this, command, screen, step, history, Memory.context(this, command),
+                            screenImage = screenImage,
                             isActive = { generation == taskGeneration },
                             onDelta = { piece ->
                                 if (generation == taskGeneration) {
@@ -768,7 +773,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                                     }
                                 }
                             }
-                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this))
+                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this, command), screenImage = screenImage)
                     } catch (e: Exception) {
                         if (generation == taskGeneration) {
                             Bus.log("Сервер недоступен: ${e.message}")
@@ -794,7 +799,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     response.optJSONArray("remember")?.let { arr ->
                         for (i in 0 until arr.length()) {
                             if (generation != taskGeneration) return@execute
-                            Memory.addFact(this, arr.optString(i))
+                            when (val item = arr.opt(i)) {
+                                is org.json.JSONObject -> when (item.optString("type")) {
+                                    "fact" -> Memory.addFact(this, item.optString("text"))
+                                    "project" -> Memory.addProject(this, item.optString("name"), item.optString("summary"), item.optString("status", "active"))
+                                    "episode" -> Memory.addEpisode(this, item.optString("title"), item.optString("detail"))
+                                    "knowledge" -> Memory.addKnowledge(this, item.optString("topic"), item.optString("content"))
+                                    "task" -> Memory.recordTask(this, item.optString("task"), item.optString("status"), item.optString("result"))
+                                }
+                                is String -> Memory.addFact(this, item)
+                            }
                         }
                     }
                     if (phrase.isNotBlank()) Memory.addTurn(this, command, phrase)
@@ -807,19 +821,53 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         AssistantCard.answer(this, phrase)
                     }
                     val actions = response.optJSONArray("actions")
+                    val requestedActionCount = actions?.length() ?: 0
+                    var successfulActionCount = 0
                     if (actions != null) {
-                        if (actions.length() > 8) Bus.log("⚠️ Лишние действия ИИ отброшены (лимит 8).")
-                        for (index in 0 until minOf(actions.length(), 8)) {
-                            if (generation != taskGeneration) return@execute
-                            val action = actions.optJSONObject(index) ?: continue
-                            val result = Actions.run(this, action)
-                            Bus.log("→ ${action.optString("type")}: $result")
-                            history += "${action.optString("type")}: $result; "
-                            overlayText = (overlayText + "\n→ " + result).trim()
-                            if (phrase.isBlank()) AssistantCard.answer(this, result)
+                        if (requestedActionCount > 8) {
+                            Bus.log("⛔ Agent Loop остановлен: модель вернула больше 8 действий за один шаг.")
+                            stopAgentLoop = true
+                        } else {
+                            var observedScreen = screen.takeIf { shareScreen }
+                            for (index in 0 until requestedActionCount) {
+                                if (generation != taskGeneration) return@execute
+                                val action = actions.optJSONObject(index)
+                                if (action == null) {
+                                    Bus.log("⛔ Agent Loop остановлен: некорректное действие в плане.")
+                                    stopAgentLoop = true
+                                    break
+                                }
+                                if (!executedActionKeys.add(AgentLoopGuard.actionKey(action))) {
+                                    Bus.log("⛔ Agent Loop остановлен: Кумар повторил уже выполненное действие.")
+                                    stopAgentLoop = true
+                                    break
+                                }
+                                val result = Actions.run(this, action)
+                                val afterScreen = if (shareScreen) {
+                                    KumarAccessibility.instance?.dump()?.take(1800)
+                                } else null
+                                val observation = AgentLoopGuard.screenObservation(observedScreen, afterScreen)
+                                if (shareScreen) observedScreen = afterScreen
+                                Bus.log("→ ${action.optString("type")}: $result ($observation)")
+                                history += "${action.optString("type")}: $result; Проверка экрана: $observation; "
+                                overlayText = (overlayText + "\n→ " + result + " · " + observation).trim()
+                                if (phrase.isBlank()) AssistantCard.answer(this, result)
+                                if (AgentLoopGuard.isActionFailure(result)) {
+                                    Bus.log("⛔ Agent Loop остановлен: действие не выполнено.")
+                                    stopAgentLoop = true
+                                    break
+                                }
+                                successfulActionCount++
+                            }
                         }
                     }
-                    if (!response.optBoolean("continue", false)) break
+                    if (!AgentLoopGuard.shouldContinue(
+                            response.optBoolean("continue", false),
+                            requestedActionCount,
+                            successfulActionCount,
+                            stopAgentLoop
+                        )
+                    ) break
                 }
             } catch (e: Exception) {
                 if (generation == taskGeneration) {
