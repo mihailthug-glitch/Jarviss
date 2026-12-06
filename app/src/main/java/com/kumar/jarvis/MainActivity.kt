@@ -263,12 +263,11 @@ class MainActivity : Activity() {
             downloadAndInstall(u) { openUpdate(u) }
         }, 10)
         add(updateBox, button("ПОЗЖЕ") {
-            p.edit().putInt("update_dismissed", updateInfo?.build ?: 0).apply(); updateBox.visibility = View.GONE
+            updateBox.visibility = View.GONE // hidden until the next launch; the banner returns while the app is outdated
         }, 6)
         add(root, updateBox, 12)
         fun showUpdate(info: Updater.Info?, force: Boolean) {
             if (info == null) return
-            if (!force && p.getInt("update_dismissed", 0) >= info.build) return
             updateInfo = info
             updateTitle.text = "🆕 Доступна новая версия: build ${info.build}"
             updateNotes.text = "У тебя build ${Updater.currentBuild(this)}." + (if (info.notes.isNotBlank()) "\n" + info.notes.lines().take(4).joinToString("\n") else "")
