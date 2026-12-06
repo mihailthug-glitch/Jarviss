@@ -373,7 +373,7 @@ class MainActivity : Activity() {
             p.edit().putBoolean("share_screen_context", enabled).apply()
             log(if (enabled) "✅ Передача текста и снимков экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача экрана ВЫКЛЮЧЕНА.")
         }
-        addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Постоянное распознавание расходует заряд. Микрофон автоматически выключается при блокировке экрана; для максимальной экономии оставь режим выключенным и используй кнопку «Говорить».", p.getBoolean("always_listen", false)) { enabled ->
+        addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Локальный детектор «Кумар» будет работать с выключенным экраном после установки модели. Пока модели нет, действует прежнее распознавание только при включённом экране. Xiaomi HyperOS может ограничивать фоновую работу.", p.getBoolean("always_listen", false)) { enabled ->
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 p.edit().putBoolean("always_listen", false).apply()
                 log("❌ Не включено: сначала разреши доступ к микрофону.")
