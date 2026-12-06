@@ -74,8 +74,7 @@ object LocalCommands {
             return if (n > 0) "Забыл" else "Такого я и не помнил"
         }
         if (Regex("(что ты (помнишь|знаешь) (обо мне|про меня)|что ты обо мне знаешь|покажи память)").containsMatchIn(t)) {
-            val f = Memory.facts(ctx)
-            return if (f.isEmpty()) "Пока ничего не запомнил. Скажи «запомни, что…»" else "Помню: " + f.takeLast(6).joinToString("; ")
+            return Memory.overview(ctx)
         }
         // --- режим шёпота ---
         if (Regex("(выключи|отключи|убери) (режим )?шепот|говори (нормально|громко|обычно)|шепот (выключи|отключи)").containsMatchIn(t)) {
