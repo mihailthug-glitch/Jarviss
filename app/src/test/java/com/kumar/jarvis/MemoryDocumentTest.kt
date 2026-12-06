@@ -127,6 +127,22 @@ class MemoryDocumentTest {
         assertEquals(false, AgentLoopGuard.actionKey(first) == AgentLoopGuard.actionKey(second))
     }
 
+    @Test
+    fun agentLoopNeverContinuesWithoutACompletedActionBatch() {
+        assertEquals(false, AgentLoopGuard.shouldContinue(true, 0, 0, false))
+        assertEquals(false, AgentLoopGuard.shouldContinue(true, 2, 0, false))
+        assertEquals(false, AgentLoopGuard.shouldContinue(true, 2, 1, false))
+        assertEquals(false, AgentLoopGuard.shouldContinue(true, 2, 2, true))
+        assertEquals(false, AgentLoopGuard.shouldContinue(false, 2, 2, false))
+        assertEquals(true, AgentLoopGuard.shouldContinue(true, 2, 2, false))
+    }
+
+    @Test
+    fun protectedWindowsBlockAutomatedInteractions() {
+        assertEquals(true, AgentLoopGuard.shouldBlockProtectedInteraction(true))
+        assertEquals(false, AgentLoopGuard.shouldBlockProtectedInteraction(false))
+    }
+
     @Test(expected = org.json.JSONException::class)
     fun rejectsMalformedJson() {
         Memory.parseDocument("""{"facts":[}""")
