@@ -371,7 +371,7 @@ class MainActivity : Activity() {
         }
         addSwitch(setup, "share_screen_context", "Передача экрана для ИИ", "После включения отправляет Gemini видимый текст и снимок текущего экрана для понимания интерфейса. Не включай в банковских и приватных приложениях.", p.getBoolean("share_screen_context", false)) { enabled ->
             p.edit().putBoolean("share_screen_context", enabled).apply()
-            log(if (enabled) "✅ Передача текста экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача текста экрана ВЫКЛЮЧЕНА.")
+            log(if (enabled) "✅ Передача текста и снимков экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача экрана ВЫКЛЮЧЕНА.")
         }
         addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Локальное распознавание, если Android поддерживает русский офлайн-пакет; иначе системный режим.", p.getBoolean("always_listen", false)) { enabled ->
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
