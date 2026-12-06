@@ -141,6 +141,12 @@ object Memory {
     private fun clean(value: String, max: Int): String =
         value.trim().replace(Regex("\\s+"), " ").take(max)
 
+    private fun normalizeMemoryText(text: String): String = text.trim().lowercase()
+        .replace('ё', 'е')
+        .replace(Regex("[^\\\\p{L}\\\\p{N}]+"), " ")
+        .replace(Regex("\\\\s+"), " ")
+        .trim()
+
     private fun objectText(value: JSONObject, vararg fields: String): String =
         fields.map { value.optString(it) }.filter { it.isNotBlank() }.joinToString(" ")
 
@@ -156,9 +162,9 @@ object Memory {
         val value = load(ctx)
         val array = value.optJSONArray(key) ?: JSONArray()
         val items = (0 until array.length()).mapNotNull { array.optJSONObject(it) }.toMutableList()
-        val identity = identityField?.let { values.optString(it).trim().lowercase() }
+        val identity = identityField?.let { normalizeMemoryText(values.optString(it)) }
         val existing = if (identity.isNullOrBlank()) -1 else items.indexOfFirst {
-            it.optString(identityField).trim().lowercase() == identity
+            normalizeMemoryText(it.optString(identityField)) == identity
         }
         if (existing >= 0) items[existing] = values else items.add(values)
         while (items.size > maxItems) items.removeAt(0)
@@ -177,7 +183,7 @@ object Memory {
         val value = load(ctx)
         val array = value.optJSONArray("facts") ?: JSONArray()
         val items = (0 until array.length()).map { array.optString(it) }.toMutableList()
-        if (items.any { it.equals(cleaned, ignoreCase = true) }) return true
+        if (items.any { normalizeMemoryText(it) == normalizeMemoryText(cleaned) }) return true
         items.add(cleaned)
         while (items.size > MAX_FACTS) items.removeAt(0)
         value.put("facts", JSONArray(items))
@@ -387,7 +393,7 @@ object Memory {
     /** Удаляет совпадающие записи во всех разделах; пустой запрос или «всё» очищает всю память. */
     fun forget(ctx: Context, query: String): Int = synchronized(lock) {
         val value = load(ctx)
-        fun normalizeForgetText(text: String): String = text.trim().lowercase()
+        fun normalizeMemoryText(text: String): String = text.trim().lowercase()
             .replace('ё', 'е')
             .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
             .replace(Regex("\\s+"), " ")
