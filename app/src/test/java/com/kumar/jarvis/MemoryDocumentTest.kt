@@ -84,6 +84,16 @@ class MemoryDocumentTest {
         assertEquals(true, parsed.getJSONObject("custom").getBoolean("enabled"))
     }
 
+    @Test
+    fun rejectsWrongTypesInKnownRecordFields() {
+        assertThrows(IllegalStateException::class.java) {
+            Memory.parseDocument("""{"projects":[{"name":42}]}""")
+        }
+        assertThrows(IllegalStateException::class.java) {
+            Memory.parseDocument("""{"tasks":[{"task":"backup","updated_at":"yesterday"}]}""")
+        }
+    }
+
     @Test(expected = org.json.JSONException::class)
     fun rejectsMalformedJson() {
         Memory.parseDocument("""{"facts":[}""")
