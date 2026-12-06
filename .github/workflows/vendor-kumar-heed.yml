@@ -1,0 +1,101 @@
+name: Vendor Kumar Heed model and build Android
+on:
+  push:
+    branches:
+      - feature/kumar-heed-android-runtime
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: vendor-kumar-heed-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  vendor-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Download successful Heed training artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kumar-heed-candidate
+          repository: ${{ github.repository }}
+          run-id: 47715261709
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: /tmp/kumar-heed
+
+      - name: Vendor verified FP32 model and metadata into app assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODEL="$(find /tmp/kumar-heed -type f -name wake.onnx -print -quit)"
+          META="$(find /tmp/kumar-heed -type f -name wake.json -print -quit)"
+          test -n "$MODEL" && test -n "$META"
+          echo "c1acbbe842b2e8f081b974813e0f8eefe8f1d46dd5aa14345bbc38402fec90991  $MODEL" | sha256sum -c -
+          echo "3a6471eb1d1bd9529a40bdcb617c235742f4a5693f133f49cc2e4251bb627066  $META" | sha256sum -c -
+          mkdir -p app/src/main/assets/kumar-heed
+          cp "$MODEL" app/src/main/assets/kumar-heed/wake.onnx
+          cp "$META" app/src/main/assets/kumar-heed/wake.json
+          test "$(stat -c%s app/src/main/assets/kumar-heed/wake.onnx)" -gt 100000
+
+      - name: Commit bundled model assets
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/kumar-heed/wake.onnx app/src/main/assets/kumar-heed/wake.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Bundle verified Kumar Heed wake-word model"
+            git push origin HEAD:${{ github.ref_name }}
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Create temporary Firebase config for compile-only CI
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "123456789012",
+              "project_id": "kumar-ci-placeholder",
+              "storage_bucket": "kumar-ci-placeholder.appspot.com"
+            },
+            "client": [{
+              "client_info": {
+                "mobilesdk_app_id": "1:123456789012:android:0000000000000000",
+                "android_client_info": { "package_name": "com.kumar.jarvis" }
+              },
+              "api_key": [{ "current_key": "ci-placeholder-not-a-real-key" }]
+            }],
+            "configuration_version": "1"
+          }
+          JSON
+
+      - name: Run unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest
+
+      - name: Assemble debug APK
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarviss-heed-integration-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
