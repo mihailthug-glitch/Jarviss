@@ -195,6 +195,7 @@ object Memory {
                 .put("status", cleanStatus)
                 .put("result", cleanResult)
                 .put("updated_at", System.currentTimeMillis()),
+            "task",
         )
     }
 
