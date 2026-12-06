@@ -400,6 +400,18 @@ object Memory {
         val value = load(ctx)
         val builder = StringBuilder()
         val relevant = if (query.isBlank()) emptyList() else search(ctx, query, 6)
+        fun appendObjects(key: String, heading: String, fields: Array<String>, maxItems: Int) {
+            val items = value.optJSONArray(key) ?: JSONArray()
+            val recent = (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+                .sortedByDescending { maxOf(it.optLong("updated_at"), it.optLong("created_at")) }
+                .take(maxItems)
+            if (recent.isEmpty()) return
+            builder.append(heading).append(":\n")
+            for (item in recent) {
+                val line = objectText(item, *fields)
+                if (line.isNotBlank() && !isSensitive(line)) builder.append("- ").append(line).append('\n')
+            }
+        }
         if (relevant.isNotEmpty()) {
             builder.append("Релевантная память (локальный поиск):\n")
             relevant.forEach { builder.append("- ").append(it).append('\n') }
@@ -410,16 +422,6 @@ object Memory {
                 for (i in maxOf(0, facts.length() - 8) until facts.length()) {
                     val fact = facts.optString(i)
                     if (!isSensitive(fact)) builder.append("- ").append(fact).append('\n')
-                }
-            }
-            fun appendObjects(key: String, heading: String, fields: Array<String>, maxItems: Int) {
-                val items = value.optJSONArray(key) ?: JSONArray()
-                if (items.length() == 0) return
-                builder.append(heading).append(":\n")
-                for (i in maxOf(0, items.length() - maxItems) until items.length()) {
-                    val item = items.optJSONObject(i) ?: continue
-                    val line = objectText(item, *fields)
-                    if (line.isNotBlank() && !isSensitive(line)) builder.append("- ").append(line).append('\n')
                 }
             }
             appendObjects("episodes", "События", arrayOf("title", "detail"), 4)
