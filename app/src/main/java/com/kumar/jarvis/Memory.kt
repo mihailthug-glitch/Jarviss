@@ -35,7 +35,7 @@ object Memory {
         return value
     }
 
-    private fun parse(raw: String): JSONObject {
+    internal fun parseDocument(raw: String): JSONObject {
         val value = JSONObject(raw)
         arrayKeys.forEach { key ->
             if (value.has(key) && value.optJSONArray(key) == null) {
@@ -43,8 +43,33 @@ object Memory {
             }
             if (!value.has(key)) value.put(key, JSONArray())
         }
+
+        // Validate every row before accepting the document. Silently skipping a malformed
+        // row during a later save could permanently erase otherwise recoverable memory.
+        for (i in 0 until value.getJSONArray("facts").length()) {
+            if (value.getJSONArray("facts").get(i) !is String) {
+                throw IllegalStateException("Invalid memory fact at index $i")
+            }
+        }
+        for (i in 0 until value.getJSONArray("turns").length()) {
+            val turn = value.getJSONArray("turns").get(i) as? JSONArray
+                ?: throw IllegalStateException("Invalid memory turn at index $i")
+            if (turn.length() < 2 || turn.get(0) !is String || turn.get(1) !is String) {
+                throw IllegalStateException("Invalid memory turn at index $i")
+            }
+        }
+        (arrayKeys - setOf("facts", "turns")).forEach { key ->
+            val rows = value.getJSONArray(key)
+            for (i in 0 until rows.length()) {
+                if (rows.get(i) !is JSONObject) {
+                    throw IllegalStateException("Invalid memory record in $key at index $i")
+                }
+            }
+        }
         return value
     }
+
+    private fun parse(raw: String): JSONObject = parseDocument(raw)
 
     private fun load(ctx: Context): JSONObject {
         val encrypted = SecretStore.get(ctx, ENCRYPTED_FIELD)
