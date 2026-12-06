@@ -1,0 +1,91 @@
+name: Train Kumar Heed wake word (CPU)
+
+on:
+  push:
+    branches:
+      - feature/kumar-heed-cpu-training
+    paths:
+      - ".github/workflows/train-kumar-heed.yml"
+      - "wakeword/heed/**"
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - feature/kumar-microwakeword
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kumar-heed-training
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Heed, export tools and Piper
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "heed-wakeword[export]>=0.1.4" "piper-tts>=1.5" "litert-torch"
+      - name: Download Russian Piper voices
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .wake-voices
+          for voice in dmitri denis; do
+            base="https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/${voice}/medium/ru_RU-${voice}-medium"
+            curl --fail --location --retry 3 "${base}.onnx" -o ".wake-voices/ru_RU-${voice}-medium.onnx"
+            curl --fail --location --retry 3 "${base}.onnx.json" -o ".wake-voices/ru_RU-${voice}-medium.onnx.json"
+          done
+      - name: Initialize Heed project
+        run: heed init kumar --phrase "Кумар"
+      - name: Generate Russian training clips
+        run: python wakeword/heed/generate_russian_data.py --voices-dir .wake-voices --project-dir kumar
+      - name: Train CPU model
+        run: |
+          heed train kumar \
+            --epochs 25 \
+            --batch-size 16 \
+            --aug-pos 8 \
+            --aug-neg 6 \
+            --target-fpr 0.01 \
+            --model-size medium
+      - name: Export ONNX and TFLite models with deployment contract
+        run: heed export kumar --no-int8 --tflite
+      - name: Save training report
+        if: always()
+        run: |
+          mkdir -p kumar
+          {
+            echo "Kumar Heed CPU training"
+            echo "Commit: ${GITHUB_SHA}"
+            echo "Phrase: Кумар"
+            echo "Voice sources: Piper ru_RU-dmitri-medium and ru_RU-denis-medium"
+            echo "Training data: synthetic Russian TTS only; no personal recordings"
+            echo
+            if [ -f kumar/export/wake.json ]; then
+              echo "Export files:"
+              ls -lh kumar/export/
+              echo
+              echo "Wake configuration:"
+              cat kumar/export/wake.json
+            fi
+          } > kumar/training-report.txt
+      - name: Upload candidate model
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kumar-heed-candidate
+          path: |
+            kumar/export/
+            kumar/training-report.txt
+          if-no-files-found: warn
+          retention-days: 14
