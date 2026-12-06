@@ -28,6 +28,13 @@ internal object AgentLoopGuard {
     fun shouldContinue(modelRequested: Boolean, actionCount: Int, successfulCount: Int, stopped: Boolean): Boolean =
         modelRequested && !stopped && actionCount > 0 && successfulCount == actionCount
 
+    /** Describe only whether the sanitized accessibility snapshot changed, never its contents. */
+    fun screenObservation(before: String?, after: String?): String = when {
+        before.isNullOrBlank() || after.isNullOrBlank() -> "проверка экрана недоступна"
+        before == after -> "снимок экрана пока не изменился"
+        else -> "снимок экрана изменился"
+    }
+
     /** Canonical JSON key: object property order must not bypass duplicate-action protection. */
     fun actionKey(action: JSONObject): String {
         val canonical = JSONObject()
