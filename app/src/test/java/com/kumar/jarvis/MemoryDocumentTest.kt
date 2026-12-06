@@ -143,6 +143,14 @@ class MemoryDocumentTest {
         assertEquals(false, AgentLoopGuard.shouldBlockProtectedInteraction(false))
     }
 
+    @Test
+    fun agentLoopReportsOnlySanitizedScreenChangeEvidence() {
+        assertEquals("проверка экрана недоступна", AgentLoopGuard.screenObservation(null, "screen"))
+        assertEquals("проверка экрана недоступна", AgentLoopGuard.screenObservation("", "screen"))
+        assertEquals("снимок экрана пока не изменился", AgentLoopGuard.screenObservation("tree A", "tree A"))
+        assertEquals("снимок экрана изменился", AgentLoopGuard.screenObservation("tree A", "tree B"))
+    }
+
     @Test(expected = org.json.JSONException::class)
     fun rejectsMalformedJson() {
         Memory.parseDocument("""{"facts":[}""")
