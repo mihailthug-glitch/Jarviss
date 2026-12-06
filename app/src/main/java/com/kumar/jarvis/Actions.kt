@@ -173,7 +173,15 @@ object Actions {
                 "open_url" -> {
                     val u = Uri.parse(a.optString("url"))
                     if (u.scheme != "https" || u.host.isNullOrBlank()) "ссылка заблокирована: разрешён только HTTPS"
-                    else { launch(ctx, Intent(Intent.ACTION_VIEW, u)); "ссылка открыта" }
+                    else {
+                        val view = Intent(Intent.ACTION_VIEW, u)
+                        val host = u.host.orEmpty().lowercase()
+                        if (host == "youtu.be" || host.endsWith("youtube.com")) {
+                            val yt = "com.google.android.youtube"
+                            if (ctx.packageManager.getLaunchIntentForPackage(yt) != null) view.setPackage(yt)
+                        }
+                        launch(ctx, view); "ссылка открыта"
+                    }
                 }
                 "search" -> {
                     val q = Uri.encode(a.optString("query"))

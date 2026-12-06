@@ -39,7 +39,7 @@ class MainActivity : Activity() {
 
     /** Blocks screenshots, screen recording and the app-switcher preview while the setting is on (default on). */
     private fun applySecureScreen() {
-        if (Brain.prefs(this).getBoolean("secure_screen", true)) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        if (Brain.prefs(this).getBoolean("secure_screen", false)) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     }
 
@@ -357,7 +357,7 @@ class MainActivity : Activity() {
             }
         }), 8)
         add(setup, button("ВКЛЮЧИТЬ УПРАВЛЕНИЕ ПРИЛОЖЕНИЯМИ", action = { openAccessibilitySettings() }), 8)
-        addSwitch(setup, "secure_screen", "Запрет скриншотов", "Скрывает содержимое приложения от скриншотов, записи экрана и превью в списке приложений.", p.getBoolean("secure_screen", true)) { enabled ->
+        addSwitch(setup, "secure_screen", "Запрет скриншотов", "Скрывает содержимое приложения от скриншотов, записи экрана и превью в списке приложений.", p.getBoolean("secure_screen", false)) { enabled ->
             p.edit().putBoolean("secure_screen", enabled).apply()
             applySecureScreen()
         }
