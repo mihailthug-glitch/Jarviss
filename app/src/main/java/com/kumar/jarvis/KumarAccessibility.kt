@@ -2,14 +2,19 @@ package com.kumar.jarvis
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.view.Display
 import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.Executor
 
 class KumarAccessibility : AccessibilityService() {
 
@@ -52,6 +57,63 @@ class KumarAccessibility : AccessibilityService() {
     override fun onDestroy() {
         instance = null
         super.onDestroy()
+    }
+
+    /**
+     * Снимок экрана для визуального анализа. Вызывается только когда пользователь
+     * включил передачу контекста экрана. Пароли и защищённые приложения не снимаются.
+     */
+    fun captureScreenshotJpeg(): ByteArray? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        val root = rootInActiveWindow ?: return null
+        if (isProtectedWindow(root)) return null
+        val resultBytes = AtomicReference<ByteArray?>(null)
+        val latch = CountDownLatch(1)
+        return try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                Executor { command -> command.run() },
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hardware = screenshot.hardwareBuffer
+                            val source = Bitmap.wrapHardwareBuffer(hardware, screenshot.colorSpace)
+                            val bitmap = source?.copy(Bitmap.Config.ARGB_8888, false)
+                            source?.recycle()
+                            if (bitmap != null) {
+                                val maxSide = 1280
+                                val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height))
+                                val scaled = if (scale < 1f) {
+                                    Bitmap.createScaledBitmap(
+                                        bitmap,
+                                        (bitmap.width * scale).toInt().coerceAtLeast(1),
+                                        (bitmap.height * scale).toInt().coerceAtLeast(1),
+                                        true
+                                    )
+                                } else bitmap
+                                val output = ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 65, output)
+                                resultBytes.set(output.toByteArray().takeIf { it.size <= 180_000 })
+                                if (scaled !== bitmap) scaled.recycle()
+                                bitmap.recycle()
+                            }
+                            hardware.close()
+                        } catch (_: Exception) {
+                            try { screenshot.hardwareBuffer.close() } catch (_: Exception) { }
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                }
+            )
+            if (!latch.await(1800, TimeUnit.MILLISECONDS)) null else resultBytes.get()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Текст экрана для ИИ: кнопки, поля, подписи. */
