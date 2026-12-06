@@ -18,7 +18,7 @@ internal object AgentLoopGuard {
 
     fun isActionFailure(result: String): Boolean {
         val normalized = result.trim().lowercase().replace('ё', 'е')
-        return failureMarkers.any(normalized::contains)
+        return failureMarkers.any { marker -> normalized.contains(marker) }
     }
 
     /** Canonical JSON key: object property order must not bypass duplicate-action protection. */
