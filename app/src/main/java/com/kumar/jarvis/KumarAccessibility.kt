@@ -36,6 +36,24 @@ class KumarAccessibility : AccessibilityService() {
         return pkg.isNotBlank() && protectedAppHints.any { pkg.contains(it) }
     }
 
+    /** Also block screenshots of browser pages or apps with an active password field. */
+    private fun hasPasswordField(root: AccessibilityNodeInfo?): Boolean {
+        if (root == null) return false
+        var visited = 0
+        fun inspect(node: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (depth > 20 || visited++ >= 250) return false
+            if (node.isPassword) return true
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                val found = inspect(child, depth + 1)
+                child.recycle()
+                if (found) return true
+            }
+            return false
+        }
+        return inspect(root, 0)
+    }
+
     fun isProtectedApp(): Boolean = isProtectedWindow(rootInActiveWindow)
 
     private fun rejectProtectedAction(): Boolean {
@@ -70,7 +88,7 @@ class KumarAccessibility : AccessibilityService() {
     fun captureScreenshotJpeg(): ByteArray? {
         if (Build.VERSION.SDK_INT < 30) return null
         val root = rootInActiveWindow ?: return null
-        if (isProtectedWindow(root)) return null
+        if (isProtectedWindow(root) || hasPasswordField(root)) return null
         val resultBytes = AtomicReference<ByteArray?>(null)
         val latch = CountDownLatch(1)
         return try {
