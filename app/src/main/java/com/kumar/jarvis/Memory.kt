@@ -341,7 +341,7 @@ object Memory {
         val value = load(ctx)
         fun normalizeForgetText(text: String): String = text.trim().lowercase()
             .replace('ё', 'е')
-            .replace(Regex("[\\\\p{Punct}]+"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
         val q = normalizeForgetText(query)
@@ -381,7 +381,7 @@ object Memory {
         for (i in 0 until turns.length()) {
             val turn = turns.optJSONArray(i) ?: continue
             val combined = turn.optString(0) + " " + turn.optString(1)
-            if (combined.lowercase().contains(q)) removed++ else keepTurns.put(turn)
+            if (normalizeForgetText(combined).contains(q)) removed++ else keepTurns.put(turn)
         }
         value.put("turns", keepTurns)
         filterObjects("projects", arrayOf("name", "summary", "status"))
