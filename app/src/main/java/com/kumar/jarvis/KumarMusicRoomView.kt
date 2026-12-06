@@ -95,7 +95,7 @@ class KumarMusicRoomView(
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) applyPendingSyncPosition()
-                if (playbackState == Player.STATE_ENDED && isHost) command("next")
+                if (playbackState == Player.STATE_ENDED && !loadedTrackId.startsWith("fragment:")) command("next", JSONObject().put("ended_track_id", loadedTrackId))
             }
         })
         api(JSONObject().put("action", "create").put("conv_id", conversationId)) { data, error ->
@@ -113,7 +113,7 @@ class KumarMusicRoomView(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(16))
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.rgb(35, 5, 15), Color.rgb(9, 3, 8))).apply {
+                intArrayOf(Color.rgb(33, 16, 23), Color.rgb(16, 10, 13))).apply {
                 cornerRadius = dp(22).toFloat()
                 setStroke(dp(1), Color.rgb(130, 20, 44))
             }
@@ -127,7 +127,7 @@ class KumarMusicRoomView(
         root.addView(header)
         status.text = "Создаю музыкальную комнату…"
         status.textSize = 11f
-        status.setTextColor(Color.rgb(195, 145, 158))
+        status.setTextColor(Color.rgb(176, 146, 160))
         root.addView(status)
         current.text = "Выбери трек из библиотеки"
         current.textSize = 15f
@@ -140,6 +140,17 @@ class KumarMusicRoomView(
         externalPlayer.settings.domStorageEnabled = true
         externalPlayer.settings.mediaPlaybackRequiresUserGesture = false
         externalPlayer.webChromeClient = WebChromeClient()
+        // The provider player reports the end of a track; the server advances the room once, however many clients report it.
+        externalPlayer.addJavascriptInterface(object {
+            @android.webkit.JavascriptInterface
+            fun ended() {
+                ui.post {
+                    if (closed) return@post
+                    val id = currentExternal?.optString("play_id").orEmpty()
+                    if (id.isNotBlank()) command("external_ended", JSONObject().put("play_id", id))
+                }
+            }
+        }, "KumarHost")
         externalPlayer.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                 val host = Uri.parse(url.orEmpty()).host?.lowercase().orEmpty()
@@ -154,8 +165,7 @@ class KumarMusicRoomView(
         root.addView(externalPlayer, LinearLayout.LayoutParams(-1, dp(190)))
         val controls = LinearLayout(ctx).apply { gravity = Gravity.CENTER }
         controls.addView(playButton.apply { setOnClickListener {
-            if (!isHost) toast("Воспроизведением управляет ведущий.")
-            else if (currentExternal != null) {
+            if (currentExternal != null) {
                 val resume = !sharedPlaying
                 // Start/stop the provider player immediately in the tap callback; the
                 // server update follows, so WebView autoplay policy does not lose the gesture.
@@ -163,10 +173,13 @@ class KumarMusicRoomView(
                 command(if (resume) "resume_external" else "pause_external")
             } else command(if (sharedPlaying) "pause" else "play")
         } })
-        controls.addView(button("⏭") { if (isHost) command("next") else toast("Следующий трек выбирает ведущий.") }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
+        controls.addView(button("⏭") {
+            val id = currentExternal?.optString("play_id").orEmpty()
+            if (id.isNotBlank()) command("external_ended", JSONObject().put("play_id", id)) else command("next")
+        }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         controls.addView(button("↗ ФРАГМЕНТ") { shareFragment() }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         root.addView(controls)
-        root.addView(label("ЧАТ КОМНАТЫ", 10f, Color.rgb(235, 60, 90), true).apply { setPadding(0, dp(12), 0, dp(6)) })
+        root.addView(label("ЧАТ КОМНАТЫ", 10f, Color.rgb(225, 29, 72), true).apply { setPadding(0, dp(12), 0, dp(6)) })
         chatHost.orientation = LinearLayout.VERTICAL
         root.addView(ScrollView(ctx).apply { isNestedScrollingEnabled = true; addView(chatHost) },
             LinearLayout.LayoutParams(-1, dp(100)))
@@ -180,10 +193,10 @@ class KumarMusicRoomView(
         linkRow.addView(linkInput, LinearLayout.LayoutParams(0, dp(44), 1f))
         linkRow.addView(button("＋") { sendMusicLink() })
         root.addView(linkRow)
-        root.addView(label("ОЧЕРЕДЬ", 10f, Color.rgb(235, 60, 90), true).apply { setPadding(0, dp(12), 0, dp(6)) })
+        root.addView(label("ОЧЕРЕДЬ", 10f, Color.rgb(225, 29, 72), true).apply { setPadding(0, dp(12), 0, dp(6)) })
         queueHost.orientation = LinearLayout.VERTICAL
         root.addView(queueHost, LinearLayout.LayoutParams(-1, -2))
-        root.addView(label("БИБЛИОТЕКА ТРЕКОВ", 10f, Color.rgb(235, 60, 90), true).apply { setPadding(0, dp(12), 0, dp(6)) })
+        root.addView(label("БИБЛИОТЕКА ТРЕКОВ", 10f, Color.rgb(225, 29, 72), true).apply { setPadding(0, dp(12), 0, dp(6)) })
         libraryHost.orientation = LinearLayout.VERTICAL
         root.addView(libraryHost, LinearLayout.LayoutParams(-1, -2))
     }
@@ -273,7 +286,7 @@ class KumarMusicRoomView(
         currentTrack = room.optJSONObject("current_track")
         val external = currentExternal
         if (external != null) {
-            val key = external.optString("provider") + "|" + external.optString("url")
+            val key = external.optString("provider") + "|" + external.optString("url") + "|" + external.optString("play_id")
             if (key != externalKey) {
                 externalKey = key
                 loadExternalPlayer(external, room.optLong("position_ms", 0L))
@@ -292,9 +305,10 @@ class KumarMusicRoomView(
             // Keep already-open YouTube/SoundCloud players aligned with server time.
             // A 5-second cadence avoids seek jitter while correcting network drift.
             val nowElapsed = SystemClock.elapsedRealtime()
-            if (playingNow && nowElapsed - lastExternalSyncAt >= 5000L) {
+            if (playingNow && nowElapsed - lastExternalSyncAt >= 3000L) {
                 lastExternalSyncAt = nowElapsed
-                val positionMs = room.optLong("position_ms", 0L).coerceAtLeast(0L)
+                val transit = (data?.optLong("_client_rtt_ms", 0L) ?: 0L).div(2).coerceIn(0L, 1500L)
+                val positionMs = (room.optLong("position_ms", 0L) + transit).coerceAtLeast(0L)
                 externalPlayer.evaluateJavascript("window.kumarSeek && window.kumarSeek($positionMs)", null)
             }
             status.text = "Комната " + room.optString("title") + "  •  " +
@@ -370,7 +384,7 @@ class KumarMusicRoomView(
             val row = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(6), dp(8), dp(6)) }
             row.addView(label((i + 1).toString() + ". " + item.optString("title"), 12f, Color.WHITE),
                 LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(button("▶") { if (isHost) command("play", JSONObject().put("track_id", item.optString("track_id"))) else toast("Воспроизведением управляет ведущий.") })
+            row.addView(button("▶") { command("play", JSONObject().put("track_id", item.optString("track_id"))) })
             row.addView(button("−") { command("remove", JSONObject().put("queue_id", item.optString("queue_id"))) })
             queueHost.addView(row)
         }
@@ -379,10 +393,7 @@ class KumarMusicRoomView(
             val row = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(6), dp(8), dp(6)) }
             row.addView(label((queue.length() + i + 1).toString() + ". " + item.optString("title"), 12f, Color.WHITE),
                 LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(button("▶") {
-                if (isHost) command("play_external", JSONObject().put("queue_id", item.optString("queue_id")))
-                else toast("Воспроизведением управляет ведущий.")
-            })
+            row.addView(button("▶") { command("play_external", JSONObject().put("queue_id", item.optString("queue_id"))) })
             queueHost.addView(row)
         }
     }
@@ -430,12 +441,12 @@ class KumarMusicRoomView(
             <script src="https://www.youtube.com/iframe_api"></script>
             <script>
             let p;
-            function onYouTubeIframeAPIReady(){p=new YT.Player('player',{width:'100%',height:'190',videoId:extractVideo($url),playerVars:{playsinline:1,controls:1,rel:0,enablejsapi:1},events:{onReady:function(){if(window.kumarTargetSeek!==undefined)p.seekTo(window.kumarTargetSeek,true);else if($startSeconds>0)p.seekTo($startSeconds,true);if(window.kumarWantPlay)p.playVideo()}}});}
+            function onYouTubeIframeAPIReady(){p=new YT.Player('player',{width:'100%',height:'190',videoId:extractVideo($url),playerVars:{playsinline:1,controls:1,rel:0,enablejsapi:1},events:{onStateChange:function(e){if(e.data===0&&window.KumarHost)KumarHost.ended()},onReady:function(){if(window.kumarTargetSeek!==undefined)p.seekTo(window.kumarTargetSeek,true);else if($startSeconds>0)p.seekTo($startSeconds,true);if(window.kumarWantPlay)p.playVideo()}}});}
             function extractVideo(u){try{let x=new URL(u);if(x.hostname==='youtu.be')return x.pathname.substring(1);if(x.pathname.startsWith('/shorts/'))return x.pathname.split('/')[2];return x.searchParams.get('v')||'';}catch(e){return '';}}
             window.kumarWantPlay=false;
             window.kumarPlay=function(){window.kumarWantPlay=true;if(p&&p.playVideo)p.playVideo()};
             window.kumarPause=function(){window.kumarWantPlay=false;if(p&&p.pauseVideo)p.pauseVideo()};
-            window.kumarSeek=function(ms){let sec=ms/1000;window.kumarTargetSeek=sec;if(p&&p.getCurrentTime&&Math.abs(p.getCurrentTime()-sec)>1.5)p.seekTo(sec,true)};
+            window.kumarSeek=function(ms){let sec=ms/1000;window.kumarTargetSeek=sec;if(p&&p.getCurrentTime&&Math.abs(p.getCurrentTime()-sec)>1.0)p.seekTo(sec,true)};
             </script></body></html>
             """.trimIndent()
         } else {
@@ -446,10 +457,10 @@ class KumarMusicRoomView(
             <script src="https://w.soundcloud.com/player/api.js"></script>
             <script>
             let w; let ready=false; window.kumarWantPlay=false;
-            window.onload=function(){let el=document.getElementById('sc');el.src='https://w.soundcloud.com/player/?url='+encodeURIComponent($url)+'&auto_play=false&visual=true';w=SC.Widget(el);w.bind(SC.Widget.Events.READY,function(){ready=true;if(window.kumarTargetSeek!==undefined)w.seekTo(window.kumarTargetSeek);else if($positionMs>0)w.seekTo($positionMs);if(window.kumarWantPlay)w.play();});};
+            window.onload=function(){let el=document.getElementById('sc');el.src='https://w.soundcloud.com/player/?url='+encodeURIComponent($url)+'&auto_play=false&visual=true';w=SC.Widget(el);w.bind(SC.Widget.Events.FINISH,function(){if(window.KumarHost)KumarHost.ended()});w.bind(SC.Widget.Events.READY,function(){ready=true;if(window.kumarTargetSeek!==undefined)w.seekTo(window.kumarTargetSeek);else if($positionMs>0)w.seekTo($positionMs);if(window.kumarWantPlay)w.play();});};
             window.kumarPlay=function(){window.kumarWantPlay=true;if(w&&ready)w.play()};
             window.kumarPause=function(){window.kumarWantPlay=false;if(w&&ready)w.pause()};
-            window.kumarSeek=function(ms){window.kumarTargetSeek=ms;if(w&&ready)w.getPosition(function(pos){if(Math.abs(pos-ms)>1500)w.seekTo(ms);});};
+            window.kumarSeek=function(ms){window.kumarTargetSeek=ms;if(w&&ready)w.getPosition(function(pos){if(Math.abs(pos-ms)>1000)w.seekTo(ms);});};
             </script></body></html>
             """.trimIndent()
         }
@@ -519,11 +530,11 @@ class KumarMusicRoomView(
         ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
 
     private fun button(textValue: String, action: () -> Unit) = TextView(ctx).apply {
-        text = textValue; textSize = 11f; gravity = Gravity.CENTER
-        setTextColor(Color.WHITE); setPadding(dp(10), dp(8), dp(10), dp(8))
+        text = textValue; textSize = 13f; gravity = Gravity.CENTER
+        setTextColor(Color.WHITE); setPadding(dp(14), dp(10), dp(14), dp(10))
         background = GradientDrawable().apply {
-            setColor(Color.argb(230, 72, 10, 28)); cornerRadius = dp(12).toFloat()
-            setStroke(dp(1), Color.rgb(135, 24, 48))
+            setColor(Color.argb(40, 255, 255, 255)); cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), Color.argb(90, 159, 18, 57))
         }
         setOnClickListener { action() }
         Glass.pressable(this)

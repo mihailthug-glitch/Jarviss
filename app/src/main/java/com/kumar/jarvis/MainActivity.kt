@@ -50,7 +50,7 @@ class MainActivity : Activity() {
     private fun showAppLock() {
         if (lockView?.parent != null) { requestUnlock(); return }
         val cover = android.widget.FrameLayout(this).apply {
-            setBackgroundColor(Color.rgb(8, 2, 5)); isClickable = true
+            setBackgroundColor(Color.rgb(16, 10, 13)); isClickable = true
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
                 addView(TextView(this@MainActivity).apply { text = "🔒"; textSize = 54f; gravity = Gravity.CENTER })
@@ -196,17 +196,17 @@ class MainActivity : Activity() {
     private val switchHandlers = mutableMapOf<String, (Boolean) -> Unit>()
     private var permissionWizardRunning = false
     private var permissionWizardStep = 0
-    private val bg = Color.rgb(12, 3, 7)
-    private val panel = Color.argb(226, 42, 8, 17)
-    private val cyan = Color.rgb(225, 28, 52)
-    private val silver = Color.rgb(255, 232, 235)
-    private val muted = Color.rgb(190, 145, 153)
+    private val bg = Color.rgb(16, 10, 13)
+    private val panel = Color.argb(235, 33, 16, 23)
+    private val cyan = Color.rgb(225, 29, 72)
+    private val silver = Color.rgb(248, 234, 240)
+    private val muted = Color.rgb(176, 146, 160)
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(16), dp(16), dp(16))
-        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.argb(232, 56, 9, 20), Color.argb(218, 24, 5, 11))).apply {
-            cornerRadius = dp(20).toFloat(); setStroke(dp(1), Color.argb(180, 145, 25, 45))
+        background = GradientDrawable().apply {
+            setColor(Color.argb(235, 33, 16, 23)); cornerRadius = dp(18).toFloat(); setStroke(dp(1), Color.argb(90, 159, 18, 57))
         }
     }
     private fun label(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
@@ -217,16 +217,21 @@ class MainActivity : Activity() {
         parent.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) })
     }
     private fun button(s: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
-        text = s; isAllCaps = false; textSize = 14f; setTextColor(if (primary) Color.WHITE else silver)
-        background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-            if (primary) intArrayOf(Color.rgb(205, 18, 48), Color.rgb(105, 5, 23)) else intArrayOf(Color.argb(235, 72, 15, 29), Color.argb(220, 34, 8, 16))).apply { cornerRadius = dp(15).toFloat() }
+        text = s; isAllCaps = false; textSize = 14f; setTypeface(null, Typeface.BOLD)
+        stateListAnimator = null; elevation = 0f
+        minHeight = dp(48); minimumHeight = dp(48)
+        setTextColor(if (primary) Color.WHITE else silver)
+        background = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(225, 29, 72), Color.rgb(196, 24, 64)))
+            .apply { cornerRadius = dp(16).toFloat() }
+        else GradientDrawable().apply { setColor(Color.argb(22, 255, 255, 255)); cornerRadius = dp(16).toFloat(); setStroke(dp(1), Color.argb(90, 159, 18, 57)) }
         setOnClickListener { action() }
+        Glass.pressable(this)
     }
     private fun edit(h: String, v: String, secret: Boolean = false) = EditText(this).apply {
         hint = h; setText(v); textSize = 14f; setTextColor(Color.WHITE); setHintTextColor(muted)
         inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI
         setPadding(dp(12), dp(10), dp(12), dp(10))
-        background = GradientDrawable().apply { setColor(Color.argb(225, 24, 5, 12)); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Color.rgb(115, 24, 43)) }
+        background = GradientDrawable().apply { setColor(Color.argb(235, 22, 12, 17)); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Color.argb(130, 159, 18, 57)) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -239,8 +244,7 @@ class MainActivity : Activity() {
         }
         val scroll = ScrollView(this).apply { isFillViewport = true; addView(root) }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(label("◆ KUMAR", 19f, silver, true), LinearLayout.LayoutParams(0, dp(40), 1f))
-        head.addView(label("BLOOD GLASS", 10f, cyan, true))
+        head.addView(label("Kumar AI", 24f, silver, true), LinearLayout.LayoutParams(0, dp(44), 1f))
         add(root, head, 0)
 
         val updateBox = card().apply { visibility = View.GONE }
@@ -259,12 +263,11 @@ class MainActivity : Activity() {
             downloadAndInstall(u) { openUpdate(u) }
         }, 10)
         add(updateBox, button("ПОЗЖЕ") {
-            p.edit().putInt("update_dismissed", updateInfo?.build ?: 0).apply(); updateBox.visibility = View.GONE
+            updateBox.visibility = View.GONE // hidden until the next launch; the banner returns while the app is outdated
         }, 6)
         add(root, updateBox, 12)
         fun showUpdate(info: Updater.Info?, force: Boolean) {
             if (info == null) return
-            if (!force && p.getInt("update_dismissed", 0) >= info.build) return
             updateInfo = info
             updateTitle.text = "🆕 Доступна новая версия: build ${info.build}"
             updateNotes.text = "У тебя build ${Updater.currentBuild(this)}." + (if (info.notes.isNotBlank()) "\n" + info.notes.lines().take(4).joinToString("\n") else "")
@@ -293,34 +296,34 @@ class MainActivity : Activity() {
             if (info != null) promptUpdate(info)
         }
 
-        val hero = card()
+        val hero = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(4), dp(8), dp(4), dp(4)) }
         val photo = ImageView(this).apply {
             setImageResource(R.drawable.jarvis_avatar); scaleType = ImageView.ScaleType.CENTER_CROP
             clipToOutline = true
-            background = GradientDrawable().apply { cornerRadius = dp(18).toFloat() }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.TRANSPARENT); setStroke(dp(2), Color.argb(170, 225, 29, 72)) }
         }
-        hero.addView(photo, LinearLayout.LayoutParams(dp(180), dp(180)).apply { gravity = Gravity.CENTER })
-        add(hero, label("ДОБРО ПОЖАЛОВАТЬ", 11f, cyan, true), 14)
-        add(hero, label("Я Кумар. Твой личный помощник.", 21f, Color.WHITE, true), 6)
-        add(hero, label("Нажми «ГОВОРИТЬ» и дай команду. Я слушаю только после нажатия.", 13f, muted), 6)
-        add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на HTTPS-сервер. Текст экрана передаётся только после отдельного включения этой функции.", 11f, muted), 10)
-        add(root, hero, 12)
-
-        val controls = card()
-        add(controls, label("УПРАВЛЕНИЕ ПОМОЩНИКОМ", 11f, cyan, true), 0)
-        add(controls, button("🎙  ГОВОРИТЬ", true) { log("⏳ Запускаю распознавание…"); talkNow() }, 10)
-        add(controls, button("◆  ЗАПУСТИТЬ КУМАРА") { log("⏳ Запускаю помощника…"); startKumarOrRequestPermission() }, 8)
-        add(controls, button("■  ОСТАНОВИТЬ ПОМОЩНИКА") {
+        hero.addView(photo, LinearLayout.LayoutParams(dp(128), dp(128)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        add(hero, label("Я Кумар", 24f, silver, true).apply { gravity = Gravity.CENTER }, 16)
+        add(hero, label("Нажми «Говорить» и дай команду. Слушаю только после нажатия.", 13f, muted).apply { gravity = Gravity.CENTER }, 6)
+        add(hero, button("🎙  Говорить", true) { log("⏳ Запускаю распознавание…"); talkNow() }, 20)
+        val helperRow = LinearLayout(this)
+        helperRow.addView(button("Запустить") { log("⏳ Запускаю помощника…"); startKumarOrRequestPermission() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
+        helperRow.addView(button("Остановить") {
             startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
             log("⏳ Команда остановки отправлена…")
             window.decorView.postDelayed({
                 refreshDashboard()
                 shortToast(if (JarvisService.running) "⚠ Кумар ещё работает" else "⏸ Кумар остановлен")
             }, 500)
-        }, 8)
-        val serviceState = label("Проверка состояния…", 12f, muted).apply { tag = "service_state" }
-        add(controls, serviceState, 8)
-        add(root, controls, 12)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(5) })
+        add(hero, helperRow, 10)
+        val serviceState = label("Проверка состояния…", 12f, muted).apply { tag = "service_state"; gravity = Gravity.CENTER }
+        add(hero, serviceState, 12)
+        add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на HTTPS-сервер. Текст экрана передаётся только после отдельного включения этой функции.", 10.5f, muted).apply { gravity = Gravity.CENTER }, 16)
+        add(root, hero, 8)
+        val controls = LinearLayout(this) // kept as an empty anchor for showPanel()
+        add(root, controls, 0)
 
         val setup = card()
         add(setup, label("ПОДКЛЮЧЕНИЕ И ЗАЩИТА", 11f, cyan, true), 0)
@@ -490,16 +493,17 @@ class MainActivity : Activity() {
         val profile = messenger.profilePage()
         content.addView(profile, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val bar = LinearLayout(this).apply { setPadding(dp(10), dp(6), dp(10), dp(8)) }
-        fun tab(symbol: String, name: String) = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(6))
-            addView(TextView(this@MainActivity).apply { text = symbol; textSize = 20f; gravity = Gravity.CENTER; tag = "icon" })
-            addView(TextView(this@MainActivity).apply { text = name; textSize = 11f; gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD); tag = "name" })
+        fun tab(icon: Int, name: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(7), 0, dp(7))
+            addView(ImageView(this@MainActivity).apply { setImageResource(icon); tag = "icon" }, LinearLayout.LayoutParams(dp(22), dp(22)))
+            addView(TextView(this@MainActivity).apply { text = name; textSize = 11f; gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD); tag = "name"; setPadding(0, dp(2), 0, 0) })
+            Glass.pressable(this)
         }
-        val tabAi = tab("✦", "ИИ Kumar")
-        val tabMsg = tab("💬", "Messenger")
+        val tabAi = tab(R.drawable.ic_ai, "ИИ Kumar")
+        val tabMsg = tab(R.drawable.ic_chat, "Messenger")
+        val tabProfile = tab(R.drawable.ic_person, "Профиль")
         bar.addView(tabAi, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
         bar.addView(tabMsg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
-        val tabProfile = tab("👤", "Профиль")
         bar.addView(tabProfile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         frame.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -508,16 +512,20 @@ class MainActivity : Activity() {
         fun paint() {
             val mp = messenger.palette()
             val themed = current != 0
-            val barBg = if (themed) mp.panel else panel
             val accent = if (themed) mp.accent else cyan
             val dim = if (themed) mp.muted else muted
-            val onAcc = if (themed) mp.onAccent else Color.WHITE
-            bar.setBackgroundColor(barBg)
-            window.navigationBarColor = barBg
+            // Translucent wine bar; the active tab is tinted with the accent, not filled with it.
+            bar.setBackgroundColor(if (themed) mp.glass else Color.argb(238, 33, 16, 23))
+            window.navigationBarColor = if (themed) mp.panel else Color.rgb(33, 16, 23)
             for ((i, t) in listOf(tabAi, tabMsg, tabProfile).withIndex()) {
                 val on = i == current
-                t.background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(if (on) accent else Color.TRANSPARENT) }
-                for (j in 0 until t.childCount) (t.getChildAt(j) as TextView).setTextColor(if (on) onAcc else dim)
+                val tint = if (on) accent else dim
+                t.background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(if (on) (accent and 0x00FFFFFF) or (0x2A shl 24) else Color.TRANSPARENT)
+                }
+                (t.getChildAt(0) as ImageView).setColorFilter(tint)
+                (t.getChildAt(1) as TextView).setTextColor(tint)
             }
         }
         fun select(idx: Int, animate: Boolean) {

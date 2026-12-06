@@ -73,23 +73,29 @@ import org.webrtc.IceCandidate
 import org.webrtc.SessionDescription
 
 class MPalette(val dark: Boolean, scheme: String = "blood") {
-    val bg = if (dark) Color.rgb(12, 3, 7) else Color.rgb(246, 243, 246)
-    val panel = if (dark) Color.argb(230, 43, 8, 18) else Color.rgb(255, 255, 255)
+    val bg = if (dark) Color.rgb(16, 10, 13) else Color.rgb(246, 243, 246)
+    val panel = if (dark) Color.rgb(33, 16, 23) else Color.rgb(255, 255, 255)
     val stroke = when (scheme) {
         "ocean" -> Color.rgb(35, 115, 190)
         "violet" -> Color.rgb(135, 75, 190)
         "emerald" -> Color.rgb(35, 145, 105)
-        else -> Color.rgb(125, 22, 42)
+        else -> Color.argb(130, 159, 18, 57)
     }
-    val text = if (dark) Color.rgb(255, 232, 235) else Color.rgb(30, 24, 30)
-    val muted = if (dark) Color.rgb(190, 145, 153) else Color.rgb(105, 94, 105)
+    val text = if (dark) Color.rgb(248, 234, 240) else Color.rgb(30, 24, 30)
+    val muted = if (dark) Color.rgb(176, 146, 160) else Color.rgb(105, 94, 105)
     val accent = when (scheme) {
         "ocean" -> Color.rgb(25, 125, 215)
         "violet" -> Color.rgb(145, 75, 210)
         "emerald" -> Color.rgb(20, 150, 105)
-        else -> Color.rgb(220, 24, 52)
+        else -> Color.rgb(225, 29, 72)
     }
     val onAccent = Color.WHITE
+    private fun shade(c: Int, f: Float) = Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
+    /** Quieter bubble colours: red stays an accent, not the colour of the whole chat. */
+    val bubbleOut = if (!dark) accent else if (scheme == "blood") Color.rgb(159, 18, 57) else shade(accent, 0.72f)
+    val bubbleIn = if (dark) Color.rgb(41, 25, 35) else Color.rgb(255, 255, 255)
+    val glass = if (dark) Color.argb(238, 33, 16, 23) else Color.argb(240, 255, 255, 255)
+    val hair = if (dark) Color.argb(48, 255, 255, 255) else Color.argb(36, 0, 0, 0)
     val ok = Color.rgb(70, 200, 120)
     val warn = Color.rgb(240, 170, 50)
 }
@@ -248,7 +254,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         b.setImageResource(when { recording -> R.drawable.ic_stop; hasText -> R.drawable.ic_send; else -> R.drawable.ic_mic })
         val filled = recording || hasText
         b.setColorFilter(if (filled) pal.onAccent else pal.muted)
-        b.background = if (filled) round(if (recording) Color.rgb(224, 18, 49) else pal.accent, 24) else null
+        b.background = if (filled) round(if (recording) Color.rgb(225, 29, 72) else pal.accent, 24) else null
         b.setPadding(dp(11), dp(11), dp(11), dp(11))
         b.contentDescription = when { recording -> "Остановить и отправить"; hasText -> "Отправить сообщение"; else -> "Записать голосовое" }
     }
@@ -1061,7 +1067,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun buildChatScreen() {
         val wallpaper = when (MessengerPrefs.p(ctx).getInt("chat_wallpaper", 0)) {
             1 -> Color.rgb(9, 10, 14)
-            2 -> Color.rgb(35, 4, 13)
+            2 -> Color.rgb(28, 12, 20)
             3 -> Color.rgb(16, 8, 30)
             else -> pal.bg
         }
@@ -1127,7 +1133,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val composer = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = round(pal.panel, 0)
+            background = round(pal.glass, 0)
         }
         val input = EditText(ctx).apply {
             hint = "Сообщение…"
@@ -1137,7 +1143,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             minLines = 1
             maxLines = 4
-            background = round(pal.bg, 18, pal.stroke)
+            val ring = round(pal.bg, 20, pal.stroke)
+            background = ring
+            setOnFocusChangeListener { _, focused ->
+                android.animation.ValueAnimator.ofArgb(if (focused) pal.stroke else pal.accent, if (focused) pal.accent else pal.stroke).apply {
+                    duration = 180
+                    addUpdateListener { ring.setStroke(dp(1), it.animatedValue as Int) }
+                }.start()
+            }
             setPadding(dp(14), dp(10), dp(14), dp(10))
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) { scheduleTyping(); refreshActionButton() }
@@ -1238,7 +1251,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val bubble = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(8), dp(12), dp(6))
-                background = round(if (mine) pal.accent else pal.panel, 18, if (mine) pal.accent else pal.stroke)
+                background = round(if (mine) pal.bubbleOut else pal.bubbleIn, 18, if (mine) Color.argb(90, 225, 29, 72) else pal.hair)
             }
             if (!mine && activeConversation?.optString("type") == "group") {
                 if (!sameGroup) bubble.addView(tv(model.authorName, 11f, pal.accent, true).apply {
@@ -2258,7 +2271,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     val matrix = QRCodeWriter().encode("kumar://id/$id", BarcodeFormat.QR_CODE, 220, 220)
                     val bitmap = Bitmap.createBitmap(220, 220, Bitmap.Config.ARGB_8888)
                     for (x in 0 until 220) for (y in 0 until 220)
-                        bitmap.setPixel(x, y, if (matrix[x, y]) Color.rgb(20, 4, 10) else Color.WHITE)
+                        bitmap.setPixel(x, y, if (matrix[x, y]) Color.rgb(16, 10, 13) else Color.WHITE)
                     card.addView(ImageView(ctx).apply {
                         setImageBitmap(bitmap)
                         contentDescription = "QR-код профиля Kumar"

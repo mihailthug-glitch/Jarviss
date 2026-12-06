@@ -27,10 +27,10 @@ import android.widget.Toast
 
 /** Shared Blood Glass look for dialogs, toasts, switches and fields (replaces the grey system widgets). */
 object Glass {
-    val red = Color.rgb(224, 18, 49)
-    val redDeep = Color.rgb(105, 5, 23)
-    val text = Color.rgb(255, 235, 239)
-    val muted = Color.rgb(191, 145, 155)
+    val red = Color.rgb(225, 29, 72)
+    val redDeep = Color.rgb(159, 18, 57)
+    val text = Color.rgb(248, 234, 240)
+    val muted = Color.rgb(176, 146, 160)
     val rim = Color.argb(190, 125, 22, 42)
     val panelTop = Color.argb(246, 44, 8, 18)
     val panelBottom = Color.argb(250, 18, 3, 9)
@@ -67,7 +67,7 @@ object Glass {
     fun styleSwitch(sw: Switch) {
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
         sw.thumbTintList = ColorStateList(states, intArrayOf(Color.WHITE, Color.rgb(170, 125, 134)))
-        sw.trackTintList = ColorStateList(states, intArrayOf(Color.rgb(176, 14, 40), Color.rgb(70, 22, 33)))
+        sw.trackTintList = ColorStateList(states, intArrayOf(Color.rgb(159, 18, 57), Color.rgb(58, 34, 44)))
     }
 
     fun styleField(et: EditText) {
@@ -76,7 +76,7 @@ object Glass {
         et.setHintTextColor(muted)
         et.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
         et.background = GradientDrawable().apply {
-            setColor(Color.argb(225, 24, 5, 12)); cornerRadius = dp(ctx, 12).toFloat(); setStroke(dp(ctx, 1), Color.rgb(115, 24, 43))
+            setColor(Color.argb(235, 22, 12, 17)); cornerRadius = dp(ctx, 12).toFloat(); setStroke(dp(ctx, 1), Color.argb(130, 159, 18, 57))
         }
     }
 
@@ -85,7 +85,7 @@ object Glass {
         gravity = Gravity.CENTER
         setTextColor(if (primary) Color.WHITE else muted)
         setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10))
-        background = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(205, 18, 48), redDeep)).apply { cornerRadius = dp(ctx, 16).toFloat() }
+        background = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(225, 29, 72), redDeep)).apply { cornerRadius = dp(ctx, 16).toFloat() }
         else GradientDrawable().apply { setColor(Color.argb(60, 255, 255, 255)); cornerRadius = dp(ctx, 16).toFloat() }
         setOnClickListener { click() }
         pressable(this)
