@@ -749,7 +749,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     val speechBuffer = StringBuilder()
                     val response = try {
                         Brain.askStreaming(
-                            this, command, screen, step, history, Memory.context(this),
+                            this, command, screen, step, history, Memory.context(this, command),
                             isActive = { generation == taskGeneration },
                             onDelta = { piece ->
                                 if (generation == taskGeneration) {
@@ -768,7 +768,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                                     }
                                 }
                             }
-                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this))
+                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this, command))
                     } catch (e: Exception) {
                         if (generation == taskGeneration) {
                             Bus.log("Сервер недоступен: ${e.message}")
