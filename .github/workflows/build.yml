@@ -26,7 +26,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Run memory unit tests
+      - name: Run Android unit tests
         run: gradle :app:testDebugUnitTest --no-daemon
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --no-daemon
