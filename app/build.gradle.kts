@@ -57,4 +57,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-transformer:1.5.1")
     implementation("com.google.zxing:core:3.5.3")
+    // LiteRT keeps TensorFlow Lite's Java API and supports streaming resource-variable KWS models.
+    implementation("com.google.ai.edge.litert:litert:1.4.1")
 }

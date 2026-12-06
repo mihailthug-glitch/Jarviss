@@ -1,5 +1,7 @@
 package com.kumar.jarvis
 
+import com.kumar.jarvis.wakeword.KumarWakeWordEngine
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -60,6 +62,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
     }
     private var rec: SpeechRecognizer? = null
+    private var wakeEngine: KumarWakeWordEngine? = null
+    @Volatile private var wakeCommandPending = false
+    @Volatile private var wakeEngineFailed = false
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speaking = false
@@ -388,16 +393,71 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         streamPlayer = null
         speakGen++
         speaking = false
+        stopWakeWordDetection()
+        wakeCommandPending = false
         rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
         listening = false
         endSession(300L)
+        if (wakeWordAvailable()) main.postDelayed({ listen() }, 350L)
     }
 
     private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", false)
-    private fun keepListening(): Boolean =
-        screenInteractive && (alwaysListen() || (awaiting && SystemClock.elapsedRealtime() < awaitingUntil))
+    private fun wakeModelFile() = java.io.File(filesDir, "wakeword/ru_kumar_mww.tflite")
+    private fun wakeWordAvailable(): Boolean = alwaysListen() && !wakeEngineFailed && wakeModelFile().isFile
 
-    /** Ordinary SpeechRecognizer is not a low-power hotword engine: release the mic while the display is off. */
+    private fun keepListening(): Boolean =
+        if (wakeWordAvailable() && !wakeCommandPending) running && !speaking && !busy
+        else wakeCommandPending || (screenInteractive && (alwaysListen() || (awaiting && SystemClock.elapsedRealtime() < awaitingUntil)))
+
+    /** Start local-only 16 kHz wake detection. AudioRecord is released before SpeechRecognizer starts. */
+    private fun startWakeWordDetection() {
+        if (!running || !wakeWordAvailable() || speaking || busy || listening || wakeEngine != null) return
+        val model = wakeModelFile()
+        val engine = KumarWakeWordEngine(
+            modelFile = model,
+            cutoff = 0.90f,
+            window = 10,
+            onDetected = { score ->
+                main.post {
+                    if (wakeEngine == null || !running) return@post
+                    stopWakeWordDetection()
+                    wakeCommandPending = true
+                    awaiting = true
+                    retriedOnce = false
+                    awaitingUntil = SystemClock.elapsedRealtime() + 8000L
+                    Bus.log("Услышал «Кумар» (локально, score %.2f). Жду команду.".format(java.util.Locale.US, score))
+                    Bubble.setState(Bubble.State.LISTENING)
+                    AssistantCard.listening(this)
+                    listen()
+                }
+            },
+            onError = { error ->
+                main.post {
+                    if (wakeEngine == null) return@post
+                    stopWakeWordDetection()
+                    wakeEngineFailed = true
+                    Bus.log("Локальный wake word остановлен: $error. Перехожу на прежний режим распознавания.")
+                    if (screenInteractive && running) {
+                        wakeCommandPending = true
+                        awaiting = true
+                        awaitingUntil = SystemClock.elapsedRealtime() + 8000L
+                        listen()
+                    }
+                }
+            }
+        )
+        wakeEngine = engine
+        Bus.log("Локальный детектор «Кумар» запущен. Микрофон обрабатывается на устройстве.")
+        engine.start()
+    }
+
+    private fun stopWakeWordDetection() {
+        val engine = wakeEngine ?: return
+        wakeEngine = null
+        engine.close()
+    }
+
+    /** In wake-word mode the lightweight local detector, not SpeechRecognizer, owns the mic while idle. */
     private fun pauseVoiceForScreenOff() {
         screenInteractive = false
         main.removeCallbacks(retryListening)
@@ -411,14 +471,22 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         try { active?.destroy() } catch (_: Exception) { }
         awaiting = false
         followUp = false
+        wakeCommandPending = false
         unmuteBeeps()
         Bubble.setState(idleState())
-        Bus.log("Экономия батареи: микрофон при выключенном экране приостановлен.")
+        if (running && wakeWordAvailable()) {
+            Bus.log("Экран выключен: продолжаю ждать «Кумар» локально.")
+            startWakeWordDetection()
+        } else {
+            Bus.log("Экономия батареи: распознавание при выключенном экране приостановлено.")
+        }
     }
 
     private fun resumeVoiceForScreenOn() {
         screenInteractive = true
-        if (running && alwaysListen()) scheduleListen(1200L)
+        if (running && alwaysListen()) {
+            if (wakeWordAvailable()) startWakeWordDetection() else scheduleListen(1200L)
+        }
     }
 
     /** Глушим писк распознавателя (старт/конец прослушивания), но не трогаем звук, если играет музыка. */
@@ -528,7 +596,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         stopBarge(); bargeRestarts = 0
         if (!busy) {
             armFollowUp()
-            if (keepListening()) listen() else endSession(2500L)
+            if (wakeWordAvailable()) {
+                // Preserve the existing short follow-up conversation window, then return to the local detector.
+                wakeCommandPending = awaiting && SystemClock.elapsedRealtime() < awaitingUntil
+                listen()
+            } else if (keepListening()) listen() else endSession(2500L)
         }
     }
 
@@ -545,6 +617,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
         if (intent?.action == ACTION_LISTEN) {
             if (!running && !startKumar()) return START_NOT_STICKY
+            wakeCommandPending = true
             awaiting = true
             retriedOnce = false
             awaitingUntil = SystemClock.elapsedRealtime() + 8000L
@@ -566,6 +639,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
         startInForeground()
         running = true
+        wakeEngineFailed = false
+        wakeCommandPending = false
+        if (alwaysListen() && !wakeModelFile().isFile) {
+            Bus.log("Модель «Кумар» ещё не установлена. Пока работает прежнее голосовое распознавание при включённом экране.")
+        }
         Bus.log("Кумар запущен. Привет! Я на связи.")
         audioMon = AudioDeviceMonitor(this).also { it.start() }
         if (Brain.prefs(this).getBoolean("bubble_enabled", true)) Bubble.show(this)
@@ -637,7 +715,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun listen() {
-        if (!running || speaking || busy || listening || !keepListening()) return
+        if (!running || speaking || busy || listening) return
+        if (wakeWordAvailable() && !wakeCommandPending) {
+            startWakeWordDetection()
+            return
+        }
+        if (!keepListening()) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Bus.log("Доступ к микрофону отозван. Остановил голосовое управление.")
             stopSelf()
@@ -734,6 +817,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (awaiting && SystemClock.elapsedRealtime() > awaitingUntil + 4000L) {
                         // Окно ожидания команды истекло: возвращаемся к режиму «жду слово Кумар».
                         awaiting = false
+                        wakeCommandPending = false
                         autoFollow = false
                         Bubble.setState(idleState())
                         AssistantCard.done(this@JarvisService, 300L)
@@ -783,7 +867,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun handle(heard: List<String>) {
         if (!running) return
-        if (heard.isEmpty()) { scheduleListen(if (alwaysListen()) 900L else 250L); return }
+        if (heard.isEmpty()) {
+            if (wakeWordAvailable()) { wakeCommandPending = false; listen() }
+            else scheduleListen(if (alwaysListen()) 900L else 250L)
+            return
+        }
         val candidates = heard.map { it.trim() }.filter { it.isNotBlank() }
         Bus.log("Распознано: "+candidates.joinToString(" | ") { "«"+it+"»" })
         val directMode = awaiting && SystemClock.elapsedRealtime() < awaitingUntil + 4000L
@@ -800,7 +888,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             say("Слушаю")
             return
         }
-        if (command.isNullOrBlank()) { scheduleListen(if (alwaysListen()) 900L else 250L); return }
+        if (command.isNullOrBlank()) {
+            if (wakeWordAvailable()) { wakeCommandPending = false; listen() }
+            else scheduleListen(if (alwaysListen()) 900L else 250L)
+            return
+        }
+        wakeCommandPending = false
         Bus.log("Команда: $command")
         AssistantCard.user(this, command)
         AssistantCard.thinking(this)
@@ -1021,6 +1114,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         running = false
         audioMon?.stop()
         audioMon = null
+        stopWakeWordDetection()
+        wakeCommandPending = false
         stopBarge()
         neuralQueue.clear()
         neuralQueueActive = false
