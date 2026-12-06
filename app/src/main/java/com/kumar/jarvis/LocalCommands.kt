@@ -91,7 +91,7 @@ object LocalCommands {
             val fresh = System.currentTimeMillis() < pd.until
             pending = null
             if (fresh) {
-                if (Regex("^(да|давай|отправляй|отправь|ага|угу|ок|окей|конечно|шли|подтверждаю)$").matches(t)) return result(pd.run(), "Готово")
+                if (Regex("^(да|давай|отправляй|отправь|ага|угу|ок|окей|конечно|шли|подтверждаю)$").matches(t)) return result(pd.run(), "Сообщение подготовлено. Проверь текст и отправь вручную.")
                 if (Regex("^(нет|не надо|не отправляй|отмена|отставить|стоп)$").matches(t)) return "Отменил"
             }
         }
@@ -114,9 +114,9 @@ object LocalCommands {
             val who = mWho.trim()
             val text = mText.trim().replaceFirstChar { it.uppercase() }
             pending = Pending(System.currentTimeMillis() + 25000L) {
-                act(ctx, "messenger_message", "app" to app, "contact" to who, "text" to text, "send" to true)
+                act(ctx, "messenger_message", "app" to app, "contact" to who, "text" to text)
             }
-            return "Отправить $who в $app: «$text»? Скажи «да» или «нет»?"
+            return "Подготовить сообщение для $who в $app: «$text»? Скажи «да» или «нет»?"
         }
         val callA = Regex("^(?:кумар )?(?:позвони|набери|вызови|звони)(?: в| через| по)? $appRe (\\S+)$", RegexOption.IGNORE_CASE).find(cleaned)
         val callB = Regex("^(?:кумар )?(?:позвони|набери|вызови|звони) (\\S+) (?:в |во |через |по )$appRe$", RegexOption.IGNORE_CASE).find(cleaned)
@@ -128,7 +128,7 @@ object LocalCommands {
         if (callPair != null) {
             val app = appName(callPair.first.lowercase())
             val who = callPair.second.trim()
-            return result(act(ctx, "messenger_call", "app" to app, "contact" to who), "Звоню $who в $app")
+            return result(act(ctx, "messenger_call", "app" to app, "contact" to who), "Открыл чат с $who в $app. Нажми кнопку вызова самостоятельно.")
         }
         val chatM = Regex("^(?:кумар )?(?:открой|покажи) чат (?:с |со )?(\\S+) (?:в |во )$appRe$", RegexOption.IGNORE_CASE).find(cleaned)
         if (chatM != null) {
@@ -244,10 +244,10 @@ object LocalCommands {
             val target = mt.groupValues[3].trim()
             val digits = target.replace(" ", "")
             return if (digits.length >= 5 && digits.all { it.isDigit() || it == '+' }) {
-                result(act(ctx, "call", "number" to digits), "Звоню")
+                result(act(ctx, "call", "number" to digits), "Номер открыт в звонилке. Проверь его и нажми вызов самостоятельно.")
             } else {
                 val r = act(ctx, "call", "contact" to target)
-                result(r, "Звоню: $target")
+                result(r, "Открыл звонилку для $target. Проверь контакт и нажми вызов самостоятельно.")
             }
         }
 
