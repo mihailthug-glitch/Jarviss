@@ -138,7 +138,6 @@ internal class KumarWakeWordEngine(
         }
     }
 
-    @Synchronized
     override fun close() {
         active.set(false)
         val audio = recorder
@@ -148,12 +147,14 @@ internal class KumarWakeWordEngine(
             try { thread.join(700) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
         }
         if (thread == null || !thread.isAlive) {
-            try { audio?.release() } catch (_: Exception) { }
-            recorder = null
-            interpreter?.close()
-            interpreter = null
-            detector = null
-            worker = null
+            synchronized(this) {
+                try { audio?.release() } catch (_: Exception) { }
+                recorder = null
+                interpreter?.close()
+                interpreter = null
+                detector = null
+                worker = null
+            }
         }
     }
 
