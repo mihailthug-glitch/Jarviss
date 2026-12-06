@@ -48,6 +48,11 @@ class VoiceCommandTextTest {
             VoiceCommandText.splitCommands("включи Ютуб и потом найди кизару"))
     }
 
+    @Test fun splitsWhenRecognizerDropsConjunction() {
+        assertEquals(listOf("включи ютуб", "включи там музыку кизару"),
+            VoiceCommandText.splitCommands("включи ютуб включи там музыку кизару"))
+    }
+
     @Test fun doesNotSplitInsideOneCommand() {
         assertEquals(listOf("найди кошки и собаки"), VoiceCommandText.splitCommands("найди кошки и собаки"))
         assertEquals(listOf("напиши маме привет и позвони мне"), VoiceCommandText.splitCommands("напиши маме привет и позвони мне"))

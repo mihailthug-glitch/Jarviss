@@ -751,6 +751,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (!running) return
         if (heard.isEmpty()) { scheduleListen(if (alwaysListen()) 900L else 250L); return }
         val candidates = heard.map { it.trim() }.filter { it.isNotBlank() }
+        Bus.log("Распознано: "+candidates.joinToString(" | ") { "«"+it+"»" })
         val directMode = awaiting && SystemClock.elapsedRealtime() < awaitingUntil + 4000L
         val command = VoiceCommandText.bestCommand(candidates, wakeRequired = !directMode)
         awaiting = false
