@@ -369,7 +369,7 @@ class MainActivity : Activity() {
                 shortToast("Сначала включи блокировку экрана (PIN, ключ или отпечаток) в настройках Android.")
             } else p.edit().putBoolean("app_lock", enabled).apply()
         }
-        addSwitch(setup, "share_screen_context", "Чтение текста экрана для ИИ", "Передаёт видимые подписи и кнопки серверу только после включения.", p.getBoolean("share_screen_context", false)) { enabled ->
+        addSwitch(setup, "share_screen_context", "Передача экрана для ИИ", "После включения отправляет Gemini видимый текст и снимок текущего экрана для понимания интерфейса. Не включай в банковских и приватных приложениях.", p.getBoolean("share_screen_context", false)) { enabled ->
             p.edit().putBoolean("share_screen_context", enabled).apply()
             log(if (enabled) "✅ Передача текста экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача текста экрана ВЫКЛЮЧЕНА.")
         }
