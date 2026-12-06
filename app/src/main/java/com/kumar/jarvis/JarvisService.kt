@@ -828,6 +828,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             Bus.log("⛔ Agent Loop остановлен: модель вернула больше 8 действий за один шаг.")
                             stopAgentLoop = true
                         } else {
+                            var observedScreen = screen.takeIf { shareScreen }
                             for (index in 0 until requestedActionCount) {
                                 if (generation != taskGeneration) return@execute
                                 val action = actions.optJSONObject(index)
@@ -842,9 +843,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                                     break
                                 }
                                 val result = Actions.run(this, action)
-                                Bus.log("→ ${action.optString("type")}: $result")
-                                history += "${action.optString("type")}: $result; "
-                                overlayText = (overlayText + "\n→ " + result).trim()
+                                val afterScreen = if (shareScreen) {
+                                    KumarAccessibility.instance?.dump()?.take(1800)
+                                } else null
+                                val observation = AgentLoopGuard.screenObservation(observedScreen, afterScreen)
+                                if (shareScreen) observedScreen = afterScreen
+                                Bus.log("→ ${action.optString("type")}: $result ($observation)")
+                                history += "${action.optString("type")}: $result; Проверка экрана: $observation; "
+                                overlayText = (overlayText + "\n→ " + result + " · " + observation).trim()
                                 if (phrase.isBlank()) AssistantCard.answer(this, result)
                                 if (AgentLoopGuard.isActionFailure(result)) {
                                     Bus.log("⛔ Agent Loop остановлен: действие не выполнено.")
