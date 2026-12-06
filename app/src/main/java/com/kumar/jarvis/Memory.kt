@@ -422,11 +422,13 @@ object Memory {
                     if (line.isNotBlank() && !isSensitive(line)) builder.append("- ").append(line).append('\n')
                 }
             }
-            appendObjects("projects", "Проекты", arrayOf("name", "summary", "status"), 4)
             appendObjects("episodes", "События", arrayOf("title", "detail"), 4)
             appendObjects("knowledge", "Знания", arrayOf("topic", "content"), 4)
-            appendObjects("tasks", "Задачи", arrayOf("task", "status", "result"), 4)
         }
+        // Keep project and task state available even when query search finds a match.
+        // This is the recovery snapshot used by commands such as "continue Jarviss".
+        appendObjects("projects", "Проекты и их статус", arrayOf("name", "summary", "status"), 4)
+        appendObjects("tasks", "Задачи и их статус", arrayOf("task", "status", "result"), 6)
         val turns = value.optJSONArray("turns") ?: JSONArray()
         if (turns.length() > 0) {
             builder.append("Недавний разговор:\n")
