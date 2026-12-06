@@ -1,6 +1,6 @@
 package com.kumar.jarvis
 
-import com.kumar.jarvis.wakeword.KumarWakeWordEngine
+import com.kumar.jarvis.wakeword.KumarHeedEngine
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -62,7 +62,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
     }
     private var rec: SpeechRecognizer? = null
-    private var wakeEngine: KumarWakeWordEngine? = null
+    private var wakeEngine: KumarHeedEngine? = null
     @Volatile private var wakeCommandPending = false
     @Volatile private var wakeEngineFailed = false
     private var tts: TextToSpeech? = null
@@ -402,8 +402,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", false)
-    private fun wakeModelFile() = java.io.File(filesDir, "wakeword/ru_kumar_mww.tflite")
-    private fun wakeWordAvailable(): Boolean = alwaysListen() && !wakeEngineFailed && wakeModelFile().isFile
+    private fun wakeModelFile() = KumarHeedEngine.installModel(this)
+    private fun wakeWordAvailable(): Boolean = alwaysListen() && !wakeEngineFailed &&
+        runCatching { wakeModelFile().isFile }.getOrDefault(false)
 
     private fun keepListening(): Boolean =
         if (wakeWordAvailable() && !wakeCommandPending) running && !speaking && !busy
@@ -413,10 +414,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private fun startWakeWordDetection() {
         if (!running || !wakeWordAvailable() || speaking || busy || listening || wakeEngine != null) return
         val model = wakeModelFile()
-        val engine = KumarWakeWordEngine(
-            modelFile = model,
-            cutoff = 0.90f,
-            window = 10,
+        val engine = KumarHeedEngine(
+            context = this,
             onDetected = { score ->
                 main.post {
                     if (wakeEngine == null || !running) return@post
@@ -447,7 +446,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             }
         )
         wakeEngine = engine
-        Bus.log("Локальный детектор «Кумар» запущен. Микрофон обрабатывается на устройстве.")
+        Bus.log("Локальный Heed-детектор «Кумар» запущен. Микрофон обрабатывается на устройстве.")
         engine.start()
     }
 
