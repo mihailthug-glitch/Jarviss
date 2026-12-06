@@ -65,7 +65,7 @@ object LocalCommands {
         val rawT = raw.trim()
         Regex("^(кумар[, ]+)?(запомни пожалуйста|запомни|запиши)[, ]+(?:что[, ]*)?(.+)$", RegexOption.IGNORE_CASE).find(rawT)?.let { m ->
             val fact = m.groupValues[3].trim().trimEnd('.', '!', '?', ',')
-            return if (Memory.addFact(ctx, fact)) "Запомнил" else "Это я запоминать не буду"
+            return if (Memory.addFact(ctx, fact)) "Запомнил" else "Не удалось сохранить: данные могут быть чувствительными или хранилище недоступно"
         }
         Regex("^(кумар[, ]+)?забудь(?:[, ]+|[, ]*)(.*)$", RegexOption.IGNORE_CASE).find(rawT)?.let { m ->
             val q = m.groupValues[2].trim().trimEnd('.', '!', '?', ',')
@@ -73,7 +73,7 @@ object LocalCommands {
             val all = normalized.isBlank() || normalized in setOf("все", "все записи", "все данные", "всю память")
             val target = if (normalized.startsWith("что ")) q.drop(4).trim() else q
             val n = Memory.forget(ctx, if (all) "" else target)
-            return if (n > 0) "Забыл" else "Такого я и не помнил"
+            return when { n > 0 -> "Забыл"; n < 0 -> "Не удалось обновить память: хранилище недоступно"; else -> "Такого я и не помнил" }
         }
         if (Regex("(что ты (помнишь|знаешь) (обо мне|про меня)|что ты обо мне знаешь|покажи память)").containsMatchIn(t)) {
             return Memory.overview(ctx)
