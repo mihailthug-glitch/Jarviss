@@ -1,0 +1,59 @@
+package com.kumar.jarvis
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MemoryDocumentTest {
+    @Test
+    fun missingSectionsAreInitializedWithoutDroppingOtherFields() {
+        val parsed = Memory.parseDocument("""{"schema":1,"facts":["remember this"]}""")
+
+        assertEquals(1, parsed.getInt("schema"))
+        assertEquals("remember this", parsed.getJSONArray("facts").getString(0))
+        listOf("turns", "projects", "episodes", "knowledge", "tasks").forEach {
+            assertEquals(0, parsed.getJSONArray(it).length())
+        }
+    }
+
+    @Test
+    fun acceptsACompleteWellFormedMemoryDocument() {
+        val raw = JSONObject()
+            .put("facts", JSONArray().put("Jarviss is the assistant"))
+            .put("turns", JSONArray().put(JSONArray().put("hello").put("hi")))
+            .put("projects", JSONArray().put(JSONObject().put("name", "Kumar")))
+            .put("episodes", JSONArray().put(JSONObject().put("title", "Release")))
+            .put("knowledge", JSONArray().put(JSONObject().put("topic", "Memory")))
+            .put("tasks", JSONArray().put(JSONObject().put("task", "Test")))
+            .toString()
+
+        val parsed = Memory.parseDocument(raw)
+
+        assertEquals("Kumar", parsed.getJSONArray("projects").getJSONObject(0).getString("name"))
+        assertEquals("Release", parsed.getJSONArray("episodes").getJSONObject(0).getString("title"))
+        assertEquals("Memory", parsed.getJSONArray("knowledge").getJSONObject(0).getString("topic"))
+        assertEquals("Test", parsed.getJSONArray("tasks").getJSONObject(0).getString("task"))
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun rejectsNonStringFactsInsteadOfSilentlyDroppingThem() {
+        Memory.parseDocument("""{"facts":["valid",42]}""")
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun rejectsMalformedConversationTurns() {
+        Memory.parseDocument("""{"turns":[["question"]]}""")
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun rejectsNonObjectStructuredRecords() {
+        Memory.parseDocument("""{"projects":[{"name":"Kumar"},"broken"]}""")
+    }
+
+    @Test(expected = org.json.JSONException::class)
+    fun rejectsMalformedJson() {
+        Memory.parseDocument("""{"facts":[}""")
+    }
+}
