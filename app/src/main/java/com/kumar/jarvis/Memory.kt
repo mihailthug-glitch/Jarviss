@@ -379,20 +379,20 @@ object Memory {
         } else {
             val facts = value.optJSONArray("facts") ?: JSONArray()
             if (facts.length() > 0) {
-                builder.append("Факты:\\n")
+                builder.append("Факты:\n")
                 for (i in maxOf(0, facts.length() - 8) until facts.length()) {
                     val fact = facts.optString(i)
-                    if (!isSensitive(fact)) builder.append("- ").append(fact).append('\\n')
+                    if (!isSensitive(fact)) builder.append("- ").append(fact).append('\n')
                 }
             }
             fun appendObjects(key: String, heading: String, fields: Array<String>, maxItems: Int) {
                 val items = value.optJSONArray(key) ?: JSONArray()
                 if (items.length() == 0) return
-                builder.append(heading).append(":\\n")
+                builder.append(heading).append(":\n")
                 for (i in maxOf(0, items.length() - maxItems) until items.length()) {
                     val item = items.optJSONObject(i) ?: continue
                     val line = objectText(item, *fields)
-                    if (line.isNotBlank() && !isSensitive(line)) builder.append("- ").append(line).append('\\n')
+                    if (line.isNotBlank() && !isSensitive(line)) builder.append("- ").append(line).append('\n')
                 }
             }
             appendObjects("projects", "Проекты", arrayOf("name", "summary", "status"), 4)
