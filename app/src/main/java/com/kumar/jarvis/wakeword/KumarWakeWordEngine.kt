@@ -165,7 +165,7 @@ internal class KumarWakeWordEngine(
     }
 }
 
-private data class KumarMicroTensors(
+internal data class KumarMicroTensors(
     val stride: Int,
     val inputScale: Float,
     val inputZeroPoint: Int,
@@ -174,7 +174,7 @@ private data class KumarMicroTensors(
 )
 
 /** Streaming microWakeWord frontend + quantization + sliding probability window. */
-private class KumarMicroDetector(
+internal class KumarMicroDetector(
     private val tensors: KumarMicroTensors,
     window: Int,
     private val invoke: (ByteArray) -> Int
