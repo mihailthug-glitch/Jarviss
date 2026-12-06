@@ -68,10 +68,13 @@ object LocalCommands {
             return if (Memory.addFact(ctx, fact)) "Запомнил" else "Не удалось сохранить: данные могут быть чувствительными или хранилище недоступно"
         }
         Regex("^(кумар[, ]+)?забудь(?:[, ]+|[, ]*)(.*)$", RegexOption.IGNORE_CASE).find(rawT)?.let { m ->
-            val q = m.groupValues[2].trim().trimEnd('.', '!', '?', ',')
+            val rawQuery = m.groupValues[2].trim()
+            val q = rawQuery.trimEnd('.', '!', '?', ',')
             val normalized = q.lowercase().replace('ё', 'е')
-            val all = normalized.isBlank() || normalized in setOf("все", "все записи", "все данные", "всю память")
+            if (rawQuery.isNotBlank() && q.isBlank()) return "Не понял, что именно забыть"
+            val all = rawQuery.isBlank() || normalized in setOf("все", "все записи", "все данные", "всю память")
             val target = if (normalized.startsWith("что ")) q.drop(4).trim() else q
+            if (!all && target.isBlank()) return "Не понял, что именно забыть"
             val n = Memory.forget(ctx, if (all) "" else target)
             return when { n > 0 -> "Забыл"; n < 0 -> "Не удалось обновить память: хранилище недоступно"; else -> "Такого я и не помнил" }
         }
