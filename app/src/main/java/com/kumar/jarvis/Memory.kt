@@ -166,7 +166,7 @@ object Memory {
     private fun clean(value: String, max: Int): String =
         value.trim().replace(Regex("\\s+"), " ").take(max)
 
-    private fun normalizeMemoryText(text: String): String = text.trim().lowercase()
+    internal fun normalizeMemoryText(text: String): String = text.trim().lowercase()
         .replace('ё', 'е')
         .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
         .replace(Regex("\\s+"), " ")
