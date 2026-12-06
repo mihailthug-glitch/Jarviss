@@ -1,6 +1,7 @@
 package com.kumar.jarvis
 
 /**
+ * Voice parsing is deterministic and independent of Android's speech service implementation.
  * Normalizes common Russian/Latin wake-word recognition variants without matching
  * inside unrelated words. Kept pure so speech-command behavior is covered by JVM tests.
  */
