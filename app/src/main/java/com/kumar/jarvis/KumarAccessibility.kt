@@ -23,7 +23,11 @@ class KumarAccessibility : AccessibilityService() {
         private val protectedAppHints = listOf(
             "bank", "finance", "wallet", "revolut", "wise", "paypal", "payu", "blik",
             "bnp", "bnpparibas", "pkobp", "mbank", "m-bank", "ing", "santander",
-            "authenticator", "1password", "bitwarden", "keepass", "monzo", "n26", "bunq"
+            "authenticator", "1password", "bitwarden", "keepass", "dashlane", "nordpass",
+            "protonpass", "lastpass", "keeper", "authy", "duo", "okta", "microsoftauthenticator",
+            "metamask", "trustwallet", "coinbase", "binance", "kraken", "phantom", "exodus",
+            "ledger", "rabby", "bybit", "okx", "cashapp", "venmo", "zelle", "stripe",
+            "square", "adyen", "klarna", "afterpay", "affirm", "monzo", "n26", "bunq"
         )
     }
 
