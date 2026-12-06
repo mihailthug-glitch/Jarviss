@@ -34,6 +34,9 @@ object SecretStore {
             false
         }
     }
+    fun hasValue(ctx: Context, field: String = FIELD): Boolean =
+        ctx.getSharedPreferences("kumar", Context.MODE_PRIVATE).contains(field)
+
     fun get(ctx: Context, field: String = FIELD): String {
         val p = ctx.getSharedPreferences("kumar", Context.MODE_PRIVATE)
         val raw = p.getString(field, null) ?: return ""
