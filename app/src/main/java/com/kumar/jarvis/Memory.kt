@@ -67,6 +67,38 @@ object Memory {
             }
             value.put("facts", JSONArray(safeFacts.takeLast(MAX_FACTS)))
             value.put("turns", JSONArray((0 until safeTurns.length()).map { safeTurns.getJSONArray(it) }.takeLast(MAX_TURNS)))
+
+            // Preserve structured memory from older plaintext versions as well.
+            fun migrateObjects(key: String, maxItems: Int, fields: Array<String>): JSONArray {
+                val source = value.optJSONArray(key) ?: JSONArray()
+                val safe = mutableListOf<JSONObject>()
+                for (i in 0 until source.length()) {
+                    val item = source.optJSONObject(i) ?: continue
+                    val text = objectText(item, *fields)
+                    if (text.isBlank() || isSensitive(text)) continue
+                    val copy = JSONObject()
+                    fields.forEach { field ->
+                        val raw = item.optString(field)
+                        if (raw.isNotBlank()) copy.put(field, clean(raw, when (field) {
+                            "summary", "content" -> 900
+                            "detail", "result" -> 600
+                            "name", "topic", "title", "task" -> 180
+                            else -> 40
+                        }))
+                    }
+                    val updatedAt = item.optLong("updated_at")
+                    val createdAt = item.optLong("created_at")
+                    if (updatedAt > 0) copy.put("updated_at", updatedAt)
+                    if (createdAt > 0) copy.put("created_at", createdAt)
+                    if (copy.length() > 0) safe.add(copy)
+                }
+                return JSONArray(safe.takeLast(maxItems))
+            }
+            value.put("projects", migrateObjects("projects", MAX_PROJECTS, arrayOf("name", "summary", "status")))
+            value.put("episodes", migrateObjects("episodes", MAX_EPISODES, arrayOf("title", "detail")))
+            value.put("knowledge", migrateObjects("knowledge", MAX_KNOWLEDGE, arrayOf("topic", "content")))
+            value.put("tasks", migrateObjects("tasks", MAX_TASKS, arrayOf("task", "status", "result")))
+
             if (!SecretStore.put(ctx, value.toString(), ENCRYPTED_FIELD)) {
                 legacy.delete()
                 return empty()
