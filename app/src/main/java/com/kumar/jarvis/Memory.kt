@@ -67,7 +67,10 @@ object Memory {
             }
             value.put("facts", JSONArray(safeFacts.takeLast(MAX_FACTS)))
             value.put("turns", JSONArray((0 until safeTurns.length()).map { safeTurns.getJSONArray(it) }.takeLast(MAX_TURNS)))
-            SecretStore.put(ctx, value.toString(), ENCRYPTED_FIELD)
+            if (!SecretStore.put(ctx, value.toString(), ENCRYPTED_FIELD)) {
+                legacy.delete()
+                return empty()
+            }
             legacy.delete()
             value
         } catch (_: Exception) {
@@ -77,12 +80,14 @@ object Memory {
         }
     }
 
-    private fun save(ctx: Context, value: JSONObject) {
-        try {
-            SecretStore.put(ctx, value.toString(), ENCRYPTED_FIELD)
-            file(ctx).delete()
+    private fun save(ctx: Context, value: JSONObject): Boolean {
+        return try {
+            val persisted = SecretStore.put(ctx, value.toString(), ENCRYPTED_FIELD)
+            if (persisted) file(ctx).delete()
+            persisted
         } catch (_: Exception) {
             // Do not fall back to plaintext storage if Keystore is unavailable.
+            false
         }
     }
 
@@ -114,7 +119,6 @@ object Memory {
         while (items.size > maxItems) items.removeAt(0)
         value.put(key, JSONArray(items))
         save(ctx, value)
-        true
     }
 
     fun facts(ctx: Context): List<String> = synchronized(lock) {
@@ -133,7 +137,6 @@ object Memory {
         while (items.size > MAX_FACTS) items.removeAt(0)
         value.put("facts", JSONArray(items))
         save(ctx, value)
-        true
     }
 
     /** Сохраняет сводку проекта локально; повторное имя обновляет существующую запись. */
@@ -352,8 +355,7 @@ object Memory {
                 removed += array.length()
                 value.put(key, JSONArray())
             }
-            save(ctx, value)
-            return removed
+            return if (save(ctx, value)) removed else -1
         }
 
         fun filterStrings(key: String) {
@@ -388,8 +390,7 @@ object Memory {
         filterObjects("episodes", arrayOf("title", "detail"))
         filterObjects("knowledge", arrayOf("topic", "content"))
         filterObjects("tasks", arrayOf("task", "status", "result"))
-        save(ctx, value)
-        removed
+        if (save(ctx, value)) removed else -1
     }
 
     fun addTurn(ctx: Context, user: String, answer: String) = synchronized(lock) {
