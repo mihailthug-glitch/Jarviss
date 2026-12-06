@@ -169,8 +169,8 @@ internal class KumarHeedEngine(
     companion object {
         private const val DEFAULT_THRESHOLD = 0.626f
         private const val CHUNK_SAMPLES = 1600 // 100 ms
-        private const val MODEL_SHA256 = "TFLITE_MODEL_SHA256"
-        private const val META_SHA256 = "3a6471eb1d1bd9529a40bdcb617c235742f4a5693f133f49cc2e4251bb627066"
+        private const val MODEL_SHA256 = "87a4433ba3ff8ea1990d7401227041fb215a1f80e6850919def3eb5eca64c841"
+        private const val META_SHA256 = "113903c1d42b5ae7a1f0a81e84ad38f4608bb18dfb9df1040fc523fa70707329"
 
         @Synchronized
         fun installModel(context: Context): File {
