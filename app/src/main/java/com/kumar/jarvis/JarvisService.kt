@@ -741,15 +741,18 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 }
                 for (step in 0 until 6) {
                     if (generation != taskGeneration) break
-                    val screen = if (Brain.prefs(this).getBoolean("share_screen_context", false)) {
+                    val shareScreen = Brain.prefs(this).getBoolean("share_screen_context", false)
+                    val screen = if (shareScreen) {
                         KumarAccessibility.instance?.dump().orEmpty().take(1800)
                     } else ""
+                    val screenImage = if (shareScreen) KumarAccessibility.instance?.captureScreenshotJpeg() else null
                     val t0 = SystemClock.elapsedRealtime()
                     val streamedText = StringBuilder()
                     val speechBuffer = StringBuilder()
                     val response = try {
                         Brain.askStreaming(
                             this, command, screen, step, history, Memory.context(this),
+                            screenImage = screenImage,
                             isActive = { generation == taskGeneration },
                             onDelta = { piece ->
                                 if (generation == taskGeneration) {
@@ -768,7 +771,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                                     }
                                 }
                             }
-                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this))
+                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this), screenImage = screenImage)
                     } catch (e: Exception) {
                         if (generation == taskGeneration) {
                             Bus.log("Сервер недоступен: ${e.message}")
