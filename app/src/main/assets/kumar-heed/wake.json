@@ -1,6 +1,6 @@
 {
   "phrase": "\u041a\u0443\u043c\u0430\u0440",
-  "threshold": 0.626,
+  "threshold": 0.588,
   "sample_rate": 16000,
   "audio_window_samples": 16000,
   "n_mels": 40,
