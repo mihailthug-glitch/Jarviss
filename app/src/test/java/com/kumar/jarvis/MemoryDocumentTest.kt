@@ -3,6 +3,7 @@ package com.kumar.jarvis
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class MemoryDocumentTest {
@@ -49,6 +50,38 @@ class MemoryDocumentTest {
     @Test(expected = IllegalStateException::class)
     fun rejectsNonObjectStructuredRecords() {
         Memory.parseDocument("""{"projects":[{"name":"Kumar"},"broken"]}""")
+    }
+
+    @Test
+    fun normalizesPunctuationCaseAndRussianYoConsistently() {
+        assertEquals("елка kumar 2026", Memory.normalizeMemoryText("ЁЛКА, Kumar! 2026"))
+        assertEquals(
+            Memory.normalizeMemoryText("Кумар, запомни!"),
+            Memory.normalizeMemoryText("кумар запомни")
+        )
+    }
+
+    @Test
+    fun rejectsEveryMalformedSectionType() {
+        listOf("facts", "turns", "projects", "episodes", "knowledge", "tasks").forEach { key ->
+            assertThrows(IllegalStateException::class.java) {
+                Memory.parseDocument(JSONObject().put(key, "not-an-array").toString())
+            }
+        }
+    }
+
+    @Test
+    fun rejectsTurnRowsThatAreNotArrays() {
+        assertThrows(IllegalStateException::class.java) {
+            Memory.parseDocument("""{"turns":[{"user":"hello"}]}""")
+        }
+    }
+
+    @Test
+    fun preservesUnknownForwardCompatibleFields() {
+        val parsed = Memory.parseDocument("""{"schema":2,"custom":{"enabled":true}}""")
+        assertEquals(2, parsed.getInt("schema"))
+        assertEquals(true, parsed.getJSONObject("custom").getBoolean("enabled"))
     }
 
     @Test(expected = org.json.JSONException::class)
