@@ -168,12 +168,6 @@ class MainActivity : Activity() {
         } catch (e: Exception) { GlassToast.show(this, "Не удалось открыть установку: ${e.message}", true) }
     }
 
-    override fun onResume() {
-        super.onResume()
-        val file = pendingApk
-        if (file != null && file.exists() && (android.os.Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) installApk(file)
-    }
-
     /** Downloads the new APK with a progress bar and opens the system installer. */
     private fun downloadAndInstall(info: Updater.Info, fallback: () -> Unit) {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(8), dp(4), dp(8)) }
@@ -770,6 +764,9 @@ class MainActivity : Activity() {
         super.onResume()
         KumarPushRegistration.sync(this)
         messengerView?.ensureKeyPublished()
+        pendingApk?.let { file ->
+            if (file.exists() && (android.os.Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) installApk(file)
+        }
         if (::logView.isInitialized && !Auth.isLoggedIn(this)) showAuthGate()  // session ended (revoked or logged out)
         if (::logView.isInitialized) {
             refreshDashboard()
