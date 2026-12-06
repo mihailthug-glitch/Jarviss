@@ -259,6 +259,14 @@ object Memory {
             add(fact, fact, "Факт")
         }
 
+        val turns = value.optJSONArray("turns") ?: JSONArray()
+        for (i in 0 until turns.length()) {
+            val turn = turns.optJSONArray(i) ?: continue
+            val userText = turn.optString(0)
+            val answerText = turn.optString(1)
+            add(userText, "$userText $answerText", "Разговор")
+        }
+
         val projects = value.optJSONArray("projects") ?: JSONArray()
         for (i in 0 until projects.length()) {
             val item = projects.optJSONObject(i) ?: continue
@@ -371,21 +379,26 @@ object Memory {
         } else {
             val facts = value.optJSONArray("facts") ?: JSONArray()
             if (facts.length() > 0) {
-                builder.append("Факты:\n")
+                builder.append("Факты:\\n")
                 for (i in maxOf(0, facts.length() - 8) until facts.length()) {
-                    builder.append("- ").append(facts.optString(i)).append('\n')
+                    val fact = facts.optString(i)
+                    if (!isSensitive(fact)) builder.append("- ").append(fact).append('\\n')
                 }
             }
-            val projects = value.optJSONArray("projects") ?: JSONArray()
-            if (projects.length() > 0) {
-                builder.append("Проекты:\n")
-                for (i in maxOf(0, projects.length() - 4) until projects.length()) {
-                    val item = projects.optJSONObject(i) ?: continue
-                    builder.append("- ").append(item.optString("name")).append(": ")
-                        .append(item.optString("summary")).append(" [")
-                        .append(item.optString("status")).append("]\n")
+            fun appendObjects(key: String, heading: String, fields: Array<String>, maxItems: Int) {
+                val items = value.optJSONArray(key) ?: JSONArray()
+                if (items.length() == 0) return
+                builder.append(heading).append(":\\n")
+                for (i in maxOf(0, items.length() - maxItems) until items.length()) {
+                    val item = items.optJSONObject(i) ?: continue
+                    val line = objectText(item, *fields)
+                    if (line.isNotBlank() && !isSensitive(line)) builder.append("- ").append(line).append('\\n')
                 }
             }
+            appendObjects("projects", "Проекты", arrayOf("name", "summary", "status"), 4)
+            appendObjects("episodes", "События", arrayOf("title", "detail"), 4)
+            appendObjects("knowledge", "Знания", arrayOf("topic", "content"), 4)
+            appendObjects("tasks", "Задачи", arrayOf("task", "status", "result"), 4)
         }
         val turns = value.optJSONArray("turns") ?: JSONArray()
         if (turns.length() > 0) {
