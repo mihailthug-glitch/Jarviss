@@ -100,14 +100,14 @@ object Memory {
             value.put("tasks", migrateObjects("tasks", MAX_TASKS, arrayOf("task", "status", "result")))
 
             if (!SecretStore.put(ctx, value.toString(), ENCRYPTED_FIELD)) {
-                legacy.delete()
+                // Keep the legacy file for a later retry; never expose it as active memory.
                 return empty()
             }
             legacy.delete()
             value
         } catch (_: Exception) {
-            // Fail closed: if Keystore encryption is unavailable, do not keep plaintext memory.
-            legacy.delete()
+            // Keep the source until encryption succeeds so a transient Keystore failure
+            // cannot permanently erase the user's existing memory.
             empty()
         }
     }
