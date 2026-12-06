@@ -94,6 +94,39 @@ class MemoryDocumentTest {
         }
     }
 
+    @Test
+    fun agentLoopRecognizesFailuresEvenWithExplanatoryPrefixes() {
+        listOf(
+            "Готово, но действие не выполнено: Android запретил его",
+            "Ошибка open_app: приложение не установлено",
+            "Сначала включи специальные возможности"
+        ).forEach { assertEquals(true, AgentLoopGuard.isActionFailure(it)) }
+    }
+
+    @Test
+    fun agentLoopDoesNotTreatSuccessfulActionsAsFailures() {
+        listOf(
+            "открыто: Telegram",
+            "громкость 40%",
+            "таймер запущен",
+            "сообщение подготовлено. Нажми отправить вручную."
+        ).forEach { assertEquals(false, AgentLoopGuard.isActionFailure(it)) }
+    }
+
+    @Test
+    fun duplicateActionKeyIgnoresJsonPropertyOrder() {
+        val first = JSONObject().put("type", "volume").put("percent", 40)
+        val reordered = JSONObject().put("percent", 40).put("type", "volume")
+        assertEquals(AgentLoopGuard.actionKey(first), AgentLoopGuard.actionKey(reordered))
+    }
+
+    @Test
+    fun duplicateActionKeyStillDistinguishesDifferentArguments() {
+        val first = JSONObject().put("type", "volume").put("percent", 40)
+        val second = JSONObject().put("type", "volume").put("percent", 60)
+        assertEquals(false, AgentLoopGuard.actionKey(first) == AgentLoopGuard.actionKey(second))
+    }
+
     @Test(expected = org.json.JSONException::class)
     fun rejectsMalformedJson() {
         Memory.parseDocument("""{"facts":[}""")
