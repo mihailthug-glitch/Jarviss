@@ -413,7 +413,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     /** Start local-only 16 kHz wake detection. AudioRecord is released before SpeechRecognizer starts. */
     private fun startWakeWordDetection() {
         if (!running || !wakeWordAvailable() || speaking || busy || listening || wakeEngine != null) return
-        val model = wakeModelFile()
         val engine = KumarHeedEngine(
             context = this,
             onDetected = { score ->
@@ -435,7 +434,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (wakeEngine == null) return@post
                     stopWakeWordDetection()
                     wakeEngineFailed = true
-                    Bus.log("Локальный wake word остановлен: $error. Перехожу на прежний режим распознавания.")
+                    Bus.log("Локальный Heed wake word остановлен: $error. Перехожу на прежний режим распознавания.")
                     if (screenInteractive && running) {
                         wakeCommandPending = true
                         awaiting = true
