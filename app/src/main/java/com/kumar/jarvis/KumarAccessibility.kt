@@ -57,8 +57,10 @@ class KumarAccessibility : AccessibilityService() {
     fun isProtectedApp(): Boolean = isProtectedWindow(rootInActiveWindow)
 
     private fun rejectProtectedAction(): Boolean {
-        if (!AgentLoopGuard.shouldBlockProtectedInteraction(isProtectedApp())) return false
-        Bus.log("🛡️ Действие заблокировано в финансовом приложении или аутентификаторе.")
+        val root = rootInActiveWindow
+        val protectedScreen = root == null || isProtectedWindow(root) || hasPasswordField(root)
+        if (!AgentLoopGuard.shouldBlockProtectedInteraction(protectedScreen)) return false
+        Bus.log("🛡️ Действие заблокировано на защищённом экране или экране с паролем.")
         return true
     }
 
