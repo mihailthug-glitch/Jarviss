@@ -29,6 +29,7 @@ internal object VoiceCommandText {
      */
     fun bestCommand(hypotheses: List<String>, wakeRequired: Boolean): String? {
         var wakeOnlySeen = false
+        var commandWithoutWakeAfterWakeOnly: String? = null
         for (hypothesis in hypotheses) {
             val candidate = hypothesis.trim()
             if (candidate.isBlank()) continue
@@ -38,9 +39,11 @@ internal object VoiceCommandText {
                 wakeOnlySeen = true
             } else if (!wakeRequired) {
                 return candidate
+            } else if (wakeOnlySeen && commandWithoutWakeAfterWakeOnly == null) {
+                commandWithoutWakeAfterWakeOnly = candidate
             }
         }
-        return if (wakeOnlySeen) "" else null
+        return commandWithoutWakeAfterWakeOnly ?: if (wakeOnlySeen) "" else null
     }
 
     fun isStopCommand(hypothesis: String): Boolean = stopPattern.matches(hypothesis.trim())

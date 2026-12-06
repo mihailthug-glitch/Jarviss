@@ -32,7 +32,11 @@ class VoiceCommandTextTest {
         assertEquals("включи фонарик", VoiceCommandText.bestCommand(
             listOf("Кумар", "включи фонарик"), wakeRequired = false
         ))
-        assertNull(VoiceCommandText.bestCommand(listOf("Кумар"), wakeRequired = true).takeIf { it?.isNotEmpty() == true })
+        assertEquals("", VoiceCommandText.bestCommand(listOf("Кумар"), wakeRequired = true))
+        assertEquals("включи фонарик", VoiceCommandText.bestCommand(
+            listOf("Кумар", "включи фонарик"), wakeRequired = true
+        ))
+        assertNull(VoiceCommandText.bestCommand(listOf("включи фонарик"), wakeRequired = true))
     }
 
     @Test fun recognizesStopPhrases() {
