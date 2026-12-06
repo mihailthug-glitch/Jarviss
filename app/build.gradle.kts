@@ -57,8 +57,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-transformer:1.5.1")
     implementation("com.google.zxing:core:3.5.3")
-    // ONNX Runtime executes the Heed log-mel wake-word model locally on Android.
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     // Keep LiteRT while the previous microWakeWord implementation remains available as fallback.
     implementation("com.google.ai.edge.litert:litert:1.4.1")
 }
