@@ -2748,8 +2748,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         })
 
         val shareRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        shareRow.addView(Glass.pillButton(ctx, "Поделиться Kumar ID", true) {
-            if (id == "—") return@pillButton
+        if (id != "—") shareRow.addView(Glass.pillButton(ctx, "Поделиться Kumar ID", true) {
             val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Мой Kumar ID: $id")
             try { ctx.startActivity(Intent.createChooser(share, "Поделиться")) } catch (_: Exception) { toast("Не удалось открыть отправку.") }
         }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -2757,8 +2756,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             apiRequest(JSONObject().put("action", "profile_update").put("remove_cover", true)) { _, err ->
                 if (err != null) toast(err) else { toast("Обложка удалена."); loadProfile() }
             }
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(7) })
-        column.addView(shareRow, LinearLayout.LayoutParams(-1, -2).apply {
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(if (id == "—") 0 else 7) })
+        if (shareRow.childCount > 0) column.addView(shareRow, LinearLayout.LayoutParams(-1, -2).apply {
             leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(12)
         })
         if (!profileLoaded) Glass.appear(hero)
