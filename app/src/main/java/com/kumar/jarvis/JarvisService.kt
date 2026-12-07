@@ -509,11 +509,26 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     AssistantCard.error(this@JarvisService, "Локальный микрофонный детектор временно недоступен. Повторная попытка через ${retryDelay / 1000} сек.")
                     scheduleWakeWordRetry(retryDelay)
                 }
+            },
+            onDiagnostic = { micDb, maxScore, threshold, energyPassed ->
+                main.post {
+                    if (wakeEngine !== engine || !running) return@post
+                    Bus.log(
+                        "Heed диагностика: микрофон %.0f dBFS | score %.3f / порог %.3f | аудио %s".format(
+                            java.util.Locale.US,
+                            micDb,
+                            maxScore,
+                            threshold,
+                            if (energyPassed) "проходит" else "тихо"
+                        )
+                    )
+                }
             }
         )
         wakeEngine = engine
-        Bus.log("Локальный Heed-детектор «Кумар» запущен. Микрофон обрабатывается на устройстве.")
-        engine.start()
+        if (engine.start()) {
+            Bus.log("Локальный Heed-детектор «Кумар» запущен. Микрофон обрабатывается на устройстве.")
+        }
     }
 
     private fun stopWakeWordDetection() {
