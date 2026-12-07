@@ -256,7 +256,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (needsDownload && gen == speakGen && running) updateVoiceDownloadNotification(percent)
             }
         ) { file, error ->
-            if (needsDownload) updateVoiceDownloadNotification(null)
+            if (needsDownload && running) updateVoiceDownloadNotification(null)
             if (gen != speakGen || !running) return@synthesize
             if (file != null) {
                 Bus.log("Локальный голос Piper готов")
@@ -737,9 +737,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 this,
                 onProgress = { percent -> if (running) updateVoiceDownloadNotification(percent) }
             ) { ok, error ->
-                updateVoiceDownloadNotification(null)
-                if (ok) Bus.log("Русский голос Дмитрий установлен. Теперь озвучка работает офлайн.")
-                else Bus.log("Не удалось установить голос Piper: $error. При первой речи попробую ещё раз.")
+                if (running) {
+                    updateVoiceDownloadNotification(null)
+                    if (ok) Bus.log("Русский голос Дмитрий установлен. Теперь озвучка работает офлайн.")
+                    else Bus.log("Не удалось установить голос Piper: $error. При первой речи попробую ещё раз.")
+                }
             }
         }
         Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
@@ -748,6 +750,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun updateVoiceDownloadNotification(percent: Int?) {
+        if (!running) return
         val nm = getSystemService(NotificationManager::class.java)
         val stop = PendingIntent.getService(
             this, 0, Intent(this, JarvisService::class.java).setAction(ACTION_STOP),
