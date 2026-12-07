@@ -104,7 +104,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             if (lastPartial.isNotBlank()) {
                 val lastActivity = maxOf(lastPartialAt, lastVoiceAt)
                 val gap = SystemClock.elapsedRealtime() - lastActivity
-                if (gap > (if (whisper()) 1800L else 1400L)) {
+                if (gap > (if (whisper()) 1300L else 900L)) {
                     try { r.stopListening() } catch (_: Exception) { }
                     return
                 }
@@ -401,7 +401,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (wakeWordAvailable()) main.postDelayed({ listen() }, 350L)
     }
 
-    private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", false)
+    private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", true)
     private fun wakeModelFile() = KumarHeedEngine.installModel(this)
     private fun wakeWordAvailable(): Boolean = alwaysListen() && !wakeEngineFailed &&
         runCatching { wakeModelFile().isFile }.getOrDefault(false)
@@ -644,7 +644,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
         Bus.log("Кумар запущен. Привет! Я на связи.")
         audioMon = AudioDeviceMonitor(this).also { it.start() }
-        if (Brain.prefs(this).getBoolean("bubble_enabled", true)) Bubble.show(this)
+        if (Brain.prefs(this).getBoolean("bubble_enabled", false)) Bubble.show(this)
         Bubble.setState(Bubble.State.ARMED)
         Hud.show(this)
         Brain.warmUp(this)

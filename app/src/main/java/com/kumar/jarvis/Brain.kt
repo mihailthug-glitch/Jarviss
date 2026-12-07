@@ -10,6 +10,13 @@ object Brain {
     const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app"
     fun prefs(ctx: Context) = ctx.getSharedPreferences("kumar", Context.MODE_PRIVATE).apply {
         if (!contains("url")) edit().putString("url", DEFAULT_SERVER_URL).apply()
+        // Один раз переводим на активацию голосом: кнопка на экране теперь только по настройке.
+        if (!getBoolean("activation_voice_default_v1", false)) {
+            edit().putBoolean("always_listen", true)
+                .putBoolean("bubble_enabled", false)
+                .putBoolean("activation_voice_default_v1", true)
+                .apply()
+        }
     }
 
     fun ask(ctx: Context, text: String, screen: String, step: Int, history: String, memory: String = "", retry: Boolean = true, screenImage: ByteArray? = null): JSONObject {
@@ -94,11 +101,20 @@ object Brain {
             .put("remember", "")
             .put("continue", false)
             .put("stream_error", true)
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        Thread {
+            while (!finished.get()) {
+                if (!isActive()) { try { c.disconnect() } catch (_: Exception) { }; break }
+                try { Thread.sleep(150) } catch (_: InterruptedException) { break }
+            }
+        }.apply { isDaemon = true; start() }
         try {
             c.instanceFollowRedirects = false
             c.requestMethod = "POST"
             c.connectTimeout = 6000
-            c.readTimeout = 1000
+            // Раньше было 1 с: если сервер не успевал ответить за секунду, поток обрывался и запрос
+            // шёл второй раз обычным способом (двойное ожидание). Отмену теперь делает сторож ниже.
+            c.readTimeout = 12000
             c.doOutput = true
             c.setRequestProperty("Accept", "text/event-stream")
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -169,6 +185,7 @@ object Brain {
                 else -> null
             }
         } finally {
+            finished.set(true)
             c.disconnect()
         }
     }

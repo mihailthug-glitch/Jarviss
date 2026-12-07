@@ -373,7 +373,7 @@ class MainActivity : Activity() {
             p.edit().putBoolean("share_screen_context", enabled).apply()
             log(if (enabled) "✅ Передача текста и снимков экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача экрана ВЫКЛЮЧЕНА.")
         }
-        addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Локальный детектор «Кумар» будет работать с выключенным экраном после установки модели. Пока модели нет, действует прежнее распознавание только при включённом экране. Xiaomi HyperOS может ограничивать фоновую работу.", p.getBoolean("always_listen", false)) { enabled ->
+        addSwitch(setup, "always_listen", "Активация голосом «Кумар» (по умолчанию)", "Скажи «Кумар» и команду: помощник слушает в фоне, кнопка на экране не нужна. Локальный детектор работает и с выключенным экраном. Xiaomi HyperOS может ограничивать фоновую работу: разреши автозапуск и работу без ограничений.", p.getBoolean("always_listen", true)) { enabled ->
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 p.edit().putBoolean("always_listen", false).apply()
                 log("❌ Не включено: сначала разреши доступ к микрофону.")
@@ -401,7 +401,7 @@ class MainActivity : Activity() {
             if (enabled && !Settings.canDrawOverlays(this)) { p.edit().putBoolean("overlay_enabled", false).apply(); log("⚠️ Нужен доступ «Поверх других окон»."); openOverlaySettings() }
             else { p.edit().putBoolean("overlay_enabled", enabled).apply(); log(if (enabled) "✅ Всплывающие окна включены." else "⏸ Всплывающие окна выключены.") }
         }
-        addSwitch(setup, "bubble_enabled", "Плавающая кнопка микрофона", "Быстрый запуск голосовой команды поверх приложений.", p.getBoolean("bubble_enabled", true)) { enabled ->
+        addSwitch(setup, "bubble_enabled", "Активация кнопкой на экране", "Показывает плавающую кнопку микрофона поверх приложений. Выключено по умолчанию: основной способ — голос «Кумар».", p.getBoolean("bubble_enabled", false)) { enabled ->
             if (enabled && !Settings.canDrawOverlays(this)) { p.edit().putBoolean("bubble_enabled", false).apply(); log("⚠️ Не включено: разреши показ поверх других окон."); openOverlaySettings() }
             else { p.edit().putBoolean("bubble_enabled", enabled).apply(); if (enabled && JarvisService.running) Bubble.show(this) else Bubble.hide(); log(if (enabled) "✅ Плавающая кнопка включена." else "⏸ Плавающая кнопка выключена.") }
         }
@@ -624,10 +624,10 @@ class MainActivity : Activity() {
         if (!::logView.isInitialized) return
         val p = Brain.prefs(this)
         val states = mapOf(
-            "always_listen" to p.getBoolean("always_listen", false),
+            "always_listen" to p.getBoolean("always_listen", true),
             "share_screen_context" to p.getBoolean("share_screen_context", false),
             "overlay_enabled" to (p.getBoolean("overlay_enabled", true) && Settings.canDrawOverlays(this)),
-            "bubble_enabled" to (p.getBoolean("bubble_enabled", true) && Settings.canDrawOverlays(this)),
+            "bubble_enabled" to (p.getBoolean("bubble_enabled", false) && Settings.canDrawOverlays(this)),
             "neural_voice" to p.getBoolean("neural_voice", true),
             "permission_mic" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
             "permission_contacts" to (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED),
@@ -775,6 +775,10 @@ class MainActivity : Activity() {
             if (file.exists() && (android.os.Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) installApk(file)
         }
         if (::logView.isInitialized && !Auth.isLoggedIn(this)) showAuthGate()  // session ended (revoked or logged out)
+        else if (Brain.prefs(this).getBoolean("always_listen", true) && !JarvisService.running &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            try { startForegroundService(Intent(this, JarvisService::class.java)) } catch (_: Exception) { }
+        }
         if (::logView.isInitialized) {
             refreshDashboard()
             if (permissionWizardRunning) window.decorView.post { runPermissionWizardStep() }

@@ -231,7 +231,7 @@ object AssistantCard {
     fun speaking(ctx: Context) { Hud.state("ГОВОРЮ", Color.rgb(90, 225, 150)); show(ctx, Mode.SPEAKING) }
 
     fun done(ctx: Context, delayMs: Long = 3500L) = main.post {
-        Hud.state(if (Brain.prefs(ctx).getBoolean("always_listen", false)) "ЖДУ «КУМАР»" else "ГОТОВ")
+        Hud.state(if (Brain.prefs(ctx).getBoolean("always_listen", true)) "ЖДУ «КУМАР»" else "ГОТОВ")
         if (root == null) return@post
         setMode(Mode.DONE)
         main.removeCallbacks(hide)
