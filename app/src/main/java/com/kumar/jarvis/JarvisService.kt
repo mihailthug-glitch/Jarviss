@@ -1075,6 +1075,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             var history = ""
             var asked = false
             var stopAgentLoop = false
+            var recoveryAttempts = 0
             var stoppedByUser = false
             val executedActionKeys = HashSet<String>()
             try {
@@ -1098,7 +1099,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     history += "$command: ${LocalCommands.lastResult.ifBlank { "выполнено" }}; "
                     continue@parts
                 }
-                for (step in 0 until 6) {
+                for (step in 0 until 10) {
                     if (generation != taskGeneration) break
                     val shareScreen = Brain.prefs(this).getBoolean("share_screen_context", false)
                     val screen = if (shareScreen) {
@@ -1180,6 +1181,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     val actions = response.optJSONArray("actions")
                     val requestedActionCount = actions?.length() ?: 0
                     var successfulActionCount = 0
+                    var recoveryRequested = false
                     if (actions != null) {
                         if (requestedActionCount > 8) {
                             Bus.log("⛔ Agent Loop остановлен: модель вернула больше 8 действий за один шаг.")
@@ -1210,8 +1212,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                                 overlayText = (overlayText + "\n→ " + result + " · " + observation).trim()
                                 if (phrase.isBlank()) AssistantCard.answer(this, result)
                                 if (AgentLoopGuard.isActionFailure(result)) {
-                                    Bus.log("⛔ Agent Loop остановлен: действие не выполнено.")
-                                    stopAgentLoop = true
+                                    if (recoveryAttempts < 2) {
+                                        recoveryAttempts++
+                                        recoveryRequested = true
+                                        Bus.log("↻ Действие не выполнено. Кумар попробует безопасный альтернативный путь ($recoveryAttempts/2).")
+                                    } else {
+                                        Bus.log("⛔ Agent Loop остановлен: исчерпан лимит восстановления.")
+                                        stopAgentLoop = true
+                                    }
                                     break
                                 }
                                 successfulActionCount++
@@ -1222,7 +1230,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             response.optBoolean("continue", false),
                             requestedActionCount,
                             successfulActionCount,
-                            stopAgentLoop
+                            stopAgentLoop,
+                            recoveryRequested
                         )
                     ) break
                 }
