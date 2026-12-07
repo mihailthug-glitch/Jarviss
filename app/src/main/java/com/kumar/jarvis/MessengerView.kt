@@ -319,6 +319,84 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         peerProfileOverlay = null
     }
 
+    private fun loadPeerRelationship(targetId: Long, host: LinearLayout) {
+        host.removeAllViews()
+        host.addView(tv("Загружаю действия профиля…", 12f, pal.muted))
+        apiRequest(JSONObject().put("view", true).put("section", "relation").put("target", targetId)) { data, error ->
+            if (error != null) {
+                host.removeAllViews()
+                host.addView(tv("Не удалось загрузить связь: $error", 12f, pal.muted))
+                return@apiRequest
+            }
+            val relation = data?.optJSONObject("relation") ?: JSONObject()
+            host.removeAllViews()
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = round(pal.panel, 18, pal.stroke)
+            }
+            card.addView(tv("СВЯЗЬ", 10.5f, pal.accent, true))
+            fun action(label: String, primary: Boolean = false, callback: () -> Unit) =
+                Glass.pillButton(ctx, label, primary, callback).apply { textSize = 11f }
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val friends = relation.optBoolean("friends")
+            val pendingOut = relation.optBoolean("pending_out")
+            val pendingIn = relation.optBoolean("pending_in")
+            val blockedByMe = relation.optBoolean("blocked_by_me")
+            val blocked = relation.optBoolean("blocked")
+            when {
+                friends -> {
+                    row.addView(action("✓ Вы друзья", false) { toast("Вы уже друзья.") },
+                        LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+                    row.addView(action("Удалить", false) {
+                        apiRequest(JSONObject().put("action", "friend_remove").put("target", targetId)) { _, err ->
+                            if (err != null) toast(err) else { toast("Пользователь удалён из друзей."); loadPeerRelationship(targetId, host) }
+                        }
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                }
+                pendingOut -> row.addView(action("Заявка отправлена", false) { toast("Заявка уже ожидает ответа.") }, LinearLayout.LayoutParams(-1, -2))
+                pendingIn -> row.addView(action("Принять заявку", true) {
+                    apiRequest(JSONObject().put("view", true).put("section", "requests")) { requests, reqError ->
+                        if (reqError != null) { toast(reqError); return@apiRequest }
+                        val incoming = requests?.optJSONArray("incoming") ?: JSONArray()
+                        val requestId = (0 until incoming.length()).mapNotNull { incoming.optJSONObject(it) }
+                            .firstOrNull { it.optJSONObject("user")?.optLong("id", 0L) == targetId }
+                            ?.optString("request_id").orEmpty()
+                        if (requestId.isBlank()) { toast("Заявка уже обработана."); loadPeerRelationship(targetId, host); return@apiRequest }
+                        apiRequest(JSONObject().put("action", "friend_accept").put("request_id", requestId)) { _, err ->
+                            if (err != null) toast(err) else { toast("Теперь вы друзья!"); loadPeerRelationship(targetId, host) }
+                        }
+                    }
+                }, LinearLayout.LayoutParams(-1, -2))
+                blocked -> row.addView(action("Взаимодействие ограничено", false) { toast("Между аккаунтами есть блокировка.") }, LinearLayout.LayoutParams(-1, -2))
+                else -> row.addView(action("＋ Добавить в друзья", true) {
+                    apiRequest(JSONObject().put("action", "friend_request").put("target", targetId)) { _, err ->
+                        if (err != null) toast(err) else { toast("Заявка отправлена."); loadPeerRelationship(targetId, host) }
+                    }
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+            card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
+            if (!blocked || blockedByMe) {
+                val secondary = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                val following = relation.optBoolean("following")
+                secondary.addView(action(if (following) "Отписаться" else "Подписаться", false) {
+                    val verb = if (following) "unfollow" else "follow"
+                    apiRequest(JSONObject().put("action", verb).put("target", targetId)) { _, err ->
+                        if (err != null) toast(err) else { toast(if (following) "Подписка отменена." else "Подписка оформлена."); loadPeerRelationship(targetId, host) }
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+                secondary.addView(action(if (blockedByMe) "Разблокировать" else "Заблокировать", false) {
+                    val verb = if (blockedByMe) "unblock" else "block"
+                    apiRequest(JSONObject().put("action", verb).put("target", targetId)) { _, err ->
+                        if (err != null) toast(err) else { toast(if (blockedByMe) "Пользователь разблокирован." else "Пользователь заблокирован."); loadPeerRelationship(targetId, host) }
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                card.addView(secondary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
+            }
+            host.addView(card)
+        }
+    }
+
     private fun showUserProfile(userId: Long) {
         if (userId == 0L) return
         closeUserProfile()
