@@ -2703,11 +2703,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, dp(5), 0, dp(5))
             }
-            line.addView(tv(emoji.ifBlank { "◆" }, 18f, pal.text), LinearLayout.LayoutParams(dp(34), -2))
+            val marker = tv(emoji.ifBlank { "◆" }, 18f, pal.text)
+            if (slot == "effect") {
+                ObjectAnimator.ofFloat(marker, View.ALPHA, 0.58f, 1f).apply {
+                    duration = 720L
+                    repeatMode = android.animation.ValueAnimator.REVERSE
+                    repeatCount = 3
+                    start()
+                }
+            }
+            line.addView(marker, LinearLayout.LayoutParams(dp(34), -2))
             val text = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             text.addView(tv(label, 10f, pal.muted, true))
             text.addView(tv(title, 13f, if (slot == "color") marketNameColor(user) else pal.text, true))
             line.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+            if (slot == "theme" && themeAccent != 0) line.background = round(pal.bg, 12, themeAccent)
+            if (slot == "frame" && themeAccent != 0) line.background = round(pal.bg, 12, marketFrameColor(item.optString("value")).takeIf { it != 0 } ?: pal.stroke)
             marketCard.addView(line)
             shown++
         }
