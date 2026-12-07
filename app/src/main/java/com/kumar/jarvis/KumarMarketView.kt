@@ -65,7 +65,86 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun dp(v: Int) = Glass.dp(ctx, v)
 
-    fun onSelected() = show(section)
+    fun onSelected() {
+        val my = ++seq
+        loading()
+        api("/jarviss/market", JSONObject().put("action", "link_status")) { st, j ->
+            if (my != seq) return@api
+            if (st == 200 && j?.optBoolean("linked") == true) show(section)
+            else if (st == 200) showLink()
+            else message(errorText(st, j)) { onSelected() }
+        }
+    }
+
+    private var linkPoll: Runnable? = null
+    private var linkCode: JSONObject? = null
+
+    private fun stopLinkPoll() { linkPoll?.let { ui.removeCallbacks(it) }; linkPoll = null }
+
+    override fun onDetachedFromWindow() { stopLinkPoll(); super.onDetachedFromWindow() }
+
+    /** Первый вход в Market: подключение аккаунта к Telegram-кошельку через /klogin. */
+    private fun showLink(newCode: Boolean = false) {
+        stopLinkPoll()
+        seq++
+        paintTabs()
+        content.removeAllViews()
+        val c = card(20)
+        c.addView(tv("Подключи Telegram", 18f, Glass.text, true))
+        c.addView(tv("Kumar Wallet показывает твои настоящие Napas из Telegram-бота Kumar. Один раз подтверди, что этот аккаунт — твой.", 13f, Glass.muted).apply { setPadding(0, dp(6), 0, dp(8)) })
+        add(c, 8)
+        val box = card(20)
+        add(box, 12)
+        fun render(info: JSONObject) {
+            box.removeAllViews()
+            val code = info.optString("code")
+            box.addView(tv("1. Открой Telegram-бота Kumar
+2. Отправь ему команду:", 13.5f, Glass.text))
+            box.addView(tv("/klogin $code", 22f, Color.rgb(245, 196, 81), true).apply { setPadding(0, dp(12), 0, dp(6)); typeface = Typeface.MONOSPACE })
+            box.addView(tv("3. Нажми «Подтвердить» в ответе бота.
+Код одноразовый и действует ${info.optInt("expires_in") / 60} минут. Никому его не показывай.", 12f, Glass.muted))
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(14), 0, 0) }
+            row.addView(Glass.pillButton(ctx, "Копировать команду", true) {
+                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("klogin", "/klogin $code"))
+                GlassToast.show(ctx, "Команда скопирована")
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+            row.addView(Glass.pillButton(ctx, "Новый код", false) { requestCode(::render, box) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            box.addView(row)
+            box.addView(tv("Жду подтверждения…", 12f, Glass.muted).apply { setPadding(0, dp(12), 0, 0) })
+            startLinkPoll()
+        }
+        requestCode(::render, box)
+    }
+
+    private fun requestCode(render: (JSONObject) -> Unit, box: LinearLayout) {
+        box.removeAllViews()
+        box.addView(tv("Получаю код…", 13f, Glass.muted))
+        api("/jarviss/market", JSONObject().put("action", "link_start")) { st, j ->
+            if (st == 200 && j?.optBoolean("linked") == true) { show(section); return@api }
+            if (st == 200 && j?.optString("code").orEmpty().isNotBlank()) { linkCode = j; render(j!!) }
+            else {
+                box.removeAllViews()
+                box.addView(tv(errorText(st, j), 13f, Glass.text))
+                box.addView(Glass.pillButton(ctx, "Повторить", true) { requestCode(render, box) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+            }
+        }
+    }
+
+    private fun startLinkPoll() {
+        stopLinkPoll()
+        val r = object : Runnable {
+            override fun run() {
+                if (!isAttachedToWindow || visibility != View.VISIBLE) { linkPoll = null; return }
+                api("/jarviss/market", JSONObject().put("action", "link_status")) { st, j ->
+                    if (linkPoll == null) return@api
+                    if (st == 200 && j?.optBoolean("linked") == true) { stopLinkPoll(); GlassToast.show(ctx, "Telegram подключён"); show(section) }
+                    else linkPoll?.let { ui.postDelayed(it, 3000) }
+                }
+            }
+        }
+        linkPoll = r
+        ui.postDelayed(r, 3000)
+    }
 
     private fun show(s: String) {
         section = s; paintTabs()
@@ -117,7 +196,10 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
                 status = 0; json = null
             }
             val s = status; val j = json
-            ui.post { done(s, j) }
+            ui.post {
+                // Аккаунт ещё не привязан к Telegram-кошельку: показываем подключение вместо ошибки.
+                if (s == 403 && j?.optString("code") == "link_required") showLink() else done(s, j)
+            }
         }, "Kumar-Market").start()
     }
 
