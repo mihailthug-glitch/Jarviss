@@ -2524,8 +2524,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     fun refreshProfileAppearance() {
         ownProfileLoaded = false
-        ensureOwnProfile(force = true)
         if (profileRoot?.visibility == View.VISIBLE) loadProfile()
+        else ensureOwnProfile(force = true)
         if (screenVisible) {
             if (activeConvId == null) loadConversations() else loadMessages(silent = true)
         }
@@ -2570,7 +2570,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         // Обложка и идентичность собраны в один крупный hero-блок, как в референсе.
         val hero = FrameLayout(ctx).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(104, 7, 31), Color.rgb(38, 5, 15), Color.rgb(10, 7, 11))).apply {
+                intArrayOf(themeAccent.takeIf { it != 0 } ?: Color.rgb(104, 7, 31), Color.rgb(38, 5, 15), Color.rgb(10, 7, 11))).apply {
                 cornerRadius = dp(24).toFloat()
             }
             clipToOutline = true
