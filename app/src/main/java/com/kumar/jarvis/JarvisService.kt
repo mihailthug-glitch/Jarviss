@@ -241,24 +241,34 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
+        // Piper is preferred and runs entirely on this phone after its one-time model download.
+        LocalPiperTts.synthesize(this, text) { file, error ->
+            if (gen != speakGen || !running) return@synthesize
+            if (file != null) {
+                Bus.log("Локальный голос Piper готов")
+                playNeuralFile(file, text, gen, speechRequestedAt, "локальная")
+            } else {
+                Bus.log("Локальный Piper недоступен: $error. Пробую серверный голос.")
+                playServerNeural(text, gen, speechRequestedAt)
+            }
+        }
+    }
+
+    private fun playServerNeural(text: String, gen: Int, speechRequestedAt: Long) {
         val base = (Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
             ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
         if (!base.startsWith("https://") || !Auth.isLoggedIn(this)) {
-            say(text)
+            if (gen == speakGen) say(text)
             return
         }
-
         val mediaSource = ProgressiveMediaSource.Factory(
             StreamingTtsDataSourceFactory(this, text)
         ).createMediaSource(MediaItem.fromUri("$base/jarvis_tts_stream"))
-
         try {
             streamPlayer?.release()
-            val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(300, 1800, 100, 250)
-                .build()
             val exo = ExoPlayer.Builder(this)
-                .setLoadControl(loadControl)
+                .setLoadControl(DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(300, 1800, 100, 250).build())
                 .build()
             streamPlayer = exo
             var started = false
@@ -267,19 +277,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 Media3AudioAttributes.Builder()
                     .setUsage(C.USAGE_ASSISTANT)
                     .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
-                    .build(),
-                false
+                    .build(), false
             )
             requestSpeechFocus()
             exo.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (isPlaying && !started && gen == speakGen) {
                         started = true
-                        Bus.log("⏱ потоковая озвучка началась за ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
+                        Bus.log("Потоковый голос начался за ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
                         startBarge()
                     }
                 }
-
                 override fun onPlaybackStateChanged(state: Int) {
                     if (state == Player.STATE_ENDED && gen == speakGen) {
                         streamPlayer = null
@@ -287,18 +295,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         finishNeuralItem()
                     }
                 }
-
                 override fun onPlayerError(error: PlaybackException) {
                     if (gen != speakGen) return
-                    Bus.log("Потоковый нейроголос недоступен: ${error.errorCodeName}")
+                    Bus.log("Серверный нейроголос недоступен: ${error.errorCodeName}")
                     streamPlayer = null
                     exo.release()
-                    if (!started) {
-                        Bus.log("Переключаюсь на системную озвучку")
-                        say(text)
-                    } else {
-                        finishNeuralItem()
-                    }
+                    if (!started) say(text) else finishNeuralItem()
                 }
             })
             exo.setMediaSource(mediaSource)
@@ -306,6 +308,59 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             exo.prepare()
         } catch (e: Exception) {
             Bus.log("Потоковый плеер: ${e.message}")
+            streamPlayer = null
+            if (gen == speakGen) say(text)
+        }
+    }
+
+    private fun playNeuralFile(
+        file: java.io.File,
+        text: String,
+        gen: Int,
+        speechRequestedAt: Long,
+        source: String
+    ) {
+        try {
+            streamPlayer?.release()
+            val exo = ExoPlayer.Builder(this).build()
+            streamPlayer = exo
+            exo.volume = voiceVol()
+            exo.setAudioAttributes(
+                Media3AudioAttributes.Builder()
+                    .setUsage(C.USAGE_ASSISTANT)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                    .build(), false
+            )
+            requestSpeechFocus()
+            var started = false
+            exo.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying && !started && gen == speakGen) {
+                        started = true
+                        Bus.log("Озвучка $source запущена за ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
+                        startBarge()
+                    }
+                }
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_ENDED && gen == speakGen) {
+                        streamPlayer = null
+                        exo.release()
+                        finishNeuralItem()
+                    }
+                }
+                override fun onPlayerError(error: PlaybackException) {
+                    if (gen != speakGen) return
+                    Bus.log("Ошибка воспроизведения $source голоса: ${error.errorCodeName}")
+                    streamPlayer = null
+                    exo.release()
+                    if (!started) say(text) else finishNeuralItem()
+                }
+            })
+            exo.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(file)))
+            exo.playWhenReady = true
+            exo.prepare()
+        } catch (e: Exception) {
+            Bus.log("Ошибка локального аудио: ${e.message}")
             streamPlayer = null
             if (gen == speakGen) say(text)
         }
