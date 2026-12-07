@@ -29,6 +29,18 @@ object LocalPiperTts {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var engine: OfflineTts? = null
 
+    fun prepare(context: Context, onProgress: (Int) -> Unit = {}, callback: (Boolean, String?) -> Unit) {
+        val app = context.applicationContext
+        executor.execute {
+            try {
+                ensureModel(File(app.filesDir, MODEL_DIR)) { percent -> main.post { onProgress(percent) } }
+                main.post { callback(true, null) }
+            } catch (e: Exception) {
+                main.post { callback(false, e.message ?: e.javaClass.simpleName) }
+            }
+        }
+    }
+
     fun synthesize(
         context: Context,
         text: String,
