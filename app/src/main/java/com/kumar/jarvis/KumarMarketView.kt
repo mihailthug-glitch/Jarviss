@@ -98,11 +98,9 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
         fun render(info: JSONObject) {
             box.removeAllViews()
             val code = info.optString("code")
-            box.addView(tv("1. Открой Telegram-бота Kumar
-2. Отправь ему команду:", 13.5f, Glass.text))
+            box.addView(tv("1. Открой Telegram-бота Kumar\n2. Отправь ему команду:", 13.5f, Glass.text))
             box.addView(tv("/klogin $code", 22f, Color.rgb(245, 196, 81), true).apply { setPadding(0, dp(12), 0, dp(6)); typeface = Typeface.MONOSPACE })
-            box.addView(tv("3. Нажми «Подтвердить» в ответе бота.
-Код одноразовый и действует ${info.optInt("expires_in") / 60} минут. Никому его не показывай.", 12f, Glass.muted))
+            box.addView(tv("3. Нажми «Подтвердить» в ответе бота.\nКод одноразовый и действует ${info.optInt("expires_in") / 60} минут. Никому его не показывай.", 12f, Glass.muted))
             val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(14), 0, 0) }
             row.addView(Glass.pillButton(ctx, "Копировать команду", true) {
                 (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("klogin", "/klogin $code"))
