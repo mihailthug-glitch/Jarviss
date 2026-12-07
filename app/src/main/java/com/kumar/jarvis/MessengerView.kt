@@ -62,6 +62,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.BreakIterator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1143,7 +1144,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         chatInput = input
         composer.addView(flatIcon(R.drawable.ic_plus, "Прикрепить") { showAttachMenu() }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(4) })
+        composer.addView(tv("😊", 21f, pal.text).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { showMarketStickerPicker() }
+            contentDescription = "Стикеры Kumar Market"
+            Glass.pressable(this)
+        }, LinearLayout.LayoutParams(dp(38), dp(42)))
+        composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(2) })
         val action = ImageView(ctx)
         actionButton = action
         action.setOnClickListener {
@@ -1318,6 +1325,63 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         sendPayload("text", text, null) { error ->
             sendingText = false
             if (error == null && input.text.toString().trim() == text) input.setText("")
+        }
+    }
+
+    /** Стикеры доступны только из реально приобретённых наборов Kumar Market. */
+    private fun showMarketStickerPicker() {
+        if (activeConvId.isNullOrBlank()) return
+        apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
+            if (error != null) { toast(error); return@apiRequest }
+            val packs = data?.optJSONObject("user")?.optJSONObject("market")?.optJSONArray("stickers")
+            val stickers = mutableListOf<String>()
+            for (i in 0 until (packs?.length() ?: 0)) {
+                val pack = packs?.optString(i).orEmpty()
+                val iterator = BreakIterator.getCharacterInstance(Locale.ROOT)
+                iterator.setText(pack)
+                var start = iterator.first()
+                var end = iterator.next()
+                while (end != BreakIterator.DONE) {
+                    val value = pack.substring(start, end).trim()
+                    if (value.isNotEmpty()) stickers += value
+                    start = end
+                    end = iterator.next()
+                }
+            }
+            val unique = stickers.distinct()
+            if (unique.isEmpty()) {
+                toast("У тебя пока нет наборов стикеров. Их можно купить в Kumar Market.")
+                return@apiRequest
+            }
+            val scroll = ScrollView(ctx)
+            val grid = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(8)) }
+            val dlg = dialog().bottom().setTitle("Стикеры Kumar Market").setView(scroll)
+                .setNegativeButton("Закрыть", null).create()
+            var index = 0
+            while (index < unique.size) {
+                val line = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+                for (offset in 0 until 5) {
+                    val sticker = unique.getOrNull(index + offset) ?: continue
+                    line.addView(tv(sticker, 27f, pal.text).apply {
+                        gravity = Gravity.CENTER
+                        background = round(pal.panel, 14, pal.stroke)
+                        setPadding(dp(8), dp(9), dp(8), dp(9))
+                        setOnClickListener {
+                            dlg.dismiss()
+                            chatInput?.setText(sticker)
+                            chatInput?.setSelection(chatInput?.text?.length ?: 0)
+                            sendText()
+                        }
+                        Glass.pressable(this)
+                    }, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+                        leftMargin = dp(3); rightMargin = dp(3); bottomMargin = dp(6)
+                    })
+                }
+                grid.addView(line)
+                index += 5
+            }
+            scroll.addView(grid)
+            dlg.show()
         }
     }
 
@@ -2229,8 +2293,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         return try { if (value.startsWith("#")) Color.parseColor(value) else pal.text } catch (_: Exception) { pal.text }
     }
 
-    private fun marketBadge(user: JSONObject?): String =
-        user?.optJSONObject("market")?.optJSONObject("badge")?.optString("value").orEmpty()
+    private fun marketBadge(user: JSONObject?): String {
+        val style = user?.optJSONObject("market")
+        val badge = style?.optJSONObject("badge")?.optString("value").orEmpty()
+        val exclusive = style?.optJSONObject("exclusive")?.optString("value").orEmpty()
+        return listOf(badge, exclusive.takeIf { it.isNotBlank() }?.let { "👑 $it" }.orEmpty())
+            .filter { it.isNotBlank() }.joinToString(" ")
+    }
 
     private fun marketAvatarView(user: JSONObject?, fallback: String, sizeDp: Int, group: Boolean = false): View {
         val style = user?.optJSONObject("market")
@@ -2318,11 +2387,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (themeColor != 0) card.background = round(pal.panel, 20, themeColor)
             val nameColor = styleValue("color").let { c -> try { if (c.startsWith("#")) Color.parseColor(c) else pal.text } catch (_: Exception) { pal.text } }
             card.addView(avatar, LinearLayout.LayoutParams(dp(112), dp(112)).apply { bottomMargin = dp(12) })
-            card.addView(tv(name + (styleValue("badge").takeIf { it.isNotBlank() }?.let { " $it" } ?: ""), 21f, nameColor, true))
+            val profileMarks = listOf(styleValue("badge"), styleValue("exclusive").takeIf { it.isNotBlank() }?.let { "👑 $it" }.orEmpty())
+                .filter { it.isNotBlank() }.joinToString(" ")
+            card.addView(tv(name + (if (profileMarks.isNotBlank()) " $profileMarks" else ""), 21f, nameColor, true))
             styleValue("effect").takeIf { it.isNotBlank() }?.let { fx ->
                 card.addView(tv(when (fx) { "sparks" -> "✨ ✨ ✨"; "flame" -> "🔥 🔥 🔥"; else -> "" }, 14f, pal.text).apply { gravity = Gravity.CENTER })
             }
             styleValue("music").takeIf { it.isNotBlank() }?.let { card.addView(tv("♪ $it", 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER }) }
+            style?.optJSONArray("stickers")?.let { packs ->
+                if (packs.length() > 0) {
+                    val packText = (0 until packs.length()).joinToString("  ") { packs.optString(it) }
+                    card.addView(tv("Стикеры Market: $packText", 12f, pal.muted).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(0, dp(6), 0, dp(2))
+                    })
+                }
+            }
             card.addView(tv("@$username", 13f, pal.muted))
             card.addView(tv("Kumar ID: $id", 13f, pal.accent, true).apply {
                 setPadding(0, dp(8), 0, dp(8))
