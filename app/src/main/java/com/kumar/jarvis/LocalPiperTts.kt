@@ -29,7 +29,12 @@ object LocalPiperTts {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var engine: OfflineTts? = null
 
-    fun synthesize(context: Context, text: String, callback: (File?, String?) -> Unit) {
+    fun synthesize(
+        context: Context,
+        text: String,
+        onProgress: (Int) -> Unit = {},
+        callback: (File?, String?) -> Unit
+    ) {
         val app = context.applicationContext
         executor.execute {
             try {
@@ -44,7 +49,7 @@ object LocalPiperTts {
                     return@execute
                 }
                 val modelDir = File(app.filesDir, MODEL_DIR)
-                ensureModel(modelDir)
+                ensureModel(modelDir) { percent -> main.post { onProgress(percent) } }
                 val tts = engine ?: synchronized(this) {
                     engine ?: createEngine(modelDir).also { engine = it }
                 }
@@ -95,7 +100,7 @@ object LocalPiperTts {
         )
     }
 
-    private fun ensureModel(dir: File) {
+    private fun ensureModel(dir: File, onProgress: (Int) -> Unit) {
         val model = File(dir, "ru_RU-dmitri-medium.onnx")
         val tokens = File(dir, "tokens.txt")
         val espeak = File(dir, "espeak-ng-data")
@@ -114,8 +119,27 @@ object LocalPiperTts {
             check(connection.responseCode in 200..299) {
                 "Не удалось скачать голос: HTTP ${connection.responseCode}"
             }
+            val totalBytes = connection.contentLengthLong
+            var downloaded = 0L
+            var lastReported = -1
             connection.inputStream.use { input ->
-                FileOutputStream(archive).use { output -> input.copyTo(output, 64 * 1024) }
+                FileOutputStream(archive).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        downloaded += count
+                        if (totalBytes > 0L) {
+                            val percent = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                            if (percent != lastReported) {
+                                lastReported = percent
+                                onProgress(percent)
+                            }
+                        }
+                    }
+                    output.fd.sync()
+                }
             }
         } finally {
             connection.disconnect()
@@ -153,6 +177,7 @@ object LocalPiperTts {
             if (!extractedRoot.renameTo(dir)) {
                 extractedRoot.copyRecursively(dir, overwrite = true)
             }
+            onProgress(100)
         } finally {
             staging.deleteRecursively()
             archive.delete()
