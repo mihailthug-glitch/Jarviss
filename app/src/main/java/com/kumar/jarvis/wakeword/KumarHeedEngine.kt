@@ -1,0 +1,210 @@
+package com.kumar.jarvis.wakeword
+
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Process
+import org.json.JSONObject
+import org.tensorflow.lite.DataType
+import org.tensorflow.lite.Interpreter
+import java.io.Closeable
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.exp
+
+/**
+ * On-device Heed LiteRT detector. The small TFLite model is bundled in the APK
+ * and copied into private app storage on first use. Audio never leaves device.
+ */
+internal class KumarHeedEngine(
+    private val context: Context,
+    private val onDetected: (Float) -> Unit,
+    private val onError: (String) -> Unit
+) : Closeable {
+    private val active = AtomicBoolean(false)
+    @Volatile private var recorder: AudioRecord? = null
+    @Volatile private var worker: Thread? = null
+    @Volatile private var interpreter: Interpreter? = null
+    private var preprocessor: HeedPreprocessor? = null
+    private var threshold = DEFAULT_THRESHOLD
+    private var consecutiveFrames = 2
+    private var refractoryMs = 700L
+    @Volatile private var lastTriggerAt = 0L
+    private val input = Array(1) { Array(40) { FloatArray(101) } }
+    private val output = Array(1) { FloatArray(1) }
+
+    @Synchronized
+    fun start() {
+        if (active.get()) return
+        try {
+            val model = installModel(context)
+            val metadata = File(model.parentFile, "wake.json")
+            val meta = JSONObject(metadata.readText())
+            require(meta.optString("phrase") == "Кумар") { "Файл модели предназначен не для фразы «Кумар»" }
+            require(meta.optInt("sample_rate", 0) == HeedPreprocessor.SAMPLE_RATE) { "Неподдерживаемая частота модели" }
+            require(meta.optInt("n_fft", 0) == 512 && meta.optInt("n_mels", 0) == 40) { "Неподдерживаемые параметры Heed" }
+            threshold = meta.optDouble("threshold", DEFAULT_THRESHOLD.toDouble()).toFloat()
+            consecutiveFrames = meta.optJSONObject("trigger")?.optInt("consecutive_frames", 2) ?: 2
+            refractoryMs = ((meta.optJSONObject("trigger")?.optDouble("refractory_seconds", 0.7) ?: 0.7) * 1000).toLong()
+
+            val options = Interpreter.Options().setNumThreads(2)
+            val tflite = Interpreter(model, options)
+            try {
+                val inputTensor = tflite.getInputTensor(0)
+                val outputTensor = tflite.getOutputTensor(0)
+                require(inputTensor.shape().contentEquals(intArrayOf(1, 40, 101))) {
+                    "Ожидается вход Heed [1, 40, 101], получено: ${inputTensor.shape().contentToString()}"
+                }
+                require(inputTensor.dataType() == DataType.FLOAT32) { "Вход Heed должен быть FLOAT32" }
+                require(outputTensor.dataType() == DataType.FLOAT32) { "Выход Heed должен быть FLOAT32" }
+                require(outputTensor.numElements() == 1) { "Ожидается один logit на выходе Heed" }
+            } catch (e: Throwable) {
+                tflite.close()
+                throw e
+            }
+            interpreter = tflite
+
+            val minBytes = AudioRecord.getMinBufferSize(
+                HeedPreprocessor.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            require(minBytes > 0) { "AudioRecord не поддерживает 16 кГц mono PCM16 (код $minBytes)" }
+            val audio = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                HeedPreprocessor.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBytes, CHUNK_SAMPLES * 2 * 3)
+            )
+            require(audio.state == AudioRecord.STATE_INITIALIZED) { "Не удалось открыть микрофон для локального wake word" }
+            recorder = audio
+            preprocessor = HeedPreprocessor()
+            active.set(true)
+            audio.startRecording()
+            worker = Thread({ captureLoop(audio) }, "Kumar-Heed-WakeWord").apply {
+                isDaemon = true
+                start()
+            }
+        } catch (e: Throwable) {
+            active.set(false)
+            releaseResources()
+            onError(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun captureLoop(audio: AudioRecord) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        val pcm = ShortArray(CHUNK_SAMPLES)
+        var above = 0
+        try {
+            while (active.get()) {
+                val count = audio.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
+                if (count > 0) {
+                    val processor = preprocessor ?: break
+                    processor.ingest(pcm, count)
+                    if (!processor.energyPasses()) {
+                        above = 0
+                        continue
+                    }
+                    val features = processor.features()
+                    for (mel in 0 until 40) {
+                        System.arraycopy(features, mel * 101, input[0][mel], 0, 101)
+                    }
+                    val currentInterpreter = interpreter ?: break
+                    currentInterpreter.run(input, output)
+                    val logit = output[0][0]
+                    val probability = (1.0 / (1.0 + exp(-logit.toDouble()))).toFloat()
+                    if (probability > threshold) above++ else above = 0
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (above >= consecutiveFrames && now - lastTriggerAt >= refractoryMs) {
+                        lastTriggerAt = now
+                        active.set(false)
+                        onDetected(probability)
+                        break
+                    }
+                } else if (count == AudioRecord.ERROR_DEAD_OBJECT || count == AudioRecord.ERROR_INVALID_OPERATION) {
+                    throw IllegalStateException("AudioRecord завершил запись (код $count)")
+                }
+            }
+        } catch (e: Throwable) {
+            if (active.get()) onError(e.message ?: e.javaClass.simpleName)
+        } finally {
+            active.set(false)
+            try { if (audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) audio.stop() } catch (_: Exception) { }
+            try { audio.release() } catch (_: Exception) { }
+            if (recorder === audio) recorder = null
+            releaseResources()
+            if (worker === Thread.currentThread()) worker = null
+        }
+    }
+
+    @Synchronized
+    private fun releaseResources() {
+        try { interpreter?.close() } catch (_: Exception) { }
+        interpreter = null
+        preprocessor = null
+    }
+
+    override fun close() {
+        active.set(false)
+        val audio = recorder
+        try { if (audio?.recordingState == AudioRecord.RECORDSTATE_RECORDING) audio.stop() } catch (_: Exception) { }
+        val thread = worker
+        if (thread != null && thread !== Thread.currentThread()) {
+            try { thread.join(900) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        }
+        if (thread == null || !thread.isAlive) {
+            try { audio?.release() } catch (_: Exception) { }
+            recorder = null
+            releaseResources()
+            worker = null
+        }
+    }
+
+    companion object {
+        private const val DEFAULT_THRESHOLD = 0.626f
+        private const val CHUNK_SAMPLES = 1600 // 100 ms
+        private const val MODEL_SHA256 = "87a4433ba3ff8ea1990d7401227041fb215a1f80e6850919def3eb5eca64c841"
+        private const val META_SHA256 = "113903c1d42b5ae7a1f0a81e84ad38f4608bb18dfb9df1040fc523fa70707329"
+
+        @Synchronized
+        fun installModel(context: Context): File {
+            val dir = File(context.filesDir, "wakeword").apply { mkdirs() }
+            val model = File(dir, "wake.tflite")
+            val metadata = File(dir, "wake.json")
+            copyVerifiedAsset(context, "kumar-heed/wake.tflite", model, MODEL_SHA256)
+            copyVerifiedAsset(context, "kumar-heed/wake.json", metadata, META_SHA256)
+            return model
+        }
+
+        private fun copyVerifiedAsset(context: Context, asset: String, target: File, expectedHash: String) {
+            require(expectedHash.length == 64) { "Хеш модели ещё не настроен: $asset" }
+            if (target.isFile && sha256(target) == expectedHash) return
+            val temp = File(target.parentFile, target.name + ".tmp")
+            context.assets.open(asset).use { input ->
+                FileOutputStream(temp).use { output -> input.copyTo(output) }
+            }
+            require(sha256(temp) == expectedHash) { "Контрольная сумма файла модели не совпала: $asset" }
+            if (target.exists()) target.delete()
+            check(temp.renameTo(target)) { "Не удалось установить файл модели: $asset" }
+        }
+
+        private fun sha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n <= 0) break
+                    digest.update(buffer, 0, n)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+    }
+}
