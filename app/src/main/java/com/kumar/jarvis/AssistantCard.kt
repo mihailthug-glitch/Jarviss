@@ -1,6 +1,7 @@
 package com.kumar.jarvis
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -94,7 +95,13 @@ object AssistantCard {
             }
             val close = TextView(app).apply {
                 text = "✕"; textSize = 16f; setTextColor(Color.rgb(151, 166, 188)); setPadding(dp(12), dp(4), 0, dp(4))
-                setOnClickListener { dismiss() }
+                setOnClickListener {
+                    // Explicitly closing the assistant card means "stop talking and cancel this turn".
+                    try {
+                        app.startService(Intent(app, JarvisService::class.java).setAction(JarvisService.ACTION_CANCEL))
+                    } catch (_: Exception) { }
+                    dismiss()
+                }
             }
             top.addView(title)
             top.addView(status, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
