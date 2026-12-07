@@ -19,6 +19,29 @@ class VoiceCommandTextTest {
         assertEquals("", VoiceCommandText.commandAfterWake("Кумарчик"))
     }
 
+
+    @Test fun acceptsAllRequestedRussianWakeWordAliases() {
+        val aliases = listOf("Кума", "Кум", "Кумер", "Комар", "Кумыс", "Комер", "Комерс")
+        aliases.forEach { alias ->
+            assertEquals("открой Telegram", VoiceCommandText.commandAfterWake("$alias, открой Telegram"))
+            assertEquals("", VoiceCommandText.commandAfterWake(alias))
+        }
+    }
+
+    @Test fun acceptsRequestedAliasesForStopCommands() {
+        val aliases = listOf("Кума", "Кум", "Кумер", "Комар", "Кумыс", "Комер", "Комерс")
+        aliases.forEach { alias ->
+            assertTrue(VoiceCommandText.isStopCommand("$alias, стоп"))
+        }
+    }
+
+    @Test fun doesNotMatchNewAliasesInsideOtherWords() {
+        assertNull(VoiceCommandText.commandAfterWake("кумушка"))
+        assertNull(VoiceCommandText.commandAfterWake("кумысный"))
+        assertNull(VoiceCommandText.commandAfterWake("комерский"))
+        assertNull(VoiceCommandText.commandAfterWake("закум"))
+    }
+
     @Test fun doesNotMatchWakeWordInsideAnotherWord() {
         assertNull(VoiceCommandText.commandAfterWake("закумарить"))
         assertNull(VoiceCommandText.commandAfterWake("кумарский"))
