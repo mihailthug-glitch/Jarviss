@@ -512,7 +512,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             },
             onDiagnostic = { micDb, maxScore, threshold, energyPassed ->
                 main.post {
-                    if (wakeEngine !== engine || !running) return@post
+                    if (wakeEngine == null || !running) return@post
                     Bus.log(
                         "Heed диагностика: микрофон %.0f dBFS | score %.3f / порог %.3f | аудио %s".format(
                             java.util.Locale.US,
