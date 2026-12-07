@@ -7,7 +7,7 @@ package com.kumar.jarvis
  */
 internal object VoiceCommandText {
     private val wakePattern = Regex(
-        """(?<![\p{L}\p{N}])(кумарчик|кумар|кумер|кумор|кумэр|kumar|kumaar)(?![\p{L}\p{N}])""",
+        """(?<![\p{L}\p{N}])(кумарчик|кумар|кумер|комар|камар|кумор|кумэр|kumar|kumaar)(?![\p{L}\p{N}])""",
         RegexOption.IGNORE_CASE
     )
     private val stopPattern = Regex(
