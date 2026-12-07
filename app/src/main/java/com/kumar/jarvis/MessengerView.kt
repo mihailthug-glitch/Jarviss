@@ -225,6 +225,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var ownProfileLoaded = false
     private var ownProfileLoading = false
     private var ownProfileRefreshPending = false
+    private var ownAvatarHost: FrameLayout? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun sp(base: Float) = base * MessengerPrefs.textScale(ctx)
@@ -704,8 +705,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         addView(col, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val top = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(12), dp(8), dp(2))
+            setPadding(dp(14), dp(10), dp(8), dp(2))
         }
+        val accountAvatar = FrameLayout(ctx)
+        ownAvatarHost = accountAvatar
+        top.addView(accountAvatar, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(10) })
+        renderOwnAvatar(accountAvatar, 36)
         top.addView(tv("Чаты", 24f, pal.text, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         top.addView(flatIcon(R.drawable.ic_search, "Поиск чатов") { toggleSearch() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         top.addView(flatIcon(R.drawable.ic_plus, "Новый чат") { showNewChat() }, LinearLayout.LayoutParams(dp(44), dp(44)))
@@ -2511,6 +2516,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (error == null) {
                 ownProfile = data?.optJSONObject("user")
                 ownProfileLoaded = ownProfile != null
+                ownAvatarHost?.let { renderOwnAvatar(it, 36) }
                 onOwnProfileUpdated?.invoke()
             }
             if (ownProfileRefreshPending) {
@@ -2570,6 +2576,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val column = profileColumn ?: return
         ownProfile = user
         ownProfileLoaded = true
+        ownAvatarHost?.let { renderOwnAvatar(it, 36) }
         onOwnProfileUpdated?.invoke()
         val market = user.optJSONObject("market")
         val themeAccent = profileThemeColor(market?.optJSONObject("theme")?.optString("value").orEmpty())
