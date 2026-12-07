@@ -41,7 +41,7 @@ object Brain {
             val body = JSONObject()
                 .put("text", text.take(2000))
                 .put("screen", screen.take(1800))
-                .put("step", step.coerceIn(0, 5))
+                .put("step", step.coerceIn(0, 9))
                 .put("history", history.take(1000))
                 .put("memory", memory.take(2400))
             if (screenImage != null && screenImage.size <= 180_000) {
@@ -122,7 +122,7 @@ object Brain {
             val body = JSONObject()
                 .put("text", text.take(500))
                 .put("screen", screen.take(1800))
-                .put("step", step.coerceIn(0, 5))
+                .put("step", step.coerceIn(0, 9))
                 .put("history", history.take(1000))
                 .put("memory", memory.take(2400))
             if (screenImage != null && screenImage.size <= 180_000) {
