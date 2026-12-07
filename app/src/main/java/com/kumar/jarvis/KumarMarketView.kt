@@ -356,7 +356,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
     private fun loadMarket() {
         val my = ++seq
         loading()
-        api("/jarviss/market", JSONObject().put("action", "catalog").put("category", category)) { st, j ->
+        api("/jarviss/market", JSONObject().put("action", "catalog").put("category", if (category == "__all__") "" else category)) { st, j ->
             if (my != seq || section != "market") return@api
             if (st == 200 && j?.optBoolean("ok") == true) {
                 cachedCategories = j.optJSONArray("categories") ?: JSONArray()
@@ -370,7 +370,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
         if (category.isBlank()) {
             add(tv("Выбери раздел", 17f, Glass.text, true), 8)
             add(tv("Цифровые предметы для твоего профиля и Kumar World", 12.5f, Glass.muted), 4)
-            val cats = mutableListOf(Triple("", "🛍️", "Все товары"))
+            val cats = mutableListOf(Triple("__all__", "🛍️", "Все товары"))
             for (i in 0 until cachedCategories.length()) {
                 val c = cachedCategories.getJSONObject(i)
                 cats += Triple(c.optString("id"), c.optString("emoji", "✨"), c.optString("title"))
@@ -412,6 +412,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
         header.addView(tv(selected?.optString("title") ?: "Товары", 17f, Glass.text, true).apply {
             setPadding(dp(12), 0, 0, 0)
         })
+        if (category == "__all__") header.addView(tv("Все товары", 17f, Glass.text, true).apply { setPadding(dp(12), 0, 0, 0) })
         add(header, 6)
         if (items.length() == 0) {
             add(card().apply { addView(tv("В этом разделе пока нет товаров.", 13.5f, Glass.muted)) }, 14)
