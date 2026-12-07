@@ -242,6 +242,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
 
         // Piper is preferred and runs entirely on this phone after its one-time model download.
+        if (!LocalPiperTts.isModelInstalled(this)) {
+            Bus.log("Первый запуск: загружаю русский голос Piper (нужен интернет, один раз).")
+        }
         LocalPiperTts.synthesize(this, text) { file, error ->
             if (gen != speakGen || !running) return@synthesize
             if (file != null) {
