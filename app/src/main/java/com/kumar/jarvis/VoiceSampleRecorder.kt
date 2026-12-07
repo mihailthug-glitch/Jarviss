@@ -38,11 +38,16 @@ internal object VoiceSampleRecorder {
     private val hints = listOf("обычным голосом", "тише", "громче", "быстро", "с расстояния ~2 метра", "как будто зовёшь")
 
     private fun script(): List<Step> {
-        val s = ArrayList<Step>()
-        for (i in 0 until 42) s += Step("positive", "Кумар", hints[i / 7])
-        for (i in 0 until 30) s += Step("negative", negatives[i % negatives.size], "обычным голосом")
-        // interleave so the user never says the same thing for long
-        return s.sortedBy { (it.phrase.hashCode() * 31 + s.indexOf(it)) % 97 }
+        val pos = (0 until 42).map { Step("positive", "Кумар", hints[it / 7]) }
+        val neg = (0 until 30).map { Step("negative", negatives[it % negatives.size], "обычным голосом") }
+        // Alternate so the same phrase is never repeated for long: ~3 positives, then ~2 negatives.
+        val out = ArrayList<Step>()
+        var p = 0; var n = 0
+        while (p < pos.size || n < neg.size) {
+            repeat(3) { if (p < pos.size) out += pos[p++] }
+            repeat(2) { if (n < neg.size) out += neg[n++] }
+        }
+        return out
     }
 
     fun root(activity: Activity) = File(activity.getExternalFilesDir(null), "kumar_voice")
@@ -59,9 +64,9 @@ internal object VoiceSampleRecorder {
             orientation = LinearLayout.VERTICAL; setPadding(48, 32, 48, 8)
             addView(title); addView(phrase); addView(hint); addView(bar)
         }
-        @Volatile var cancelled = false
+        val cancelledFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         val dialog = AlertDialog.Builder(activity).setTitle("Запись голоса для Кумара").setView(box)
-            .setCancelable(false).setNegativeButton("Отмена") { _, _ -> cancelled = true }.create()
+            .setCancelable(false).setNegativeButton("Отмена") { _, _ -> cancelledFlag.set(true) }.create()
         dialog.show()
 
         // The wake-word service owns the microphone; release it for the session.
@@ -81,7 +86,7 @@ internal object VoiceSampleRecorder {
                 rec.startRecording()
                 try {
                     for ((index, step) in steps.withIndex()) {
-                        if (cancelled) break
+                        if (cancelledFlag.get()) break
                         ui {
                             title.text = "Фраза ${index + 1} из ${steps.size}" + if (step.kind == "negative") " (не слово активации)" else ""
                             phrase.text = "«${step.phrase}»"; hint.text = step.hint; bar.progress = index
@@ -112,7 +117,7 @@ internal object VoiceSampleRecorder {
                 onFinished()
                 if (failed != null) {
                     AlertDialog.Builder(activity).setTitle("Запись не удалась").setMessage(failed).setPositiveButton("Ок", null).show()
-                } else if (!cancelled && saved > 0) share(activity, dir, saved)
+                } else if (!cancelledFlag.get() && saved > 0) share(activity, dir, saved)
             }
         }, "Kumar-VoiceSamples").start()
     }
