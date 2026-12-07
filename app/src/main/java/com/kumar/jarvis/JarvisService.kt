@@ -1182,6 +1182,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         listening = false
         rec?.let { old -> rec = null; try { old.destroy() } catch (_: Exception) { } }
         tts?.shutdown()
+        LocalPiperTts.shutdown()
         worker.shutdownNow()
         main.removeCallbacks(silenceCheck)
         if (screenReceiverRegistered) {
