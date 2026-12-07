@@ -2763,6 +2763,34 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(12)
         })
 
+        if (id != "—") {
+            val qrCard = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = round(pal.panel, 18, pal.stroke)
+            }
+            qrCard.addView(tv("QR-ПРОФИЛЬ KUMAR", 10.5f, pal.accent, true))
+            qrCard.addView(tv("Отсканируй код, чтобы открыть и добавить профиль.", 12f, pal.muted).apply {
+                setPadding(0, dp(5), 0, dp(10))
+            })
+            try {
+                val matrix = QRCodeWriter().encode("kumar://id/$id", BarcodeFormat.QR_CODE, 220, 220)
+                val bitmap = Bitmap.createBitmap(220, 220, Bitmap.Config.ARGB_8888)
+                for (x in 0 until 220) for (y in 0 until 220)
+                    bitmap.setPixel(x, y, if (matrix[x, y]) Color.rgb(16, 10, 13) else Color.WHITE)
+                qrCard.addView(ImageView(ctx).apply {
+                    setImageBitmap(bitmap)
+                    contentDescription = "QR-код профиля Kumar"
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    background = round(Color.WHITE, 14)
+                }, LinearLayout.LayoutParams(dp(176), dp(176)))
+            } catch (_: Exception) { }
+            column.addView(qrCard, LinearLayout.LayoutParams(-1, -2).apply {
+                leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(12)
+            })
+        }
+
         val shareRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         if (id != "—") shareRow.addView(Glass.pillButton(ctx, "Поделиться Kumar ID", true) {
             val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Мой Kumar ID: $id")
