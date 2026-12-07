@@ -845,8 +845,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         row.addView(avatar, LinearLayout.LayoutParams(dp(48), dp(48)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(11), 0, dp(8), 0) }
         val titleLine = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
-        val peerBadge = peer?.optJSONObject("market")?.optJSONObject("badge")?.optString("value").orEmpty()
-        titleLine.addView(tv(name + (if (peerBadge.isNotBlank()) " $peerBadge" else ""), 15f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val peerBadge = marketBadge(peer)
+        titleLine.addView(tv(name + (if (peerBadge.isNotBlank()) " $peerBadge" else ""), 15f, marketNameColor(peer), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (isPinned(conv.optString("id"))) titleLine.addView(ImageView(ctx).apply { setImageResource(R.drawable.ic_pin); setColorFilter(pal.muted) }, LinearLayout.LayoutParams(dp(13), dp(13)).apply { rightMargin = dp(4) })
         if (conv.optBoolean("online") && type == "dm") titleLine.addView(tv("●", 9f, pal.ok))
         info.addView(titleLine)
@@ -940,7 +940,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.BOTTOM or Gravity.END))
         row.addView(box, LinearLayout.LayoutParams(dp(48), dp(48)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
-        info.addView(tv(name, 14f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        info.addView(tv(name + marketBadge(u).let { if (it.isNotBlank()) " $it" else "" }, 14f, marketNameColor(u), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         val sub = buildString {
             if (username.isNotBlank()) append("@").append(username)
             val kid = u.optString("kumar_id")
@@ -1078,7 +1078,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (conv.optString("type") == "group") "#" else name.trim().take(1).ifBlank { "K" }.uppercase(),
             38, conv.optString("type") == "group"), LinearLayout.LayoutParams(dp(38), dp(38)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(6), 0) }
-        info.addView(tv(name, 16f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        info.addView(tv(name + marketBadge(conv.optJSONObject("peer")).let { if (it.isNotBlank()) " $it" else "" }, 16f, marketNameColor(conv.optJSONObject("peer")), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         headerSubtitle = tv("", 11f, pal.muted).also { info.addView(it) }
         updateHeaderStatus()
         who.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -1241,7 +1241,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     val authorRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                     authorRow.addView(marketAvatarView(msg.optJSONObject("author"), model.authorName.trim().take(1).ifBlank { "K" }.uppercase(), 22),
                         LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(6) })
-                    authorRow.addView(tv(model.authorName, 11f, pal.accent, true).apply {
+                    authorRow.addView(tv(model.authorName + marketBadge(msg.optJSONObject("author")).let { if (it.isNotBlank()) " $it" else "" }, 11f, marketNameColor(msg.optJSONObject("author")).takeIf { it != pal.text } ?: pal.accent, true).apply {
                         setOnClickListener { showUserProfile(authorId) }
                     })
                     bubble.addView(authorRow)
@@ -2223,6 +2223,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         "neon" -> Color.rgb(34, 211, 238)
         else -> try { if (value.startsWith("#")) Color.parseColor(value) else 0 } catch (_: Exception) { 0 }
     }
+
+    private fun marketNameColor(user: JSONObject?): Int {
+        val value = user?.optJSONObject("market")?.optJSONObject("color")?.optString("value").orEmpty()
+        return try { if (value.startsWith("#")) Color.parseColor(value) else pal.text } catch (_: Exception) { pal.text }
+    }
+
+    private fun marketBadge(user: JSONObject?): String =
+        user?.optJSONObject("market")?.optJSONObject("badge")?.optString("value").orEmpty()
 
     private fun marketAvatarView(user: JSONObject?, fallback: String, sizeDp: Int, group: Boolean = false): View {
         val style = user?.optJSONObject("market")
