@@ -397,6 +397,196 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    private fun resolveSharedMediaMessage(message: JSONObject, conversationId: String, peerPublicKey: String): JSONObject? {
+        if (message.optString("type") != "e2e") return message
+        if (peerPublicKey.isBlank()) return null
+        val plain = E2ee.decrypt(ctx, peerPublicKey, conversationId, message.optString("text")) ?: return null
+        val payload = try { JSONObject(plain) } catch (_: Exception) { return null }
+        val copy = try { JSONObject(message.toString()) } catch (_: Exception) { return null }
+        copy.put("type", payload.optString("t", "text"))
+        copy.put("text", payload.optString("text"))
+        payload.optJSONObject("media")?.let { copy.put("media", it) } ?: copy.remove("media")
+        return copy
+    }
+
+    private fun loadSharedMedia(targetId: Long, host: LinearLayout) {
+        host.removeAllViews()
+        host.addView(tv("Ищу фото и видео из вашей переписки…", 12f, pal.muted))
+        fun findConversation(list: JSONArray) {
+            val conversation = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                .firstOrNull { it.optString("type") == "dm" && it.optJSONObject("peer")?.optLong("id", 0L) == targetId }
+            val convId = conversation?.optString("id").orEmpty()
+            if (convId.isBlank()) {
+                renderSharedMedia(host, emptyList(), "У вас пока нет личной переписки с этим пользователем.")
+                return
+            }
+            apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", targetId)) { keyData, keyError ->
+                val peerKey = if (keyError == null) keyData?.optString("key").orEmpty() else ""
+                val found = mutableListOf<JSONObject>()
+                fun page(beforeId: String?, pageNumber: Int) {
+                    val request = JSONObject().put("view", true).put("section", "messages")
+                        .put("conv_id", convId).put("limit", 40)
+                    beforeId?.takeIf { it.isNotBlank() }?.let { request.put("before_id", it) }
+                    apiRequest(request) { pageData, pageError ->
+                        if (pageError != null) {
+                            renderSharedMedia(host, found, "Не удалось дочитать историю: $pageError")
+                            return@apiRequest
+                        }
+                        val rows = pageData?.optJSONArray("messages") ?: JSONArray()
+                        for (i in 0 until rows.length()) {
+                            if (found.size >= 24) break
+                            val raw = rows.optJSONObject(i) ?: continue
+                            if (raw.optBoolean("deleted")) continue
+                            val decoded = resolveSharedMediaMessage(raw, convId, peerKey) ?: continue
+                            val type = decoded.optString("type")
+                            val media = decoded.optJSONObject("media") ?: continue
+                            val mime = media.optString("mime").lowercase()
+                            val isPhoto = type == "image" || mime.startsWith("image/")
+                            val isVideo = mime.startsWith("video/")
+                            if (isPhoto || isVideo) {
+                                decoded.put("_gallery_kind", if (isVideo) "video" else "image")
+                                found += decoded
+                            }
+                        }
+                        val firstId = rows.optJSONObject(0)?.optString("id").orEmpty()
+                        val hasMore = pageData?.optBoolean("has_more") == true
+                        if (hasMore && firstId.isNotBlank() && pageNumber < 12 && found.size < 24) {
+                            page(firstId, pageNumber + 1)
+                        } else {
+                            found.sortByDescending { it.optDouble("created", 0.0) }
+                            renderSharedMedia(host, found,
+                                if (peerKey.isBlank()) "Часть защищённых вложений нельзя показать без ключа собеседника на этом устройстве." else "")
+                        }
+                    }
+                }
+                page(null, 0)
+            }
+        }
+        val cached = conversations
+        if (cached.length() > 0) findConversation(cached)
+        else apiRequest(JSONObject().put("view", true).put("section", "list")) { listData, error ->
+            if (error != null) renderSharedMedia(host, emptyList(), "Не удалось загрузить список диалогов: $error")
+            else {
+                val list = listData?.optJSONArray("conversations") ?: JSONArray()
+                conversations = list
+                findConversation(list)
+            }
+        }
+    }
+
+    private fun renderSharedMedia(host: LinearLayout, items: List<JSONObject>, note: String) {
+        host.removeAllViews()
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = round(pal.panel, 18, pal.stroke)
+        }
+        card.addView(tv("ОБЩИЕ ВЛОЖЕНИЯ", 10.5f, pal.accent, true))
+        card.addView(tv("Фото и видео из личного чата · ${items.size}", 12f, pal.muted).apply {
+            setPadding(0, dp(4), 0, dp(9))
+        })
+        if (items.isEmpty()) {
+            card.addView(tv(note.ifBlank { "Фото и видео пока не отправляли." }, 12f, pal.muted))
+        } else {
+            var index = 0
+            while (index < items.size) {
+                val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                for (offset in 0..1) {
+                    val item = items.getOrNull(index + offset) ?: continue
+                    val video = item.optString("_gallery_kind") == "video"
+                    val media = item.optJSONObject("media") ?: JSONObject()
+                    val tile = FrameLayout(ctx).apply {
+                        background = round(pal.bg, 13, pal.stroke)
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { showSharedMediaItem(item) }
+                    }
+                    if (video) {
+                        val videoInfo = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.VERTICAL
+                            gravity = Gravity.CENTER
+                            addView(tv("▶", 27f, pal.accent, true))
+                            addView(tv("ВИДЕО", 10f, pal.text, true))
+                            addView(tv(media.optString("name").ifBlank { "Видео" }, 9.5f, pal.muted).apply {
+                                maxLines = 1
+                                ellipsize = android.text.TextUtils.TruncateAt.END
+                            })
+                        }
+                        tile.addView(videoInfo, FrameLayout.LayoutParams(-1, dp(112)))
+                    } else {
+                        try {
+                            val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                            var sample = 1
+                            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 420) sample *= 2
+                            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                                BitmapFactory.Options().apply { inSampleSize = sample })
+                            if (bitmap != null) tile.addView(ImageView(ctx).apply {
+                                setImageBitmap(bitmap)
+                                scaleType = ImageView.ScaleType.CENTER_CROP
+                            }, FrameLayout.LayoutParams(-1, dp(112)))
+                            else tile.addView(tv("📷 Фото", 13f, pal.muted).apply { gravity = Gravity.CENTER },
+                                FrameLayout.LayoutParams(-1, dp(112)))
+                        } catch (_: Exception) {
+                            tile.addView(tv("📷 Фото", 13f, pal.muted).apply { gravity = Gravity.CENTER },
+                                FrameLayout.LayoutParams(-1, dp(112)))
+                        }
+                    }
+                    row.addView(tile, LinearLayout.LayoutParams(0, dp(112), 1f).apply {
+                        if (offset == 0) rightMargin = dp(5) else leftMargin = dp(5)
+                        bottomMargin = dp(8)
+                    })
+                }
+                card.addView(row)
+                index += 2
+            }
+        }
+        host.addView(card)
+    }
+
+    private fun showSharedMediaItem(item: JSONObject) {
+        val media = item.optJSONObject("media") ?: return
+        val kind = item.optString("_gallery_kind")
+        val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+            .format(Date((item.optDouble("created", 0.0) * 1000).toLong()))
+        if (kind == "video") {
+            try {
+                val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
+                if (bytes.isEmpty()) { toast("Видео недоступно."); return }
+                val mime = media.optString("mime").lowercase()
+                val ext = when (mime) {
+                    "video/webm" -> "webm"
+                    "video/3gpp" -> "3gp"
+                    else -> "mp4"
+                }
+                val file = java.io.File(ctx.cacheDir, "shared_video_${item.optString("id")}.$ext")
+                if (!file.exists() || file.length() != bytes.size.toLong()) file.writeBytes(bytes)
+                val player = android.widget.VideoView(ctx).apply {
+                    setVideoPath(file.absolutePath)
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(250))
+                }
+                val dialog = GlassDialog.Builder(ctx).setTitle("Видео из переписки · $date")
+                    .setView(player).setNegativeButton("Закрыть").create()
+                dialog.setOnDismissListener { try { player.stopPlayback() } catch (_: Exception) {} }
+                dialog.show()
+                player.setOnPreparedListener { it.start() }
+                player.setOnErrorListener { _, _, _ -> toast("Этот видеоформат не поддерживается проигрывателем Android."); true }
+            } catch (_: Exception) { toast("Не удалось открыть видео.") }
+        } else {
+            val bytes = try { Base64.decode(media.optString("data"), Base64.DEFAULT) } catch (_: Exception) { return }
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+            val preview = ImageView(ctx).apply {
+                setImageBitmap(bitmap)
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(pal.bg)
+            }
+            GlassDialog.Builder(ctx).setTitle("Фото из переписки · $date").setView(preview)
+                .setPositiveButton("Закрыть").show()
+        }
+    }
+
     private fun showUserProfile(userId: Long) {
         if (userId == 0L) return
         closeUserProfile()
