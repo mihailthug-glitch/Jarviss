@@ -2250,8 +2250,33 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 } catch (_: Exception) { setImageResource(android.R.drawable.sym_def_app_icon) }
                 else setImageResource(android.R.drawable.sym_def_app_icon)
             }
+            // Купленные в Kumar Market предметы, надетые владельцем профиля.
+            val style = user.optJSONObject("market")
+            fun styleValue(slot: String) = style?.optJSONObject(slot)?.optString("value").orEmpty()
+            if (user.optJSONObject("avatar_photo") == null && styleValue("avatar").isNotBlank()) {
+                val bmp = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888)
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 130f; textAlign = android.graphics.Paint.Align.CENTER }
+                android.graphics.Canvas(bmp).drawText(styleValue("avatar"), 112f, 156f, paint)
+                avatar.scaleType = ImageView.ScaleType.FIT_CENTER
+                avatar.setImageBitmap(bmp)
+            }
+            val frameColor = when (styleValue("frame")) {
+                "crimson" -> Color.rgb(225, 29, 72); "gold" -> Color.rgb(245, 196, 81); "neon" -> Color.rgb(34, 211, 238); else -> 0
+            }
+            if (frameColor != 0) avatar.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(pal.bg); setStroke(dp(4), frameColor)
+            }
+            val themeColor = when (styleValue("theme")) {
+                "blood" -> Color.rgb(159, 18, 57); "ice" -> Color.rgb(56, 189, 248); "gold" -> Color.rgb(245, 196, 81); else -> 0
+            }
+            if (themeColor != 0) card.background = round(pal.panel, 20, themeColor)
+            val nameColor = styleValue("color").let { c -> try { if (c.startsWith("#")) Color.parseColor(c) else pal.text } catch (_: Exception) { pal.text } }
             card.addView(avatar, LinearLayout.LayoutParams(dp(112), dp(112)).apply { bottomMargin = dp(12) })
-            card.addView(tv(name, 21f, pal.text, true))
+            card.addView(tv(name + (styleValue("badge").takeIf { it.isNotBlank() }?.let { " $it" } ?: ""), 21f, nameColor, true))
+            styleValue("effect").takeIf { it.isNotBlank() }?.let { fx ->
+                card.addView(tv(when (fx) { "sparks" -> "✨ ✨ ✨"; "flame" -> "🔥 🔥 🔥"; else -> "" }, 14f, pal.text).apply { gravity = Gravity.CENTER })
+            }
+            styleValue("music").takeIf { it.isNotBlank() }?.let { card.addView(tv("♪ $it", 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER }) }
             card.addView(tv("@$username", 13f, pal.muted))
             card.addView(tv("Kumar ID: $id", 13f, pal.accent, true).apply {
                 setPadding(0, dp(8), 0, dp(8))
