@@ -13,6 +13,8 @@ class VoiceCommandTextTest {
 
     @Test fun acceptsCommonRecognitionVariants() {
         assertEquals("открой Telegram", VoiceCommandText.commandAfterWake("Кумер открой Telegram"))
+        assertEquals("открой YouTube", VoiceCommandText.commandAfterWake("Комар, открой YouTube"))
+        assertEquals("включи музыку", VoiceCommandText.commandAfterWake("Камар включи музыку"))
         assertEquals("поставь таймер", VoiceCommandText.commandAfterWake("Kumar, поставь таймер"))
         assertEquals("", VoiceCommandText.commandAfterWake("Кумарчик"))
     }
