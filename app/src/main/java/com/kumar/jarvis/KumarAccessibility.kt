@@ -220,7 +220,7 @@ class KumarAccessibility : AccessibilityService() {
         val target = root.findAccessibilityNodeInfosByText(text).firstOrNull { it.isVisibleToUser } ?: return false
         val bounds = Rect()
         target.getBoundsInScreen(bounds)
-        if (bounds.isEmpty) return false
+        if (bounds.width() <= 0 || bounds.height() <= 0) return false
         return gesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), null, null, 700)
     }
 
