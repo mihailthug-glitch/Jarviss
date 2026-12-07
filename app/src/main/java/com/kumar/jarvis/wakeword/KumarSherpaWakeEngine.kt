@@ -125,15 +125,15 @@ internal class KumarSherpaWakeEngine(
                     if (transcript.isNotBlank() && transcript != lastTranscript) {
                         lastTranscript = transcript
                         onTranscript(transcript)
-
-                        if (VoiceCommandText.commandAfterWake(transcript) != null) {
-                            active.set(false)
-                            onDetected(transcript)
-                            break
-                        }
                     }
 
                     if (asr.isEndpoint(stream)) {
+                        val finalTranscript = asr.getResult(stream).text.trim()
+                        if (VoiceCommandText.commandAfterWake(finalTranscript) != null) {
+                            active.set(false)
+                            onDetected(finalTranscript)
+                            break
+                        }
                         asr.reset(stream)
                         lastTranscript = ""
                     }
@@ -197,7 +197,8 @@ internal class KumarSherpaWakeEngine(
                 ENCODER_FILE,
                 "am-onnx/encoder.int8.onnx",
                 25_000_000L,
-                28_000_000L
+                28_000_000L,
+                ENCODER_SHA256
             ),
             ModelFile(
                 DECODER_FILE,
@@ -351,6 +352,8 @@ internal class KumarSherpaWakeEngine(
         private const val MODEL_BASE_URL =
             "https://huggingface.co/alphacep/vosk-model-small-streaming-ru/resolve/" +
                 MODEL_REVISION + "/"
+        private const val ENCODER_SHA256 =
+            "e0db705e94ec35d803b1df4f40cda23d064e1142977c80ab288430b109777a9d"
         private const val DECODER_SHA256 =
             "2b0df458692e1d090075c8249001136ef05240dd0d726a6b56552fd46c538b2d"
         private const val JOINER_SHA256 =
