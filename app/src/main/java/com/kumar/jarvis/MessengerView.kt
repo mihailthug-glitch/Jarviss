@@ -2359,26 +2359,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setPadding(dp(18), dp(14), dp(18), dp(14))
                 background = round(pal.panel, 20, pal.stroke)
             }
-            val avatar = ImageView(ctx).apply {
+            val avatar = marketAvatarView(
+                user,
+                name.trim().take(1).ifBlank { "K" }.uppercase(),
+                112
+            )
+            val cover = profilePhoto(user.optJSONObject("cover_photo"))
+            if (cover != null) card.addView(ImageView(ctx).apply {
+                setImageBitmap(cover)
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                background = round(pal.bg, 60, pal.stroke)
                 clipToOutline = true
-                // Изображение профиля остаётся резервом, пока не надет Market-аватар.
-                val photo = user.optJSONObject("avatar_photo")
-                val marketAvatar = user.optJSONObject("market")?.optJSONObject("avatar")?.optString("value").orEmpty()
-                if (marketAvatar.isBlank() && photo != null) try {
-                    val bytes = Base64.decode(photo.optString("data"), Base64.DEFAULT)
-                    setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
-                } catch (_: Exception) { setImageResource(android.R.drawable.sym_def_app_icon) }
-                else if (marketAvatar.isBlank()) setImageResource(android.R.drawable.sym_def_app_icon)
-                else {
-                    val bmp = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888)
-                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 130f; textAlign = android.graphics.Paint.Align.CENTER }
-                    android.graphics.Canvas(bmp).drawText(marketAvatar, 112f, 156f, paint)
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    setImageBitmap(bmp)
-                }
-            }
+                background = round(pal.bg, 18, pal.stroke)
+            }, LinearLayout.LayoutParams(-1, dp(144)).apply { bottomMargin = dp(14) })
             // Купленные в Kumar Market предметы, надетые владельцем профиля.
             val style = user.optJSONObject("market")
             fun styleValue(slot: String) = style?.optJSONObject(slot)?.optString("value").orEmpty()
@@ -2396,7 +2388,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 .filter { it.isNotBlank() }.joinToString(" ")
             card.addView(tv(name + (if (profileMarks.isNotBlank()) " $profileMarks" else ""), 21f, nameColor, true))
             styleValue("effect").takeIf { it.isNotBlank() }?.let { fx ->
-                card.addView(tv(when (fx) { "sparks" -> "✨ ✨ ✨"; "flame" -> "🔥 🔥 🔥"; else -> "" }, 14f, pal.text).apply { gravity = Gravity.CENTER })
+                val effect = tv(when (fx) { "sparks" -> "✦  ✨  ✦"; "flame" -> "🔥  ♨  🔥"; else -> "" }, 18f, pal.text).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(4), 0, dp(4))
+                }
+                card.addView(effect)
+                ObjectAnimator.ofFloat(effect, View.ALPHA, 0.62f, 1f).apply {
+                    duration = 720L
+                    repeatMode = android.animation.ValueAnimator.REVERSE
+                    repeatCount = 3
+                    start()
+                }
             }
             styleValue("music").takeIf { it.isNotBlank() }?.let { card.addView(tv("♪ $it", 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER }) }
             style?.optJSONArray("stickers")?.let { packs ->
@@ -2874,7 +2876,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             // Messenger API has a 1 MB JSON limit; keep the binary cover safely below it after Base64 encoding.
             val bytes = try { shrinkImage(uri, maxBytes = 600_000, maxSideLimit = 1920) } catch (_: Exception) { null }
             if (bytes == null) {
-                handler.post { toast("Не удалось подготовить обложку. Попробуй другое фото.", true) }
+                handler.post { toast("Не удалось подготовить обложку. Попробуй другое фото.") }
                 return@execute
             }
             val payload = JSONObject().put("action", "profile_update").put("cover",
