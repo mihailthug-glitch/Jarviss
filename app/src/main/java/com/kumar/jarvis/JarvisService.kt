@@ -593,7 +593,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 Bus.log("Экран выключен: продолжаю ждать «Кумар» локально.")
                 startWakeWordDetection()
             } else {
-                Bus.log("Экран выключен: жду восстановления локального Heed. Системный распознаватель не запускаю.")
+                Bus.log("Экран выключен: жду восстановления локального Sherpa-ONNX. Системный распознаватель не запускаю.")
                 scheduleWakeWordRetry(5000L)
             }
         } else {
@@ -878,7 +878,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 startWakeWordDetection()
             } else if (!wakeRetryPending) {
                 wakeEngineFailed = true
-                Bus.log("Локальный Heed пока недоступен. Не запускаю циклическое Android-распознавание; повторяю попытку.")
+                Bus.log("Локальный Sherpa-ONNX пока недоступен. Не запускаю циклическое Android-распознавание; повторяю попытку.")
                 scheduleWakeWordRetry(5000L)
             }
             return
