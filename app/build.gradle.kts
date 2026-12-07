@@ -61,4 +61,7 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     // Keep LiteRT while the previous microWakeWord implementation remains available as fallback.
     implementation("com.google.ai.edge.litert:litert:1.4.1")
+    // On-device Piper-compatible VITS TTS runtime from the official Sherpa-ONNX JitPack release.
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5")
+    implementation("org.apache.commons:commons-compress:1.28.0")
 }
