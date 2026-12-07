@@ -74,14 +74,32 @@ internal class KumarHeedEngine(
                 AudioFormat.ENCODING_PCM_16BIT
             )
             require(minBytes > 0) { "AudioRecord не поддерживает 16 кГц mono PCM16 (код $minBytes)" }
-            val audio = AudioRecord(
+            val bufferBytes = maxOf(minBytes, CHUNK_SAMPLES * 2 * 3)
+            val preferredAudio = AudioRecord(
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 HeedPreprocessor.SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBytes, CHUNK_SAMPLES * 2 * 3)
+                bufferBytes
             )
-            require(audio.state == AudioRecord.STATE_INITIALIZED) { "Не удалось открыть микрофон для локального wake word" }
+            val audio = if (preferredAudio.state == AudioRecord.STATE_INITIALIZED) {
+                preferredAudio
+            } else {
+                // Some Android vendors do not expose VOICE_RECOGNITION at 16 kHz.
+                // Retry the same local stream through MIC instead of falling back to
+                // the noisy system SpeechRecognizer loop.
+                preferredAudio.release()
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    HeedPreprocessor.SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferBytes
+                )
+            }
+            require(audio.state == AudioRecord.STATE_INITIALIZED) {
+                "Не удалось открыть локальный микрофон Heed (VOICE_RECOGNITION и MIC недоступны)"
+            }
             recorder = audio
             preprocessor = HeedPreprocessor()
             active.set(true)
