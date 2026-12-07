@@ -24,3 +24,11 @@ licence notices are retained in the source header. Full license texts are in
 The streaming detector in `KumarWakeWordEngine.kt` is an adaptation of the
 microWakeWord streaming inference procedure. The app uses LiteRT
 (`com.google.ai.edge.litert:litert`) for on-device model execution.
+
+
+## Russian streaming ASR model
+
+- Model: `alphacep/vosk-model-small-streaming-ru` (Small Zipformer2, int8 ONNX files).
+- Source: https://huggingface.co/alphacep/vosk-model-small-streaming-ru
+- License: Apache License 2.0 (see the model repository metadata).
+- Model files are downloaded on first use from a pinned Hugging Face revision and stored in app-private storage.
