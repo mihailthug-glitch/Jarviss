@@ -422,6 +422,16 @@ class MainActivity : Activity() {
         addSwitch(setup, "conversation", "Разговор без слова «Кумар»", "После ответа ИИ Кумар ещё 6 секунд слушает продолжение без кнопки.", p.getBoolean("conversation", true)) { enabled ->
             p.edit().putBoolean("conversation", enabled).apply(); log(if (enabled) "✅ Режим диалога включён." else "⏸ Режим диалога выключен.")
         }
+        add(setup, button("ЗАПИСАТЬ МОЙ ГОЛОС ДЛЯ «КУМАР» (обучение активации)", action = {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                log("⚠️ Сначала разреши доступ к микрофону.")
+            } else {
+                log("🎙 Идёт запись голоса: говори фразы, которые показаны на экране.")
+                VoiceSampleRecorder.start(this) {
+                    if (Brain.prefs(this).getBoolean("always_listen", true)) startKumarOrRequestPermission()
+                }
+            }
+        }), 8)
         add(setup, button("ПАМЯТЬ КУМАРА: ПОКАЗАТЬ", action = {
             log(Memory.overview(this))
         }), 8)
