@@ -2312,11 +2312,44 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             .filter { it.isNotBlank() }.joinToString(" ")
     }
 
+    /** Persistent, attachment-aware pulse so purchased profile effects remain visible while the card is open. */
+    private fun animateMarketPulse(view: View, duration: Long = 820L) {
+        val pulse = ObjectAnimator.ofFloat(view, View.ALPHA, 0.58f, 1f).apply {
+            this.duration = duration
+            repeatMode = android.animation.ValueAnimator.REVERSE
+            repeatCount = android.animation.ValueAnimator.INFINITE
+        }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                if (!pulse.isStarted) pulse.start()
+            }
+            override fun onViewDetachedFromWindow(v: View) {
+                pulse.cancel()
+            }
+        })
+        if (view.isAttachedToWindow) pulse.start()
+    }
+
+    private fun marketEffectView(value: String): View {
+        val (label, foreground, background) = when (value.lowercase()) {
+            "flame" -> Triple("🔥  ПЛАМЯ  🔥", Color.rgb(255, 190, 110), Color.rgb(74, 20, 7))
+            "sparks" -> Triple("✦  ИСКРЫ  ✨", Color.rgb(255, 190, 230), Color.rgb(70, 13, 43))
+            else -> Triple("✨  $value  ✨", Color.WHITE, Color.rgb(58, 18, 38))
+        }
+        return tv(label, 12f, foreground, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(13), dp(7), dp(13), dp(7))
+            background = round(background, 18, foreground)
+            animateMarketPulse(this, 680L)
+        }
+    }
+
     private fun marketAvatarView(user: JSONObject?, fallback: String, sizeDp: Int, group: Boolean = false): View {
         val style = user?.optJSONObject("market")
         val avatarValue = style?.optJSONObject("avatar")?.optString("value").orEmpty()
         val photo = user?.optJSONObject("avatar_photo")
-        val frame = marketFrameColor(style?.optJSONObject("frame")?.optString("value").orEmpty())
+        val frameValue = style?.optJSONObject("frame")?.optString("value").orEmpty()
+        val frame = marketFrameColor(frameValue)
         val inset = if (frame != 0) dp(3) else 0
         val root = FrameLayout(ctx).apply {
             setPadding(inset, inset, inset, inset)
@@ -2352,6 +2385,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
         }
         root.addView(child, FrameLayout.LayoutParams(-1, -1))
+        if (frame != 0 && frameValue.equals("neon", true)) {
+            val glow = View(ctx).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(3), Color.rgb(34, 211, 238))
+                }
+            }
+            root.addView(glow, FrameLayout.LayoutParams(-1, -1))
+            animateMarketPulse(glow, 620L)
+        }
         return root
     }
 
@@ -2380,10 +2424,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             // Купленные в Kumar Market предметы, надетые владельцем профиля.
             val style = user.optJSONObject("market")
             fun styleValue(slot: String) = style?.optJSONObject(slot)?.optString("value").orEmpty()
-            val frameColor = marketFrameColor(styleValue("frame"))
-            if (frameColor != 0) avatar.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(pal.bg); setStroke(dp(4), frameColor)
-            }
             val themeColor = when (styleValue("theme")) {
                 "blood" -> Color.rgb(159, 18, 57); "ice" -> Color.rgb(56, 189, 248); "gold" -> Color.rgb(245, 196, 81); else -> 0
             }
@@ -2394,17 +2434,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 .filter { it.isNotBlank() }.joinToString(" ")
             card.addView(tv(name + (if (profileMarks.isNotBlank()) " $profileMarks" else ""), 21f, nameColor, true))
             styleValue("effect").takeIf { it.isNotBlank() }?.let { fx ->
-                val effect = tv(when (fx) { "sparks" -> "✦  ✨  ✦"; "flame" -> "🔥  ♨  🔥"; else -> "" }, 18f, pal.text).apply {
-                    gravity = Gravity.CENTER
-                    setPadding(0, dp(4), 0, dp(4))
-                }
-                card.addView(effect)
-                ObjectAnimator.ofFloat(effect, View.ALPHA, 0.62f, 1f).apply {
-                    duration = 720L
-                    repeatMode = android.animation.ValueAnimator.REVERSE
-                    repeatCount = 3
-                    start()
-                }
+                card.addView(marketEffectView(fx), LinearLayout.LayoutParams(-2, -2).apply {
+                    topMargin = dp(7); bottomMargin = dp(3)
+                })
             }
             styleValue("music").takeIf { it.isNotBlank() }?.let { card.addView(tv("♪ $it", 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER }) }
             style?.optJSONArray("stickers")?.let { packs ->
@@ -2728,14 +2760,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setPadding(0, dp(5), 0, dp(5))
             }
             val marker = tv(emoji.ifBlank { "◆" }, 18f, pal.text)
-            if (slot == "effect") {
-                ObjectAnimator.ofFloat(marker, View.ALPHA, 0.58f, 1f).apply {
-                    duration = 720L
-                    repeatMode = android.animation.ValueAnimator.REVERSE
-                    repeatCount = 3
-                    start()
-                }
-            }
+            if (slot == "effect") marker.alpha = 0.92f
             line.addView(marker, LinearLayout.LayoutParams(dp(34), -2))
             val text = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             text.addView(tv(label, 10f, pal.muted, true))
