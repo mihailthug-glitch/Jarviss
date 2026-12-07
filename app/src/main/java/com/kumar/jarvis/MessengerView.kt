@@ -933,14 +933,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setOnClickListener { openDm(u.optLong("id", 0L)) }
         }
         val box = FrameLayout(ctx)
-        box.addView(TextView(ctx).apply {
-            text = name.trim().take(1).ifBlank { "K" }.uppercase()
-            gravity = Gravity.CENTER
-            textSize = 17f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(pal.onAccent)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
-        }, FrameLayout.LayoutParams(dp(48), dp(48)))
+        box.addView(marketAvatarView(u, name.trim().take(1).ifBlank { "K" }.uppercase(), 48),
+            FrameLayout.LayoutParams(dp(48), dp(48)))
         if (online) box.addView(View(ctx).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.ok); setStroke(dp(2), pal.panel) }
         }, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.BOTTOM or Gravity.END))
@@ -1080,14 +1074,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             gravity = Gravity.CENTER_VERTICAL
             setOnClickListener { if (isDm()) showUserProfile(peerId()) else showConversationInfo() }
         }
-        who.addView(TextView(ctx).apply {
-            text = if (conv.optString("type") == "group") "#" else name.trim().take(1).ifBlank { "K" }.uppercase()
-            gravity = Gravity.CENTER
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(pal.onAccent)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
-        }, LinearLayout.LayoutParams(dp(38), dp(38)))
+        who.addView(marketAvatarView(conv.optJSONObject("peer"),
+            if (conv.optString("type") == "group") "#" else name.trim().take(1).ifBlank { "K" }.uppercase(),
+            38, conv.optString("type") == "group"), LinearLayout.LayoutParams(dp(38), dp(38)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(6), 0) }
         info.addView(tv(name, 16f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         headerSubtitle = tv("", 11f, pal.muted).also { info.addView(it) }
@@ -1248,9 +1237,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 background = round(if (mine) pal.bubbleOut else pal.bubbleIn, 18, if (mine) Color.argb(90, 225, 29, 72) else pal.hair)
             }
             if (!mine && activeConversation?.optString("type") == "group") {
-                if (!sameGroup) bubble.addView(tv(model.authorName, 11f, pal.accent, true).apply {
-                    setOnClickListener { showUserProfile(authorId) }
-                })
+                if (!sameGroup) {
+                    val authorRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                    authorRow.addView(marketAvatarView(msg.optJSONObject("author"), model.authorName.trim().take(1).ifBlank { "K" }.uppercase(), 22),
+                        LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(6) })
+                    authorRow.addView(tv(model.authorName, 11f, pal.accent, true).apply {
+                        setOnClickListener { showUserProfile(authorId) }
+                    })
+                    bubble.addView(authorRow)
+                }
             }
             quoteViewFor(msg, mine)?.let { bubble.addView(it) }
             mediaViewFor(msg, type, mine)?.let { bubble.addView(it) }
