@@ -68,6 +68,8 @@ object Actions {
         "open_url" -> "Открываю ссылку"
         "search" -> "Ищу: ${a.optString("query")}"
         "click" -> "Нажимаю «${a.optString("text")}»"
+        "long_press" -> "Удерживаю «${a.optString("text")}»"
+        "swipe" -> "Свайп: ${a.optString("dir")}"
         "type" -> "Ввожу текст"
         "enter" -> "Нажимаю Enter"
         "scroll" -> if (a.optString("dir") == "up") "Листаю вверх" else "Листаю вниз"
@@ -133,7 +135,8 @@ object Actions {
                 uri.scheme == "https" && !uri.host.isNullOrBlank() && a.optString("url").length <= 2048
             } catch (_: Exception) { false }
             "search" -> hasText(a, "query", 200)
-            "click" -> hasText(a, "text", 100)
+            "click", "long_press" -> hasText(a, "text", 100)
+            "swipe" -> a.optString("dir") in setOf("up", "down", "left", "right")
             "type" -> hasText(a, "text", 1000)
             "scroll" -> a.optString("dir") in setOf("up", "down")
             "wait" -> isNumber(a, "ms") && a.optLong("ms") in 100L..5000L
@@ -204,6 +207,8 @@ object Actions {
                     launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$q"))); "поиск открыт"
                 }
                 "click" -> needA11y { it.click(a.optString("text")) }
+                "long_press" -> needA11y { it.longPress(a.optString("text")) }
+                "swipe" -> needA11y { it.swipe(a.optString("dir")) }
                 "type" -> needA11y { it.typeText(a.optString("text")) }
                 "enter" -> needA11y { it.enter() }
                 "scroll" -> needA11y { it.scroll(a.optString("dir") != "up") }
