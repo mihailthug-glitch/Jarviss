@@ -62,6 +62,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.BreakIterator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -841,18 +842,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setOnClickListener { openConversation(conv) }
             setOnLongClickListener { showConvMenu(conv); true }
         }
-        val avatar = TextView(ctx).apply {
-            text = if (type == "group") "👥" else name.trim().take(1).ifBlank { "K" }.uppercase()
-            gravity = Gravity.CENTER
-            textSize = if (type == "group") 20f else 16f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(pal.onAccent)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
-        }
+        val avatar = marketAvatarView(peer, if (type == "group") "👥" else name.trim().take(1).ifBlank { "K" }.uppercase(), 48, type == "group")
         row.addView(avatar, LinearLayout.LayoutParams(dp(48), dp(48)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(11), 0, dp(8), 0) }
         val titleLine = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
-        titleLine.addView(tv(name, 15f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val peerBadge = marketBadge(peer)
+        titleLine.addView(tv(name + (if (peerBadge.isNotBlank()) " $peerBadge" else ""), 15f, marketNameColor(peer), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (isPinned(conv.optString("id"))) titleLine.addView(ImageView(ctx).apply { setImageResource(R.drawable.ic_pin); setColorFilter(pal.muted) }, LinearLayout.LayoutParams(dp(13), dp(13)).apply { rightMargin = dp(4) })
         if (conv.optBoolean("online") && type == "dm") titleLine.addView(tv("●", 9f, pal.ok))
         info.addView(titleLine)
@@ -939,20 +934,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setOnClickListener { openDm(u.optLong("id", 0L)) }
         }
         val box = FrameLayout(ctx)
-        box.addView(TextView(ctx).apply {
-            text = name.trim().take(1).ifBlank { "K" }.uppercase()
-            gravity = Gravity.CENTER
-            textSize = 17f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(pal.onAccent)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
-        }, FrameLayout.LayoutParams(dp(48), dp(48)))
+        box.addView(marketAvatarView(u, name.trim().take(1).ifBlank { "K" }.uppercase(), 48),
+            FrameLayout.LayoutParams(dp(48), dp(48)))
         if (online) box.addView(View(ctx).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.ok); setStroke(dp(2), pal.panel) }
         }, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.BOTTOM or Gravity.END))
         row.addView(box, LinearLayout.LayoutParams(dp(48), dp(48)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
-        info.addView(tv(name, 14f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        info.addView(tv(name + marketBadge(u).let { if (it.isNotBlank()) " $it" else "" }, 14f, marketNameColor(u), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         val sub = buildString {
             if (username.isNotBlank()) append("@").append(username)
             val kid = u.optString("kumar_id")
@@ -1086,16 +1075,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             gravity = Gravity.CENTER_VERTICAL
             setOnClickListener { if (isDm()) showUserProfile(peerId()) else showConversationInfo() }
         }
-        who.addView(TextView(ctx).apply {
-            text = if (conv.optString("type") == "group") "#" else name.trim().take(1).ifBlank { "K" }.uppercase()
-            gravity = Gravity.CENTER
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(pal.onAccent)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
-        }, LinearLayout.LayoutParams(dp(38), dp(38)))
+        who.addView(marketAvatarView(conv.optJSONObject("peer"),
+            if (conv.optString("type") == "group") "#" else name.trim().take(1).ifBlank { "K" }.uppercase(),
+            38, conv.optString("type") == "group"), LinearLayout.LayoutParams(dp(38), dp(38)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(6), 0) }
-        info.addView(tv(name, 16f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        info.addView(tv(name + marketBadge(conv.optJSONObject("peer")).let { if (it.isNotBlank()) " $it" else "" }, 16f, marketNameColor(conv.optJSONObject("peer")), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         headerSubtitle = tv("", 11f, pal.muted).also { info.addView(it) }
         updateHeaderStatus()
         who.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -1160,7 +1144,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         chatInput = input
         composer.addView(flatIcon(R.drawable.ic_plus, "Прикрепить") { showAttachMenu() }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(4) })
+        composer.addView(tv("😊", 21f, pal.text).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { showMarketStickerPicker() }
+            contentDescription = "Стикеры Kumar Market"
+            Glass.pressable(this)
+        }, LinearLayout.LayoutParams(dp(38), dp(42)))
+        composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(2) })
         val action = ImageView(ctx)
         actionButton = action
         action.setOnClickListener {
@@ -1254,9 +1244,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 background = round(if (mine) pal.bubbleOut else pal.bubbleIn, 18, if (mine) Color.argb(90, 225, 29, 72) else pal.hair)
             }
             if (!mine && activeConversation?.optString("type") == "group") {
-                if (!sameGroup) bubble.addView(tv(model.authorName, 11f, pal.accent, true).apply {
-                    setOnClickListener { showUserProfile(authorId) }
-                })
+                if (!sameGroup) {
+                    val authorRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                    authorRow.addView(marketAvatarView(msg.optJSONObject("author"), model.authorName.trim().take(1).ifBlank { "K" }.uppercase(), 22),
+                        LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(6) })
+                    authorRow.addView(tv(model.authorName + marketBadge(msg.optJSONObject("author")).let { if (it.isNotBlank()) " $it" else "" }, 11f, marketNameColor(msg.optJSONObject("author")).takeIf { it != pal.text } ?: pal.accent, true).apply {
+                        setOnClickListener { showUserProfile(authorId) }
+                    })
+                    bubble.addView(authorRow)
+                }
             }
             quoteViewFor(msg, mine)?.let { bubble.addView(it) }
             mediaViewFor(msg, type, mine)?.let { bubble.addView(it) }
@@ -1329,6 +1325,63 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         sendPayload("text", text, null) { error ->
             sendingText = false
             if (error == null && input.text.toString().trim() == text) input.setText("")
+        }
+    }
+
+    /** Стикеры доступны только из реально приобретённых наборов Kumar Market. */
+    private fun showMarketStickerPicker() {
+        if (activeConvId.isNullOrBlank()) return
+        apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
+            if (error != null) { toast(error); return@apiRequest }
+            val packs = data?.optJSONObject("user")?.optJSONObject("market")?.optJSONArray("stickers")
+            val stickers = mutableListOf<String>()
+            for (i in 0 until (packs?.length() ?: 0)) {
+                val pack = packs?.optString(i).orEmpty()
+                val iterator = BreakIterator.getCharacterInstance(Locale.ROOT)
+                iterator.setText(pack)
+                var start = iterator.first()
+                var end = iterator.next()
+                while (end != BreakIterator.DONE) {
+                    val value = pack.substring(start, end).trim()
+                    if (value.isNotEmpty()) stickers += value
+                    start = end
+                    end = iterator.next()
+                }
+            }
+            val unique = stickers.distinct()
+            if (unique.isEmpty()) {
+                toast("У тебя пока нет наборов стикеров. Их можно купить в Kumar Market.")
+                return@apiRequest
+            }
+            val scroll = ScrollView(ctx)
+            val grid = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(8)) }
+            val dlg = dialog().bottom().setTitle("Стикеры Kumar Market").setView(scroll)
+                .setNegativeButton("Закрыть", null).create()
+            var index = 0
+            while (index < unique.size) {
+                val line = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+                for (offset in 0 until 5) {
+                    val sticker = unique.getOrNull(index + offset) ?: continue
+                    line.addView(tv(sticker, 27f, pal.text).apply {
+                        gravity = Gravity.CENTER
+                        background = round(pal.panel, 14, pal.stroke)
+                        setPadding(dp(8), dp(9), dp(8), dp(9))
+                        setOnClickListener {
+                            dlg.dismiss()
+                            chatInput?.setText(sticker)
+                            chatInput?.setSelection(chatInput?.text?.length ?: 0)
+                            sendText()
+                        }
+                        Glass.pressable(this)
+                    }, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+                        leftMargin = dp(3); rightMargin = dp(3); bottomMargin = dp(6)
+                    })
+                }
+                grid.addView(line)
+                index += 5
+            }
+            scroll.addView(grid)
+            dlg.show()
         }
     }
 
@@ -2227,6 +2280,70 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         fallbackRunnable = null
     }
 
+    /** Рисует аватар с предметами Kumar Market. Профиль и список чатов используют один источник стиля. */
+    private fun marketFrameColor(value: String): Int = when (value.lowercase()) {
+        "crimson" -> Color.rgb(225, 29, 72)
+        "gold" -> Color.rgb(245, 196, 81)
+        "neon" -> Color.rgb(34, 211, 238)
+        else -> try { if (value.startsWith("#")) Color.parseColor(value) else 0 } catch (_: Exception) { 0 }
+    }
+
+    private fun marketNameColor(user: JSONObject?): Int {
+        val value = user?.optJSONObject("market")?.optJSONObject("color")?.optString("value").orEmpty()
+        return try { if (value.startsWith("#")) Color.parseColor(value) else pal.text } catch (_: Exception) { pal.text }
+    }
+
+    private fun marketBadge(user: JSONObject?): String {
+        val style = user?.optJSONObject("market")
+        val badge = style?.optJSONObject("badge")?.optString("value").orEmpty()
+        val exclusive = style?.optJSONObject("exclusive")?.optString("value").orEmpty()
+        return listOf(badge, exclusive.takeIf { it.isNotBlank() }?.let { "👑 $it" }.orEmpty())
+            .filter { it.isNotBlank() }.joinToString(" ")
+    }
+
+    private fun marketAvatarView(user: JSONObject?, fallback: String, sizeDp: Int, group: Boolean = false): View {
+        val style = user?.optJSONObject("market")
+        val avatarValue = style?.optJSONObject("avatar")?.optString("value").orEmpty()
+        val photo = user?.optJSONObject("avatar_photo")
+        val frame = marketFrameColor(style?.optJSONObject("frame")?.optString("value").orEmpty())
+        val inset = if (frame != 0) dp(3) else 0
+        val root = FrameLayout(ctx).apply {
+            setPadding(inset, inset, inset, inset)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.bg)
+                setStroke(dp(if (frame != 0) 2 else 1), if (frame != 0) frame else pal.stroke)
+            }
+        }
+        val child: View = when {
+            avatarValue.isNotBlank() -> TextView(ctx).apply {
+                text = avatarValue
+                gravity = Gravity.CENTER
+                textSize = sizeDp * 0.48f
+                setTextColor(pal.text)
+            }
+            photo?.optString("data").orEmpty().isNotBlank() -> ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                clipToOutline = true
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.panel) }
+                try {
+                    val bytes = Base64.decode(photo!!.optString("data"), Base64.DEFAULT)
+                    setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+                } catch (_: Exception) { setImageResource(android.R.drawable.sym_def_app_icon) }
+            }
+            else -> TextView(ctx).apply {
+                text = fallback
+                gravity = Gravity.CENTER
+                textSize = if (group) 20f else 16f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(pal.onAccent)
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
+            }
+        }
+        root.addView(child, FrameLayout.LayoutParams(-1, -1))
+        return root
+    }
+
     private fun profileCard(user: JSONObject, own: Boolean): LinearLayout {
             val name = user.optString("name", "Пользователь")
             val username = user.optString("username").ifBlank { "не задан" }
@@ -2241,28 +2358,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 background = round(pal.bg, 60, pal.stroke)
                 clipToOutline = true
+                // Изображение профиля остаётся резервом, пока не надет Market-аватар.
                 val photo = user.optJSONObject("avatar_photo")
-                if (photo != null) try {
-                    setImageBitmap(BitmapFactory.decodeByteArray(
-                        Base64.decode(photo.optString("data"), Base64.DEFAULT), 0,
-                        Base64.decode(photo.optString("data"), Base64.DEFAULT).size
-                    ))
+                val marketAvatar = user.optJSONObject("market")?.optJSONObject("avatar")?.optString("value").orEmpty()
+                if (marketAvatar.isBlank() && photo != null) try {
+                    val bytes = Base64.decode(photo.optString("data"), Base64.DEFAULT)
+                    setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
                 } catch (_: Exception) { setImageResource(android.R.drawable.sym_def_app_icon) }
-                else setImageResource(android.R.drawable.sym_def_app_icon)
+                else if (marketAvatar.isBlank()) setImageResource(android.R.drawable.sym_def_app_icon)
+                else {
+                    val bmp = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888)
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 130f; textAlign = android.graphics.Paint.Align.CENTER }
+                    android.graphics.Canvas(bmp).drawText(marketAvatar, 112f, 156f, paint)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setImageBitmap(bmp)
+                }
             }
             // Купленные в Kumar Market предметы, надетые владельцем профиля.
             val style = user.optJSONObject("market")
             fun styleValue(slot: String) = style?.optJSONObject(slot)?.optString("value").orEmpty()
-            if (user.optJSONObject("avatar_photo") == null && styleValue("avatar").isNotBlank()) {
-                val bmp = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888)
-                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 130f; textAlign = android.graphics.Paint.Align.CENTER }
-                android.graphics.Canvas(bmp).drawText(styleValue("avatar"), 112f, 156f, paint)
-                avatar.scaleType = ImageView.ScaleType.FIT_CENTER
-                avatar.setImageBitmap(bmp)
-            }
-            val frameColor = when (styleValue("frame")) {
-                "crimson" -> Color.rgb(225, 29, 72); "gold" -> Color.rgb(245, 196, 81); "neon" -> Color.rgb(34, 211, 238); else -> 0
-            }
+            val frameColor = marketFrameColor(styleValue("frame"))
             if (frameColor != 0) avatar.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL; setColor(pal.bg); setStroke(dp(4), frameColor)
             }
@@ -2272,11 +2387,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (themeColor != 0) card.background = round(pal.panel, 20, themeColor)
             val nameColor = styleValue("color").let { c -> try { if (c.startsWith("#")) Color.parseColor(c) else pal.text } catch (_: Exception) { pal.text } }
             card.addView(avatar, LinearLayout.LayoutParams(dp(112), dp(112)).apply { bottomMargin = dp(12) })
-            card.addView(tv(name + (styleValue("badge").takeIf { it.isNotBlank() }?.let { " $it" } ?: ""), 21f, nameColor, true))
+            val profileMarks = listOf(styleValue("badge"), styleValue("exclusive").takeIf { it.isNotBlank() }?.let { "👑 $it" }.orEmpty())
+                .filter { it.isNotBlank() }.joinToString(" ")
+            card.addView(tv(name + (if (profileMarks.isNotBlank()) " $profileMarks" else ""), 21f, nameColor, true))
             styleValue("effect").takeIf { it.isNotBlank() }?.let { fx ->
                 card.addView(tv(when (fx) { "sparks" -> "✨ ✨ ✨"; "flame" -> "🔥 🔥 🔥"; else -> "" }, 14f, pal.text).apply { gravity = Gravity.CENTER })
             }
             styleValue("music").takeIf { it.isNotBlank() }?.let { card.addView(tv("♪ $it", 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER }) }
+            style?.optJSONArray("stickers")?.let { packs ->
+                if (packs.length() > 0) {
+                    val packText = (0 until packs.length()).joinToString("  ") { packs.optString(it) }
+                    card.addView(tv("Стикеры Market: $packText", 12f, pal.muted).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(0, dp(6), 0, dp(2))
+                    })
+                }
+            }
             card.addView(tv("@$username", 13f, pal.muted))
             card.addView(tv("Kumar ID: $id", 13f, pal.accent, true).apply {
                 setPadding(0, dp(8), 0, dp(8))

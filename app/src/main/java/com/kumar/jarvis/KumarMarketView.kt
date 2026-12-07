@@ -356,7 +356,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
     private fun loadMarket() {
         val my = ++seq
         loading()
-        api("/jarviss/market", JSONObject().put("action", "catalog").put("category", category)) { st, j ->
+        api("/jarviss/market", JSONObject().put("action", "catalog").put("category", if (category == "__all__") "" else category)) { st, j ->
             if (my != seq || section != "market") return@api
             if (st == 200 && j?.optBoolean("ok") == true) {
                 cachedCategories = j.optJSONArray("categories") ?: JSONArray()
@@ -367,10 +367,56 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun renderMarket(items: JSONArray) {
         content.removeAllViews()
-        val cats = mutableListOf("" to "Все")
-        for (i in 0 until cachedCategories.length()) cats += cachedCategories.getJSONObject(i).let { it.optString("id") to (it.optString("emoji") + " " + it.optString("title")) }
-        add(chipRow(cats, category) { category = it; loadMarket() }, 6)
-        if (items.length() == 0) { add(card().apply { addView(tv("В этой категории пока нет товаров.", 13.5f, Glass.muted)) }, 14); return }
+        if (category.isBlank()) {
+            add(tv("Выбери раздел", 17f, Glass.text, true), 8)
+            add(tv("Цифровые предметы для твоего профиля и Kumar World", 12.5f, Glass.muted), 4)
+            val cats = mutableListOf(Triple("__all__", "🛍️", "Все товары"))
+            for (i in 0 until cachedCategories.length()) {
+                val c = cachedCategories.getJSONObject(i)
+                cats += Triple(c.optString("id"), c.optString("emoji", "✨"), c.optString("title"))
+            }
+            val grid = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            var index = 0
+            while (index < cats.size) {
+                val line = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                for (offset in 0..1) {
+                    val entry = cats.getOrNull(index + offset) ?: continue
+                    val tile = card(16).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        minimumHeight = dp(82)
+                        isClickable = true
+                        isFocusable = true
+                        addView(tv(entry.second, 23f, Glass.text, true))
+                        addView(tv(entry.third, 12.5f, Glass.text, true).apply { setPadding(0, dp(5), 0, 0) })
+                        setOnClickListener { category = entry.first; loadMarket() }
+                        Glass.pressable(this)
+                    }
+                    line.addView(tile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (offset == 0) rightMargin = dp(7) else leftMargin = dp(7)
+                        bottomMargin = dp(10)
+                    })
+                }
+                grid.addView(line)
+                index += 2
+            }
+            add(grid, 12)
+            return
+        }
+        val selected = (0 until cachedCategories.length()).map { cachedCategories.getJSONObject(it) }
+            .firstOrNull { it.optString("id") == category }
+        val header = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(Glass.pillButton(ctx, "← Разделы", false) {
+            category = ""
+            loadMarket()
+        })
+        header.addView(tv(if (category == "__all__") "Все товары" else selected?.optString("title") ?: "Товары", 17f, Glass.text, true).apply {
+            setPadding(dp(12), 0, 0, 0)
+        })
+        add(header, 6)
+        if (items.length() == 0) {
+            add(card().apply { addView(tv("В этом разделе пока нет товаров.", 13.5f, Glass.muted)) }, 14)
+            return
+        }
         for (i in 0 until items.length()) add(itemCard(items.getJSONObject(i)), 10)
     }
 
