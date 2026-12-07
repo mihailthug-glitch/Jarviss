@@ -33,33 +33,43 @@ object LocalPiperTts {
         val app = context.applicationContext
         executor.execute {
             try {
+                val cacheDir = File(app.cacheDir, "local-piper").apply { mkdirs() }
+                val key = MessageDigest.getInstance("SHA-256")
+                    .digest(text.toByteArray(Charsets.UTF_8))
+                    .take(12).joinToString("") { "%02x".format(it) }
+                val output = File(cacheDir, "$key.wav")
+                if (output.isFile && output.length() > 1024L) {
+                    output.setLastModified(System.currentTimeMillis())
+                    main.post { callback(output, null) }
+                    return@execute
+                }
                 val modelDir = File(app.filesDir, MODEL_DIR)
                 ensureModel(modelDir)
                 val tts = engine ?: synchronized(this) {
                     engine ?: createEngine(modelDir).also { engine = it }
                 }
                 val audio = tts.generate(text.take(900))
-                val cacheDir = File(app.cacheDir, "local-piper").apply { mkdirs() }
-                val key = MessageDigest.getInstance("SHA-256")
-                    .digest(text.toByteArray(Charsets.UTF_8))
-                    .take(12).joinToString("") { "%02x".format(it) }
-                val output = File(cacheDir, "$key.wav")
-                if (!output.exists() || output.length() < 1024L) {
-                    val temp = File(cacheDir, "$key.tmp.wav")
-                    audio.save(temp.absolutePath)
-                    if (!temp.renameTo(output)) {
-                        temp.copyTo(output, overwrite = true)
-                        temp.delete()
-                    }
-                    cacheDir.listFiles()?.filter { it.name.endsWith(".wav") }
-                        ?.sortedByDescending { it.lastModified() }
-                        ?.drop(40)?.forEach { it.delete() }
+                val temp = File(cacheDir, "$key.tmp.wav")
+                audio.save(temp.absolutePath)
+                if (!temp.renameTo(output)) {
+                    temp.copyTo(output, overwrite = true)
+                    temp.delete()
                 }
+                cacheDir.listFiles()?.filter { it.name.endsWith(".wav") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.drop(40)?.forEach { it.delete() }
                 main.post { callback(output, null) }
             } catch (e: Exception) {
                 main.post { callback(null, e.message ?: e.javaClass.simpleName) }
             }
         }
+    }
+
+    fun isModelInstalled(context: Context): Boolean {
+        val dir = File(context.applicationContext.filesDir, MODEL_DIR)
+        return File(dir, "ru_RU-dmitri-medium.onnx").isFile &&
+            File(dir, "tokens.txt").isFile &&
+            File(dir, "espeak-ng-data").isDirectory
     }
 
     private fun createEngine(dir: File): OfflineTts {
