@@ -250,7 +250,7 @@ object Actions {
             "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
             "nfc" -> if (android.os.Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_NFC else Settings.ACTION_NFC_SETTINGS
             "volume" -> if (android.os.Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_VOLUME else Settings.ACTION_SOUND_SETTINGS
-            "display" -> if (android.os.Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_DISPLAY else Settings.ACTION_DISPLAY_SETTINGS
+            "display" -> Settings.ACTION_DISPLAY_SETTINGS
             "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
             "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
             "privacy" -> Settings.ACTION_PRIVACY_SETTINGS
