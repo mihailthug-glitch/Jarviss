@@ -2605,7 +2605,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun marketEffectView(value: String): View {
-        val (label, foreground, background) = when (value.lowercase()) {
+        val (label, foreground, bgColor) = when (value.lowercase()) {
             "flame" -> Triple("🔥  ПЛАМЯ  🔥", Color.rgb(255, 190, 110), Color.rgb(74, 20, 7))
             "sparks" -> Triple("✦  ИСКРЫ  ✨", Color.rgb(255, 190, 230), Color.rgb(70, 13, 43))
             else -> Triple("✨  $value  ✨", Color.WHITE, Color.rgb(58, 18, 38))
@@ -2613,7 +2613,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         return tv(label, 12f, foreground, true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(13), dp(7), dp(13), dp(7))
-            background = round(background, 18, foreground)
+            background = round(bgColor, 18, foreground)
             animateMarketPulse(this, 680L)
         }
     }
@@ -2944,6 +2944,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         ))
         identity.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         hero.addView(identity, FrameLayout.LayoutParams(-1, dp(124), Gravity.BOTTOM))
+        market?.optJSONObject("effect")?.optString("value")?.takeIf { it.isNotBlank() }?.let { fx ->
+            hero.addView(marketEffectView(fx),
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(12), 0, 0) })
+        }
         val coverAction = tv("▧", 20f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
             background = round(Color.argb(145, 15, 5, 10), 30, Color.argb(130, 255, 255, 255))
