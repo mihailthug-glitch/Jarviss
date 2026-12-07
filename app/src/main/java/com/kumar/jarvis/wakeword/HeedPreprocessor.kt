@@ -20,6 +20,7 @@ internal class HeedPreprocessor {
         private const val BINS = 257
         private const val ENERGY_FLOOR = -55.0
         private val TARGET_PEAK = 10.0.pow(-3.0 / 20.0)
+        private val LOG_FLOOR = ln(1e-9)
     }
 
     private data class Section(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val a2: Double)
@@ -73,10 +74,10 @@ internal class HeedPreprocessor {
     private val audio = FloatArray(WINDOW)
     private val melBuffer = FloatArray(MELS * FRAMES)
     private val output = FloatArray(MELS * FRAMES)
+    private val scaled = DoubleArray(FRAMES)
     private var filled = 0
     private var pendingSamples = 0
     private var initialized = false
-    private var peakNormalizeGain = 1.0
     private val hann = DoubleArray(WIN) { 0.5 - 0.5 * cos(2.0 * PI * it / WIN) }
     private val melWeights = buildMelWeights()
     private val fftRe = DoubleArray(FFT)
@@ -111,12 +112,15 @@ internal class HeedPreprocessor {
     }
 
     fun features(): FloatArray {
-        // The Heed training/export contract peak-normalizes each one-second
-        // filtered window to -3 dBFS before log-mel extraction. Without this,
-        // device microphone gain changes the feature distribution dramatically.
+        // The reference detector peak-normalizes the filtered 1-s window to -3 dBFS before log_mel.
+        // That is a constant 2*ln(gain) added to every log-power value, which per-bin CMN removes,
+        // so it only matters through the 1e-9 floor. The mel cache below holds frames computed at
+        // earlier window positions, so a per-frame gain would mix different gains in one window
+        // (errors up to ~4.5 log units). Cache gain-free ln(power) and apply one gain per window here.
         var peak = 0.0
         for (sample in audio) peak = max(peak, abs(sample.toDouble()))
-        peakNormalizeGain = if (peak > 1e-9) TARGET_PEAK / peak else 1.0
+        val gain = if (peak > 1e-6) TARGET_PEAK / peak else 1.0
+        val logGain = 2.0 * ln(gain)
 
         val advance = min(FRAMES, pendingSamples / HOP)
         pendingSamples -= advance * HOP
@@ -136,9 +140,13 @@ internal class HeedPreprocessor {
         for (mel in 0 until MELS) {
             val base = mel * FRAMES
             var mean = 0.0
-            for (frame in 0 until FRAMES) mean += melBuffer[base + frame]
+            for (frame in 0 until FRAMES) {
+                val v = max(melBuffer[base + frame] + logGain, LOG_FLOOR)
+                scaled[frame] = v
+                mean += v
+            }
             mean /= FRAMES
-            for (frame in 0 until FRAMES) output[base + frame] = (melBuffer[base + frame] - mean).toFloat()
+            for (frame in 0 until FRAMES) output[base + frame] = (scaled[frame] - mean).toFloat()
         }
         return output
     }
@@ -154,7 +162,7 @@ internal class HeedPreprocessor {
             else if (idx >= WINDOW) idx = 2 * (WINDOW - 1) - idx
             idx = idx.coerceIn(0, WINDOW - 1)
             val wIndex = n - (FFT - WIN) / 2
-            re[n] = if (wIndex in 0 until WIN) audio[idx] * peakNormalizeGain * hann[wIndex] else 0.0
+            re[n] = if (wIndex in 0 until WIN) audio[idx] * hann[wIndex] else 0.0
             im[n] = 0.0
         }
         fft(re, im)
@@ -162,7 +170,7 @@ internal class HeedPreprocessor {
         for (mel in 0 until MELS) {
             var acc = 0.0
             for (k in 0 until BINS) acc += melWeights[mel][k] * power[k]
-            melBuffer[mel * FRAMES + frame] = ln(max(acc, 1e-9)).toFloat()
+            melBuffer[mel * FRAMES + frame] = ln(max(acc, 1e-30)).toFloat()
         }
     }
 
