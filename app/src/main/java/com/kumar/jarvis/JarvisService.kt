@@ -1,5 +1,7 @@
 package com.kumar.jarvis
 
+import com.kumar.jarvis.wakeword.KumarSherpaWakeEngine
+
 
 import android.app.Notification
 import android.app.NotificationChannel
