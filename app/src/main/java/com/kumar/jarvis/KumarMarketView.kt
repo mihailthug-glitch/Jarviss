@@ -409,10 +409,9 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
             category = ""
             loadMarket()
         })
-        header.addView(tv(selected?.optString("title") ?: "Товары", 17f, Glass.text, true).apply {
+        header.addView(tv(if (category == "__all__") "Все товары" else selected?.optString("title") ?: "Товары", 17f, Glass.text, true).apply {
             setPadding(dp(12), 0, 0, 0)
         })
-        if (category == "__all__") header.addView(tv("Все товары", 17f, Glass.text, true).apply { setPadding(dp(12), 0, 0, 0) })
         add(header, 6)
         if (items.length() == 0) {
             add(card().apply { addView(tv("В этом разделе пока нет товаров.", 13.5f, Glass.muted)) }, 14)
