@@ -2779,44 +2779,70 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    private fun pickProfileImage() {
+        try {
+            (ctx as? Activity)?.startActivityForResult(
+                Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQUEST_PICK_PROFILE_IMAGE
+            )
+        } catch (_: Exception) { toast("Не удалось открыть выбор изображения.") }
+    }
+
+    private fun pickProfileCover() {
+        try {
+            (ctx as? Activity)?.startActivityForResult(
+                Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQUEST_PICK_PROFILE_COVER
+            )
+        } catch (_: Exception) { toast("Не удалось открыть выбор обложки.") }
+    }
+
     private fun showEditProfile(user: JSONObject) {
         val form = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(4))
         }
-        fun field(hint: String, value: String, multiline: Boolean = false) = EditText(ctx).apply {
+        fun field(hint: String, value: String, multiline: Boolean = false, username: Boolean = false) = EditText(ctx).apply {
             this.hint = hint
             setText(value)
             setTextColor(pal.text)
             setHintTextColor(pal.muted)
             textSize = 14f
-            inputType = if (multiline) android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                else android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            inputType = when {
+                multiline -> android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                username -> android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                else -> android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            }
             if (multiline) { minLines = 3; maxLines = 5 } else setSingleLine()
             background = round(pal.bg, 12, pal.stroke)
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         val nickname = field("Никнейм", user.optString("nickname").ifBlank { user.optString("name") })
+        val username = field("Username без @", user.optString("username"), username = true)
         val bio = field("Описание профиля (до 300 символов)", user.optString("bio"), true)
         form.addView(tv("НИКНЕЙМ", 10f, pal.muted, true))
-        form.addView(nickname, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5); bottomMargin = dp(12) })
+        form.addView(nickname, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5); bottomMargin = dp(10) })
+        form.addView(tv("USERNAME", 10f, pal.muted, true))
+        form.addView(username, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5); bottomMargin = dp(10) })
         form.addView(tv("ОПИСАНИЕ", 10f, pal.muted, true))
         form.addView(bio, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5) })
-        form.addView(tv("АВАТАР", 10f, pal.muted, true).apply { setPadding(0, dp(12), 0, dp(4)) })
+        form.addView(tv("ФОТО ПРОФИЛЯ", 10f, pal.muted, true).apply { setPadding(0, dp(12), 0, dp(4)) })
         form.addView(tv("📷  СМЕНИТЬ АВАТАРКУ", 12f, pal.accent, true).apply {
             setPadding(dp(10), dp(12), dp(10), dp(12))
-            setOnClickListener {
-                try { (ctx as? Activity)?.startActivityForResult(
-                    Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQUEST_PICK_PROFILE_IMAGE
-                ) } catch (_: Exception) { toast("Не удалось открыть выбор изображения.") }
-            }
+            setOnClickListener { pickProfileImage() }
+        })
+        form.addView(tv("▧  СМЕНИТЬ ОБЛОЖКУ", 12f, pal.accent, true).apply {
+            setPadding(dp(10), dp(10), dp(10), dp(12))
+            setOnClickListener { pickProfileCover() }
         })
         dialog().setTitle("РЕДАКТИРОВАТЬ ПРОФИЛЬ").setView(form)
             .setPositiveButton("СОХРАНИТЬ") { _, _ ->
                 val nick = nickname.text.toString().trim()
                 val about = bio.text.toString().trim()
-                apiRequest(JSONObject().put("action", "profile_update")
-                    .put("nickname", nick).put("bio", about)) { _, err ->
+                val newUsername = username.text.toString().trim().removePrefix("@")
+                val oldUsername = user.optString("username").trim()
+                val body = JSONObject().put("action", "profile_update")
+                    .put("nickname", nick).put("bio", about)
+                if (newUsername.isNotBlank() && newUsername != oldUsername) body.put("username", newUsername)
+                apiRequest(body) { _, err ->
                     if (err != null) toast(err) else { toast("Профиль обновлён."); loadProfile(); build() }
                 }
             }.setNegativeButton("ОТМЕНА", null).show()
@@ -2831,7 +2857,35 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val payload = JSONObject().put("action", "profile_update").put("avatar",
                 JSONObject().put("mime", "image/jpeg").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
             apiRequest(payload) { _, err ->
-                if (err != null) toast(err) else { toast("Аватарка обновлена."); loadProfile(); build() }
+                if (err != null) toast(err) else {
+                    toast("Аватарка обновлена.")
+                    ownProfileLoaded = false
+                    loadProfile()
+                    build()
+                }
+            }
+        }
+    }
+
+    fun onProfileCoverPicked(uri: Uri?) {
+        if (uri == null) return
+        toast("Подготавливаю обложку…")
+        io.execute {
+            // Messenger API has a 1 MB JSON limit; keep the binary cover safely below it after Base64 encoding.
+            val bytes = try { shrinkImage(uri, maxBytes = 600_000, maxSideLimit = 1920) } catch (_: Exception) { null }
+            if (bytes == null) {
+                handler.post { toast("Не удалось подготовить обложку. Попробуй другое фото.", true) }
+                return@execute
+            }
+            val payload = JSONObject().put("action", "profile_update").put("cover",
+                JSONObject().put("mime", "image/jpeg").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+            apiRequest(payload) { _, err ->
+                if (err != null) toast(err) else {
+                    toast("Обложка обновлена.")
+                    ownProfileLoaded = false
+                    loadProfile()
+                    build()
+                }
             }
         }
     }
@@ -3205,22 +3259,28 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun shrinkImage(uri: Uri): ByteArray? {
+    private fun shrinkImage(uri: Uri, maxBytes: Int = 90_000, maxSideLimit: Int = 1280): ByteArray? {
         val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        var maxSide = 1280
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var maxSide = maxSideLimit
         while (maxSide >= 320) {
             var sample = 1
             while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-            var quality = 85
+            var quality = 88
             while (quality >= 35) {
                 val out = java.io.ByteArrayOutputStream()
                 bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                if (out.size() <= 90_000) return out.toByteArray()
-                quality -= 10
+                if (out.size() <= maxBytes) {
+                    val result = out.toByteArray()
+                    bmp.recycle()
+                    return result
+                }
+                quality -= 8
             }
+            bmp.recycle()
             maxSide = maxSide * 3 / 4
         }
         return null
@@ -3888,5 +3948,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         const val REQUEST_PICK_IMAGE = 41
         const val REQUEST_PICK_PROFILE_IMAGE = 43
         const val REQUEST_PICK_PROFILE_MUSIC = 44
+        const val REQUEST_PICK_PROFILE_COVER = 45
     }
 }
