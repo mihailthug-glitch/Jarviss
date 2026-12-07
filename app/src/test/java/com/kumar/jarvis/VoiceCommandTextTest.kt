@@ -65,6 +65,8 @@ class VoiceCommandTextTest {
         assertTrue(VoiceCommandText.isStopCommand("Кумар, стоп!"))
         assertTrue(VoiceCommandText.isStopCommand("хватит"))
         assertTrue(VoiceCommandText.isStopCommand("Кумер, остановись"))
+        assertTrue(VoiceCommandText.isStopCommand("Комар, стоп"))
+        assertTrue(VoiceCommandText.isStopCommand("Камар, хватит"))
         assertFalse(VoiceCommandText.isStopCommand("останови музыку"))
     }
 }
