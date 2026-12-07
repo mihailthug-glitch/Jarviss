@@ -7,14 +7,19 @@ import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Проверка новой версии в GitHub Releases (build-signed-N). Номер сборки приложения = versionCode. */
+/** Проверка новой версии в GitHub Releases (build-signed-N). Сравниваем номер build из versionName. */
 object Updater {
     const val REPO = "mihailthug-glitch/Jarviss"
     data class Info(val build: Int, val apkUrl: String, val pageUrl: String, val notes: String)
 
+    internal fun releaseBuildNumber(versionName: String?, versionCode: Int): Int =
+        Regex("^build-(\\d+)$").find(versionName.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+            ?: versionCode
+
     fun currentBuild(ctx: Context): Int = try {
         val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
-        if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt() else @Suppress("DEPRECATION") pi.versionCode
+        val code = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt() else @Suppress("DEPRECATION") pi.versionCode
+        releaseBuildNumber(pi.versionName, code)
     } catch (_: Exception) { 0 }
 
     /** cb вызывается в главном потоке: (новая версия или null, текст ошибки или null). */
