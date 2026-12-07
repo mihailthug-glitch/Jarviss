@@ -15,6 +15,8 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.exp
+import kotlin.math.log10
+import kotlin.math.sqrt
 
 /**
  * On-device Heed LiteRT detector. The small TFLite model is bundled in the APK
@@ -23,7 +25,8 @@ import kotlin.math.exp
 internal class KumarHeedEngine(
     private val context: Context,
     private val onDetected: (Float) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val onDiagnostic: (micDb: Float, maxScore: Float, threshold: Float, energyPassed: Boolean) -> Unit
 ) : Closeable {
     private val active = AtomicBoolean(false)
     @Volatile private var recorder: AudioRecord? = null
@@ -38,8 +41,8 @@ internal class KumarHeedEngine(
     @Volatile private var output: Any? = null
 
     @Synchronized
-    fun start() {
-        if (active.get()) return
+    fun start(): Boolean {
+        if (active.get()) return true
         try {
             val model = installModel(context)
             val metadata = File(model.parentFile, "wake.json")
@@ -119,10 +122,12 @@ internal class KumarHeedEngine(
                 isDaemon = true
                 start()
             }
+            return true
         } catch (e: Throwable) {
             active.set(false)
             releaseResources()
             onError(e.message ?: e.javaClass.simpleName)
+            return false
         }
     }
 
@@ -130,36 +135,60 @@ internal class KumarHeedEngine(
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val pcm = ShortArray(CHUNK_SAMPLES)
         var above = 0
+        var diagnosticWindowAt = android.os.SystemClock.elapsedRealtime()
+        var maxMicDb = -180f
+        var maxScore = 0f
+        var energyPassed = false
         try {
             while (active.get()) {
                 val count = audio.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
                 if (count > 0) {
+                    // Only calculate levels. Raw audio is never stored, logged, or transmitted.
+                    var squareSum = 0.0
+                    for (i in 0 until count) {
+                        val sample = pcm[i].toDouble() / 32768.0
+                        squareSum += sample * sample
+                    }
+                    val rms = sqrt(squareSum / count)
+                    val micDb = if (rms < 1e-9) -180.0 else 20.0 * log10(rms)
+                    if (micDb > maxMicDb) maxMicDb = micDb.toFloat()
+
                     val processor = preprocessor ?: break
                     processor.ingest(pcm, count)
-                    if (!processor.energyPasses()) {
+                    energyPassed = processor.energyPasses()
+                    if (!energyPassed) {
                         above = 0
-                        continue
+                    } else {
+                        val features = processor.features()
+                        for (mel in 0 until 40) {
+                            System.arraycopy(features, mel * 101, input[0][mel], 0, 101)
+                        }
+                        val currentInterpreter = interpreter ?: break
+                        val currentOutput = output ?: break
+                        currentInterpreter.run(input, currentOutput)
+                        val logit = when (currentOutput) {
+                            is FloatArray -> currentOutput[0]
+                            is Array<*> -> (currentOutput[0] as FloatArray)[0]
+                            else -> throw IllegalStateException("Неизвестный контейнер выхода Heed")
+                        }
+                        val probability = (1.0 / (1.0 + exp(-logit.toDouble()))).toFloat()
+                        if (probability > maxScore) maxScore = probability
+                        if (probability > threshold) above++ else above = 0
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (above >= consecutiveFrames && now - lastTriggerAt >= refractoryMs) {
+                            lastTriggerAt = now
+                            active.set(false)
+                            onDetected(probability)
+                            break
+                        }
                     }
-                    val features = processor.features()
-                    for (mel in 0 until 40) {
-                        System.arraycopy(features, mel * 101, input[0][mel], 0, 101)
-                    }
-                    val currentInterpreter = interpreter ?: break
-                    val currentOutput = output ?: break
-                    currentInterpreter.run(input, currentOutput)
-                    val logit = when (currentOutput) {
-                        is FloatArray -> currentOutput[0]
-                        is Array<*> -> (currentOutput[0] as FloatArray)[0]
-                        else -> throw IllegalStateException("Неизвестный контейнер выхода Heed")
-                    }
-                    val probability = (1.0 / (1.0 + exp(-logit.toDouble()))).toFloat()
-                    if (probability > threshold) above++ else above = 0
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    if (above >= consecutiveFrames && now - lastTriggerAt >= refractoryMs) {
-                        lastTriggerAt = now
-                        active.set(false)
-                        onDetected(probability)
-                        break
+
+                    val diagnosticNow = android.os.SystemClock.elapsedRealtime()
+                    if (diagnosticNow - diagnosticWindowAt >= 1_000L) {
+                        onDiagnostic(maxMicDb, maxScore, threshold, energyPassed)
+                        diagnosticWindowAt = diagnosticNow
+                        maxMicDb = -180f
+                        maxScore = 0f
                     }
                 } else if (count == AudioRecord.ERROR_DEAD_OBJECT || count == AudioRecord.ERROR_INVALID_OPERATION) {
                     throw IllegalStateException("AudioRecord завершил запись (код $count)")
