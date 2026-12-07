@@ -1141,7 +1141,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (generation != taskGeneration) return@execute
                     Bus.log("⏱ сервер ответил за ${SystemClock.elapsedRealtime() - t0} мс")
                     if (response.optBoolean("ai_failed", false)) {
-                        aiFallback(command)
+                        aiFallback(command, generation)
                         return@execute
                     }
                     val phrase = response.optString("say")
