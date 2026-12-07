@@ -520,7 +520,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     Bus.log("Услышал «Кумар» по локальной ASR: «" + transcript + "». Жду команду.")
                     Bubble.setState(Bubble.State.LISTENING)
                     AssistantCard.listening(this)
-                    listen()
+                    val commandAfterWake = VoiceCommandText.commandAfterWake(transcript)
+                    if (!commandAfterWake.isNullOrBlank()) {
+                        Bus.log("Команда уже распознана локально: " + commandAfterWake)
+                        handle(listOf(transcript))
+                    } else {
+                        listen()
+                    }
                 }
             },
             onError = { error ->
