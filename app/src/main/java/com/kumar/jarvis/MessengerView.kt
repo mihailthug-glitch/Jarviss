@@ -2648,7 +2648,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        actions.addView(profileAction("▧  Обложка") { pickProfileCover() },
+        actions.addView(profileAction("📷  Выбрать фото") { pickProfileCover() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
         actions.addView(profileAction("✎  Изменить", true) { showEditProfile(user) },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(3); rightMargin = dp(3) })
