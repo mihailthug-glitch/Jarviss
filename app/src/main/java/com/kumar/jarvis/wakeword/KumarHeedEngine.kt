@@ -35,7 +35,7 @@ internal class KumarHeedEngine(
     private var refractoryMs = 700L
     @Volatile private var lastTriggerAt = 0L
     private val input = Array(1) { Array(40) { FloatArray(101) } }
-    private val output = Array(1) { FloatArray(1) }
+    @Volatile private var output: Any? = null
 
     @Synchronized
     fun start() {
@@ -62,6 +62,17 @@ internal class KumarHeedEngine(
                 require(inputTensor.dataType() == DataType.FLOAT32) { "Вход Heed должен быть FLOAT32" }
                 require(outputTensor.dataType() == DataType.FLOAT32) { "Выход Heed должен быть FLOAT32" }
                 require(outputTensor.numElements() == 1) { "Ожидается один logit на выходе Heed" }
+                // The bundled Heed model exports a rank-1 [1] output, while some
+                // compatible exports use [1, 1]. TFLite requires the Java output
+                // container to match the tensor rank exactly.
+                val outputShape = outputTensor.shape()
+                output = when (outputShape.size) {
+                    1 -> FloatArray(outputShape[0])
+                    2 -> Array(outputShape[0]) { FloatArray(outputShape[1]) }
+                    else -> throw IllegalArgumentException(
+                        "Неподдерживаемая форма выхода Heed: ${outputShape.contentToString()}"
+                    )
+                }
             } catch (e: Throwable) {
                 tflite.close()
                 throw e
@@ -134,8 +145,13 @@ internal class KumarHeedEngine(
                         System.arraycopy(features, mel * 101, input[0][mel], 0, 101)
                     }
                     val currentInterpreter = interpreter ?: break
-                    currentInterpreter.run(input, output)
-                    val logit = output[0][0]
+                    val currentOutput = output ?: break
+                    currentInterpreter.run(input, currentOutput)
+                    val logit = when (currentOutput) {
+                        is FloatArray -> currentOutput[0]
+                        is Array<*> -> (currentOutput[0] as FloatArray)[0]
+                        else -> throw IllegalStateException("Неизвестный контейнер выхода Heed")
+                    }
                     val probability = (1.0 / (1.0 + exp(-logit.toDouble()))).toFloat()
                     if (probability > threshold) above++ else above = 0
                     val now = android.os.SystemClock.elapsedRealtime()
