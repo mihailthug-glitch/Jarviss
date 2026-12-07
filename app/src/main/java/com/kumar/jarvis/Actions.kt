@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.Settings
 import android.view.KeyEvent
 import android.os.Handler
 import android.os.Looper
@@ -55,6 +56,11 @@ object Actions {
         "alarm" -> "Ставлю будильник на %d:%02d".format(a.optInt("hour"), a.optInt("minute"))
         "timer" -> "Запускаю таймер на ${a.optInt("seconds", 60)} сек"
         "media" -> "Управляю музыкой: ${a.optString("command", "play_pause")}"
+        "play_music" -> "Ищу трек «${a.optString("query")}»"
+        "settings_panel" -> "Открываю настройки: ${a.optString("target")}"
+        "app_info" -> "Открываю настройки приложения «${a.optString("name")}»"
+        "maps_search" -> "Ищу на карте: ${a.optString("query")}"
+        "share_text" -> "Открываю меню отправки текста"
         "volume" -> if (a.has("percent")) "Громкость: ${a.optInt("percent")}%" else if (a.has("delta")) "Меняю громкость на ${a.optInt("delta")}%" else "Меняю громкость"
         "flashlight" -> if (a.optBoolean("on", true)) "Включаю фонарик" else "Выключаю фонарик"
         "lock_screen" -> "Блокирую экран"
@@ -62,6 +68,8 @@ object Actions {
         "open_url" -> "Открываю ссылку"
         "search" -> "Ищу: ${a.optString("query")}"
         "click" -> "Нажимаю «${a.optString("text")}»"
+        "long_press" -> "Удерживаю «${a.optString("text")}»"
+        "swipe" -> "Свайп: ${a.optString("dir")}"
         "type" -> "Ввожу текст"
         "enter" -> "Нажимаю Enter"
         "scroll" -> if (a.optString("dir") == "up") "Листаю вверх" else "Листаю вниз"
@@ -110,6 +118,11 @@ object Actions {
                 (!a.has("label") || a.optString("label").length <= 100)
             "timer" -> isNumber(a, "seconds") && a.optLong("seconds") in 1L..86400L
             "media" -> a.optString("command", "play_pause") in setOf("play", "pause", "play_pause", "next", "previous")
+            "play_music" -> hasText(a, "query", 200) && (!a.has("app") || a.optString("app").length <= 40)
+            "settings_panel" -> a.optString("target") in setOf("internet", "wifi", "bluetooth", "nfc", "volume", "display", "location", "battery", "privacy", "security", "sound", "apps")
+            "app_info" -> hasText(a, "name", 80)
+            "maps_search" -> hasText(a, "query", 200)
+            "share_text" -> hasText(a, "text", 2000) && (!a.has("subject") || a.optString("subject").length <= 120)
             "volume" -> when {
                 a.has("percent") -> isNumber(a, "percent") && a.optInt("percent") in 0..100
                 a.has("delta") -> isNumber(a, "delta") && a.optInt("delta") in -100..100
@@ -122,7 +135,8 @@ object Actions {
                 uri.scheme == "https" && !uri.host.isNullOrBlank() && a.optString("url").length <= 2048
             } catch (_: Exception) { false }
             "search" -> hasText(a, "query", 200)
-            "click" -> hasText(a, "text", 100)
+            "click", "long_press" -> hasText(a, "text", 100)
+            "swipe" -> a.optString("dir") in setOf("up", "down", "left", "right")
             "type" -> hasText(a, "text", 1000)
             "scroll" -> a.optString("dir") in setOf("up", "down")
             "wait" -> isNumber(a, "ms") && a.optLong("ms") in 100L..5000L
@@ -166,6 +180,11 @@ object Actions {
                     launch(ctx, i); "таймер запущен"
                 }
                 "media" -> media(ctx, a.optString("command", "play_pause"))
+                "play_music" -> playMusic(ctx, a.optString("query"), a.optString("app"))
+                "settings_panel" -> settingsPanel(ctx, a.optString("target"))
+                "app_info" -> appInfo(ctx, a.optString("name"))
+                "maps_search" -> mapsSearch(ctx, a.optString("query"))
+                "share_text" -> shareText(ctx, a.optString("text"), a.optString("subject"))
                 "flashlight" -> flashlight(ctx, a.optBoolean("on", true))
                 "volume" -> volume(ctx, a)
                 "lock_screen" -> needA11y { if (android.os.Build.VERSION.SDK_INT >= 28) it.global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) else false }
@@ -188,6 +207,8 @@ object Actions {
                     launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$q"))); "поиск открыт"
                 }
                 "click" -> needA11y { it.click(a.optString("text")) }
+                "long_press" -> needA11y { it.longPress(a.optString("text")) }
+                "swipe" -> needA11y { it.swipe(a.optString("dir")) }
                 "type" -> needA11y { it.typeText(a.optString("text")) }
                 "enter" -> needA11y { it.enter() }
                 "scroll" -> needA11y { it.scroll(a.optString("dir") != "up") }
@@ -199,6 +220,73 @@ object Actions {
                 else -> "неизвестное действие: $type"
             }
         } catch (e: Exception) { "ошибка $type: ${e.message ?: "неизвестная ошибка"}" }
+    }
+
+    private fun playMusic(ctx: Context, query: String, appRaw: String): String {
+        val encoded = Uri.encode(query)
+        val app = normalize(appRaw)
+        val target = when (app) {
+            "spotify", "спотифай" -> "com.spotify.music" to "https://open.spotify.com/search/$encoded"
+            "soundcloud", "саундклауд" -> "com.soundcloud.android" to "https://soundcloud.com/search?q=$encoded"
+            "youtube music", "ютуб музыка", "ютуб мьюзик" -> "com.google.android.apps.youtube.music" to "https://music.youtube.com/search?q=$encoded"
+            "yandex music", "яндекс музыка" -> "ru.yandex.music" to "https://music.yandex.ru/search?text=$encoded"
+            "youtube", "ютуб" -> "com.google.android.youtube" to "https://www.youtube.com/results?search_query=$encoded"
+            else -> {
+                val music = "com.google.android.apps.youtube.music"
+                if (ctx.packageManager.getLaunchIntentForPackage(music) != null) music to "https://music.youtube.com/search?q=$encoded"
+                else "com.google.android.youtube" to "https://www.youtube.com/results?search_query=$encoded"
+            }
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target.second))
+        if (ctx.packageManager.getLaunchIntentForPackage(target.first) != null) intent.setPackage(target.first)
+        launch(ctx, intent)
+        return "открыл поиск «$query». Выбери подходящий трек."
+    }
+
+    private fun settingsPanel(ctx: Context, target: String): String {
+        val action = when (target) {
+            "internet" -> if (android.os.Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIRELESS_SETTINGS
+            "wifi" -> if (android.os.Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS
+            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "nfc" -> if (android.os.Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_NFC else Settings.ACTION_NFC_SETTINGS
+            "volume" -> if (android.os.Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_VOLUME else Settings.ACTION_SOUND_SETTINGS
+            "display" -> Settings.ACTION_DISPLAY_SETTINGS
+            "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "privacy" -> Settings.ACTION_PRIVACY_SETTINGS
+            "security" -> Settings.ACTION_SECURITY_SETTINGS
+            "sound" -> Settings.ACTION_SOUND_SETTINGS
+            "apps" -> Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS
+            else -> return "неизвестный раздел настроек"
+        }
+        launch(ctx, Intent(action))
+        return "открыл настройки: $target"
+    }
+
+    private fun appInfo(ctx: Context, name: String): String {
+        val found = findApp(ctx, name) ?: return "не нашёл приложение «$name»"
+        val pkg = found.activityInfo.packageName
+        launch(ctx, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+        return "открыл настройки приложения ${found.loadLabel(ctx.packageManager)}"
+    }
+
+    private fun mapsSearch(ctx: Context, query: String): String {
+        val uri = Uri.parse("geo:0,0?q=${Uri.encode(query)}")
+        val intent = Intent(Intent.ACTION_VIEW, uri)
+        val maps = "com.google.android.apps.maps"
+        if (ctx.packageManager.getLaunchIntentForPackage(maps) != null) intent.setPackage(maps)
+        launch(ctx, intent)
+        return "открыл поиск на карте: $query"
+    }
+
+    private fun shareText(ctx: Context, text: String, subject: String): String {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+        }
+        launch(ctx, Intent.createChooser(send, "Поделиться через"))
+        return "открыл меню «Поделиться». Выбери приложение и сам подтверди отправку."
     }
 
     private fun needA11y(block: (KumarAccessibility) -> Boolean): String {
