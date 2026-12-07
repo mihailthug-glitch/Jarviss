@@ -1,6 +1,7 @@
 package com.kumar.jarvis
 
-import com.kumar.jarvis.wakeword.KumarHeedEngine
+import com.kumar.jarvis.wakeword.KumarSherpaWakeEngine
+
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -62,7 +63,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
     }
     private var rec: SpeechRecognizer? = null
-    private var wakeEngine: KumarHeedEngine? = null
+    private var wakeEngine: KumarSherpaWakeEngine? = null
     @Volatile private var wakeCommandPending = false
     @Volatile private var wakeEngineFailed = false
     private var wakeRetryPending = false
@@ -471,20 +472,44 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", true)
-    private fun wakeModelFile() = KumarHeedEngine.installModel(this)
-    private fun wakeWordAvailable(): Boolean = alwaysListen() && !wakeEngineFailed &&
-        runCatching { wakeModelFile().isFile }.getOrDefault(false)
+
+    /** Модель Sherpa загружается один раз при первом запуске; ожидание всегда локальное. */
+    private fun wakeWordAvailable(): Boolean = alwaysListen() && !wakeEngineFailed
 
     private fun keepListening(): Boolean =
         if (wakeWordAvailable() && !wakeCommandPending) running && !speaking && !busy
         else wakeCommandPending || (screenInteractive && (alwaysListen() || (awaiting && SystemClock.elapsedRealtime() < awaitingUntil)))
 
-    /** Start local-only 16 kHz wake detection. AudioRecord is released before SpeechRecognizer starts. */
+    /** Continuous local Sherpa-ONNX recognition. SpeechRecognizer starts only after the wake phrase is detected. */
     private fun startWakeWordDetection() {
         if (!running || !wakeWordAvailable() || speaking || busy || listening || wakeEngine != null) return
-        val engine = KumarHeedEngine(
+
+        val engine = KumarSherpaWakeEngine(
             context = this,
-            onDetected = { score ->
+            onReady = {
+                main.post {
+                    if (wakeEngine != null && running) {
+                        Bus.log("Локальная Sherpa-ONNX ASR активна. Русская потоковая модель работает на устройстве.")
+                    }
+                }
+            },
+            onProgress = { file, percent ->
+                if (percent == 0 || percent == 100 || percent % 25 == 0) {
+                    main.post {
+                        if (wakeEngine != null && running) {
+                            Bus.log("Модель распознавания " + file + ": " + percent + "%")
+                        }
+                    }
+                }
+            },
+            onTranscript = { transcript ->
+                main.post {
+                    if (wakeEngine != null && running) {
+                        Bus.log("Sherpa распознал: «" + transcript + "»")
+                    }
+                }
+            },
+            onDetected = { transcript ->
                 main.post {
                     if (wakeEngine == null || !running) return@post
                     stopWakeWordDetection()
@@ -492,10 +517,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     awaiting = true
                     retriedOnce = false
                     awaitingUntil = SystemClock.elapsedRealtime() + 8000L
-                    Bus.log("Услышал «Кумар» (локально, score %.2f). Жду команду.".format(java.util.Locale.US, score))
+                    Bus.log("Услышал «Кумар» по локальной ASR: «" + transcript + "». Жду команду.")
                     Bubble.setState(Bubble.State.LISTENING)
                     AssistantCard.listening(this)
-                    listen()
+                    val commandAfterWake = VoiceCommandText.commandAfterWake(transcript)
+                    if (!commandAfterWake.isNullOrBlank()) {
+                        Bus.log("Команда уже распознана локально: " + commandAfterWake)
+                        handle(listOf(transcript))
+                    } else {
+                        listen()
+                    }
                 }
             },
             onError = { error ->
@@ -505,30 +536,21 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     wakeEngineFailed = true
                     val retryDelay = (5_000L shl wakeRetryCount.coerceAtMost(3)).coerceAtMost(60_000L)
                     wakeRetryCount = (wakeRetryCount + 1).coerceAtMost(4)
-                    Bus.log("Локальный Heed не запустился: $error. Android-распознавание в фоне НЕ включаю, чтобы не было писка. Повтор через ${retryDelay / 1000} сек.")
-                    AssistantCard.error(this@JarvisService, "Локальный микрофонный детектор временно недоступен. Повторная попытка через ${retryDelay / 1000} сек.")
-                    scheduleWakeWordRetry(retryDelay)
-                }
-            },
-            onDiagnostic = { micDb, maxScore, threshold, energyPassed ->
-                main.post {
-                    if (wakeEngine == null || !running) return@post
-                    Bus.log(
-                        "Heed диагностика: микрофон %.0f dBFS | score %.3f / порог %.3f | аудио %s".format(
-                            java.util.Locale.US,
-                            micDb,
-                            maxScore,
-                            threshold,
-                            if (energyPassed) "проходит" else "тихо"
-                        )
+                    Bus.log("Локальная Sherpa-ONNX ASR не запустилась: " + error +
+                        ". Фоновый Android SpeechRecognizer не включаю. Повтор через " +
+                        (retryDelay / 1000) + " сек.")
+                    AssistantCard.error(
+                        this@JarvisService,
+                        "Локальный распознаватель временно недоступен. Повтор через " +
+                            (retryDelay / 1000) + " сек."
                     )
+                    scheduleWakeWordRetry(retryDelay)
                 }
             }
         )
         wakeEngine = engine
-        if (engine.start()) {
-            Bus.log("Локальный Heed-детектор «Кумар» запущен. Микрофон обрабатывается на устройстве.")
-        }
+        Bus.log("Запускаю локальную русскую модель Sherpa-ONNX. При первом запуске скачается примерно 28 МБ.")
+        engine.start()
     }
 
     private fun stopWakeWordDetection() {
@@ -571,7 +593,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 Bus.log("Экран выключен: продолжаю ждать «Кумар» локально.")
                 startWakeWordDetection()
             } else {
-                Bus.log("Экран выключен: жду восстановления локального Heed. Системный распознаватель не запускаю.")
+                Bus.log("Экран выключен: жду восстановления локального Sherpa-ONNX. Системный распознаватель не запускаю.")
                 scheduleWakeWordRetry(5000L)
             }
         } else {
@@ -736,8 +758,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         running = true
         wakeEngineFailed = false
         wakeCommandPending = false
-        if (alwaysListen() && !runCatching { wakeModelFile().isFile }.getOrDefault(false)) {
-            Bus.log("Модель локальной активации «Кумар» пока недоступна. Буду повторять установку Heed без запуска системного распознавателя.")
+        if (alwaysListen()) {
+            Bus.log("Локальная русская модель Sherpa проверится и при необходимости скачается при запуске детектора.")
         }
         Bus.log("Кумар запущен. Привет! Я на связи.")
         audioMon = AudioDeviceMonitor(this).also { it.start() }
@@ -856,7 +878,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 startWakeWordDetection()
             } else if (!wakeRetryPending) {
                 wakeEngineFailed = true
-                Bus.log("Локальный Heed пока недоступен. Не запускаю циклическое Android-распознавание; повторяю попытку.")
+                Bus.log("Локальный Sherpa-ONNX пока недоступен. Не запускаю циклическое Android-распознавание; повторяю попытку.")
                 scheduleWakeWordRetry(5000L)
             }
             return
