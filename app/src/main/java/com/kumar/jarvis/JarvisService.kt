@@ -65,6 +65,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var wakeEngine: KumarHeedEngine? = null
     @Volatile private var wakeCommandPending = false
     @Volatile private var wakeEngineFailed = false
+    private var wakeRetryPending = false
+    private var wakeRetryCount = 0
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speaking = false
@@ -242,10 +244,19 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
 
         // Piper is preferred and runs entirely on this phone after its one-time model download.
-        if (!LocalPiperTts.isModelInstalled(this)) {
-            Bus.log("Первый запуск: загружаю русский голос Piper (нужен интернет, один раз).")
+        val needsDownload = !LocalPiperTts.isModelInstalled(this)
+        if (needsDownload) {
+            Bus.log("Первый запуск: загружаю русский голос Piper. Прогресс виден в уведомлении Кумара.")
+            updateVoiceDownloadNotification(0)
         }
-        LocalPiperTts.synthesize(this, text) { file, error ->
+        LocalPiperTts.synthesize(
+            this,
+            text,
+            onProgress = { percent ->
+                if (needsDownload && gen == speakGen && running) updateVoiceDownloadNotification(percent)
+            }
+        ) { file, error ->
+            if (needsDownload && running) updateVoiceDownloadNotification(null)
             if (gen != speakGen || !running) return@synthesize
             if (file != null) {
                 Bus.log("Локальный голос Piper готов")
@@ -492,13 +503,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (wakeEngine == null) return@post
                     stopWakeWordDetection()
                     wakeEngineFailed = true
-                    Bus.log("Локальный Heed wake word остановлен: $error. Перехожу на прежний режим распознавания.")
-                    if (screenInteractive && running) {
-                        wakeCommandPending = true
-                        awaiting = true
-                        awaitingUntil = SystemClock.elapsedRealtime() + 8000L
-                        listen()
-                    }
+                    val retryDelay = (5_000L shl wakeRetryCount.coerceAtMost(3)).coerceAtMost(60_000L)
+                    wakeRetryCount = (wakeRetryCount + 1).coerceAtMost(4)
+                    Bus.log("Локальный Heed не запустился: $error. Android-распознавание в фоне НЕ включаю, чтобы не было писка. Повтор через ${retryDelay / 1000} сек.")
+                    AssistantCard.error(this@JarvisService, "Локальный микрофонный детектор временно недоступен. Повторная попытка через ${retryDelay / 1000} сек.")
+                    scheduleWakeWordRetry(retryDelay)
                 }
             }
         )
@@ -511,6 +520,18 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         val engine = wakeEngine ?: return
         wakeEngine = null
         engine.close()
+    }
+
+    /** In always-listen mode we never fall back to Android's periodic SpeechRecognizer polling. */
+    private fun scheduleWakeWordRetry(delayMs: Long) {
+        if (!running || !alwaysListen() || wakeRetryPending) return
+        wakeRetryPending = true
+        main.postDelayed({
+            wakeRetryPending = false
+            if (!running || !alwaysListen()) return@postDelayed
+            wakeEngineFailed = false
+            listen()
+        }, delayMs)
     }
 
     /** In wake-word mode the lightweight local detector, not SpeechRecognizer, owns the mic while idle. */
@@ -530,9 +551,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         wakeCommandPending = false
         unmuteBeeps()
         Bubble.setState(idleState())
-        if (running && wakeWordAvailable()) {
-            Bus.log("Экран выключен: продолжаю ждать «Кумар» локально.")
-            startWakeWordDetection()
+        if (running && alwaysListen()) {
+            if (wakeWordAvailable()) {
+                Bus.log("Экран выключен: продолжаю ждать «Кумар» локально.")
+                startWakeWordDetection()
+            } else {
+                Bus.log("Экран выключен: жду восстановления локального Heed. Системный распознаватель не запускаю.")
+                scheduleWakeWordRetry(5000L)
+            }
         } else {
             Bus.log("Экономия батареи: распознавание при выключенном экране приостановлено.")
         }
@@ -540,9 +566,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun resumeVoiceForScreenOn() {
         screenInteractive = true
-        if (running && alwaysListen()) {
-            if (wakeWordAvailable()) startWakeWordDetection() else scheduleListen(1200L)
-        }
+        if (running && alwaysListen()) listen()
     }
 
     /** Глушим писк распознавателя (старт/конец прослушивания), но не трогаем звук, если играет музыка. */
@@ -697,8 +721,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         running = true
         wakeEngineFailed = false
         wakeCommandPending = false
-        if (alwaysListen() && !wakeModelFile().isFile) {
-            Bus.log("Модель «Кумар» ещё не установлена. Пока работает прежнее голосовое распознавание при включённом экране.")
+        if (alwaysListen() && !runCatching { wakeModelFile().isFile }.getOrDefault(false)) {
+            Bus.log("Модель локальной активации «Кумар» пока недоступна. Буду повторять установку Heed без запуска системного распознавателя.")
         }
         Bus.log("Кумар запущен. Привет! Я на связи.")
         audioMon = AudioDeviceMonitor(this).also { it.start() }
@@ -706,9 +730,49 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         Bubble.setState(Bubble.State.ARMED)
         Hud.show(this)
         Brain.warmUp(this)
+        if (neuralOn() && !LocalPiperTts.isModelInstalled(this)) {
+            Bus.log("Первый запуск: устанавливаю русский голос Дмитрий. Прогресс загрузки будет в уведомлении Кумара.")
+            updateVoiceDownloadNotification(0)
+            LocalPiperTts.prepare(
+                this,
+                onProgress = { percent -> if (running) updateVoiceDownloadNotification(percent) }
+            ) { ok, error ->
+                if (running) {
+                    updateVoiceDownloadNotification(null)
+                    if (ok) Bus.log("Русский голос Дмитрий установлен. Теперь озвучка работает офлайн.")
+                    else Bus.log("Не удалось установить голос Piper: $error. При первой речи попробую ещё раз.")
+                }
+            }
+        }
         Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
         main.post { listen() }
         return true
+    }
+
+    private fun updateVoiceDownloadNotification(percent: Int?) {
+        if (!running) return
+        val nm = getSystemService(NotificationManager::class.java)
+        val stop = PendingIntent.getService(
+            this, 0, Intent(this, JarvisService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val listenNow = PendingIntent.getService(
+            this, 1, Intent(this, JarvisService::class.java).setAction(ACTION_LISTEN),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val downloading = percent != null
+        val builder = Notification.Builder(this, "kumar")
+            .setContentTitle(if (downloading) "Загрузка голоса Кумара" else "Кумар слушает")
+            .setContentText(
+                if (downloading) "Русский голос Дмитрий · ${percent!!.coerceIn(0, 100)}%"
+                else if (alwaysListen()) "Скажи «Кумар» и команду" else "Нажми «Говорить» и скажи команду"
+            )
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_btn_speak_now, "Говорить", listenNow).build())
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_pause, "Стоп", stop).build())
+            .setOngoing(true)
+        if (downloading) builder.setProgress(100, percent!!.coerceIn(0, 100), false)
+        nm.notify(1, builder.build())
     }
 
     private fun startInForeground() {
@@ -772,8 +836,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun listen() {
         if (!running || speaking || busy || listening) return
-        if (wakeWordAvailable() && !wakeCommandPending) {
-            startWakeWordDetection()
+        if (alwaysListen() && !wakeCommandPending) {
+            if (wakeWordAvailable()) {
+                startWakeWordDetection()
+            } else if (!wakeRetryPending) {
+                wakeEngineFailed = true
+                Bus.log("Локальный Heed пока недоступен. Не запускаю циклическое Android-распознавание; повторяю попытку.")
+                scheduleWakeWordRetry(5000L)
+            }
             return
         }
         if (!keepListening()) return
