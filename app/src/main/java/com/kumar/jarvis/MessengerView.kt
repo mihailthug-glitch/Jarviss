@@ -3575,6 +3575,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     layoutParams = LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
                 }
             }
+            "file" -> {
+                val media = msg.optJSONObject("media") ?: return null
+                if (!media.optString("mime").lowercase().startsWith("video/")) return null
+                return tv("▶  Видео · " + media.optString("name").ifBlank { "Открыть" }, 13f,
+                    if (mine) pal.onAccent else pal.accent, true).apply {
+                    setPadding(0, dp(7), dp(8), dp(4))
+                    setOnClickListener { playVideoAttachment(id, media) }
+                }
+            }
             "voice" -> {
                 val media = msg.optJSONObject("media") ?: return null
                 val secs = media.optInt("duration")
@@ -3654,10 +3663,89 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         return null
     }
 
-    private fun sendMedia(cid: String, type: String, mime: String, bytes: ByteArray, duration: Int) {
+    private fun sendMedia(cid: String, type: String, mime: String, bytes: ByteArray, duration: Int, name: String = "") {
         val media = JSONObject().put("mime", mime).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
         if (duration > 0) media.put("duration", duration)
+        if (name.isNotBlank()) media.put("name", name.take(80))
         sendPayload(type, "", media) { }
+    }
+
+    private fun pickVideo() {
+        val act = ctx as? Activity ?: return
+        try {
+            act.startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("video/*"), REQUEST_PICK_VIDEO)
+        } catch (_: Exception) { toast("Не удалось открыть выбор видео.") }
+    }
+
+    /** Sends a short video clip small enough for the chat's encrypted JSON envelope. */
+    fun onVideoPicked(uri: Uri?) {
+        val cid = activeConvId ?: return
+        if (uri == null) return
+        toast("Подготавливаю видео…")
+        io.execute {
+            try {
+                val resolver = ctx.contentResolver
+                val mime = resolver.getType(uri)?.lowercase()?.substringBefore(';').orEmpty()
+                if (mime !in setOf("video/mp4", "video/webm", "video/3gpp")) {
+                    handler.post { toast("Поддерживаются MP4, WebM и 3GP.") }
+                    return@execute
+                }
+                val bytes = java.io.ByteArrayOutputStream()
+                val input = resolver.openInputStream(uri) ?: throw IllegalStateException("Не удалось открыть файл.")
+                input.use { stream ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        if (bytes.size() + count > 450_000) {
+                            handler.post { toast("Для отправки видео должно быть не больше 450 КБ. Выбери короткий клип.") }
+                            return@execute
+                        }
+                        bytes.write(buffer, 0, count)
+                    }
+                }
+                val name = try {
+                    resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else ""
+                    }.orEmpty()
+                } catch (_: Exception) { "" }
+                val payload = bytes.toByteArray()
+                if (payload.isEmpty()) throw IllegalStateException("Видео пустое.")
+                handler.post { sendMedia(cid, "file", mime, payload, 0, name.ifBlank { "video" }) }
+            } catch (e: Exception) {
+                val message = e.message ?: "Не удалось подготовить видео."
+                handler.post { toast(message) }
+            }
+        }
+    }
+
+    private fun playVideoAttachment(id: String, media: JSONObject) {
+        try {
+            val encoded = media.optString("data")
+            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            if (bytes.isEmpty() || bytes.size > 450_000) {
+                toast("Видео недоступно или слишком большое.")
+                return
+            }
+            val mime = media.optString("mime").lowercase()
+            val ext = when (mime) {
+                "video/webm" -> "webm"
+                "video/3gpp" -> "3gp"
+                else -> "mp4"
+            }
+            val file = java.io.File(ctx.cacheDir, "chat_video_$id.$ext")
+            if (!file.exists() || file.length() != bytes.size.toLong()) file.writeBytes(bytes)
+            val player = android.widget.VideoView(ctx).apply {
+                setVideoPath(file.absolutePath)
+                layoutParams = LinearLayout.LayoutParams(-1, dp(250))
+            }
+            val dlg = GlassDialog.Builder(ctx).setTitle(media.optString("name").ifBlank { "Видео из чата" })
+                .setView(player).setNegativeButton("Закрыть").create()
+            dlg.setOnDismissListener { try { player.stopPlayback() } catch (_: Exception) {} }
+            dlg.show()
+            player.setOnPreparedListener { it.start() }
+            player.setOnErrorListener { _, _, _ -> toast("Этот видеоформат не поддерживается."); true }
+        } catch (_: Exception) { toast("Не удалось открыть видео.") }
     }
 
     /** Tap to start recording, tap again to stop and send (max 30 s). */
@@ -3880,11 +3968,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showAttachMenu() {
-        val items = mutableListOf("📷  Фото", "📍  Геопозиция", "😀  Стикеры")
+        val items = mutableListOf("📷  Фото", "🎬  Видео", "📍  Геопозиция", "😀  Стикеры")
         if (activeConversation?.optString("type") == "group") items += "📊  Опрос"
         dialog().bottom().setItems(items.toTypedArray()) { _, which ->
             when (items[which].substring(3).trim()) {
                 "Фото" -> pickImage()
+                "Видео" -> pickVideo()
                 "Геопозиция" -> shareLocation()
                 "Стикеры" -> showStickers()
                 "Опрос" -> showPollCreator()
@@ -4317,5 +4406,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         const val REQUEST_PICK_PROFILE_IMAGE = 43
         const val REQUEST_PICK_PROFILE_MUSIC = 44
         const val REQUEST_PICK_PROFILE_COVER = 45
+        const val REQUEST_PICK_VIDEO = 46
     }
 }
