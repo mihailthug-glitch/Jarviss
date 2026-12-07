@@ -511,7 +511,20 @@ class MainActivity : Activity() {
             Glass.pressable(this)
         }
         val tabAi = tab(R.drawable.ic_ai, "ИИ Kumar")
-        val tabMsg = tab(R.drawable.ic_chat, "Messenger")
+        val tabMsg = tab(R.drawable.ic_chat, "Messenger").apply {
+            removeAllViews()
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val msgAvatarHost = FrameLayout(this)
+        tabMsg.addView(msgAvatarHost, LinearLayout.LayoutParams(dp(26), dp(26)).apply { rightMargin = dp(7) })
+        val msgLabel = TextView(this).apply {
+            text = "Messenger"
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+        }
+        tabMsg.addView(msgLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val tabWallet = tab(R.drawable.ic_wallet, "Market")
         val tabProfile = tab(R.drawable.ic_person, "Профиль")
         bar.addView(tabAi, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
@@ -537,8 +550,13 @@ class MainActivity : Activity() {
                     cornerRadius = dp(16).toFloat()
                     setColor(if (on) (accent and 0x00FFFFFF) or (0x2A shl 24) else Color.TRANSPARENT)
                 }
-                (t.getChildAt(0) as ImageView).setColorFilter(tint)
-                (t.getChildAt(1) as TextView).setTextColor(tint)
+                if (i == 1) {
+                    // Messenger tab: the first child is the live, clickable account avatar.
+                    (t.getChildAt(1) as TextView).setTextColor(tint)
+                } else {
+                    (t.getChildAt(0) as ImageView).setColorFilter(tint)
+                    (t.getChildAt(1) as TextView).setTextColor(tint)
+                }
             }
         }
         fun select(idx: Int, animate: Boolean) {
@@ -563,7 +581,12 @@ class MainActivity : Activity() {
             window.statusBarColor = if (idx == 0) bg else messenger.palette().bg
         }
         messenger.onOpenProfile = { if (current != 3) select(3, true) }
+        messenger.onOpenMarket = { if (current != 2) select(2, true) }
+        messenger.onOwnProfileUpdated = { messenger.renderOwnAvatar(msgAvatarHost, 22) }
+        messenger.renderOwnAvatar(msgAvatarHost, 22)
+        messenger.ensureOwnProfile()
         market.onOpenProfile = { if (current != 3) select(3, true) }
+        market.onItemsChanged = { messenger.refreshProfileAppearance() }
         openMessengerTab = { if (current != 1) select(1, false) }
         backHandler = {
             if (current == 1) {
@@ -775,6 +798,7 @@ class MainActivity : Activity() {
         }
         if (requestCode == MessengerView.REQUEST_PICK_IMAGE && resultCode == Activity.RESULT_OK) messengerView?.onImagePicked(data?.data)
         if (requestCode == MessengerView.REQUEST_PICK_PROFILE_IMAGE && resultCode == Activity.RESULT_OK) messengerView?.onProfileImagePicked(data?.data)
+        if (requestCode == MessengerView.REQUEST_PICK_PROFILE_COVER && resultCode == Activity.RESULT_OK) messengerView?.onProfileCoverPicked(data?.data)
         if (requestCode == MessengerView.REQUEST_PICK_PROFILE_MUSIC && resultCode == Activity.RESULT_OK) messengerView?.onProfileMusicPicked(data?.data)
     }
 

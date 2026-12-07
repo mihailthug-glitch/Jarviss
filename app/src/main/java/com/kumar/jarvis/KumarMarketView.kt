@@ -45,6 +45,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Вызывается, когда из «Покупок» нужно открыть профиль. */
     var onOpenProfile: (() -> Unit)? = null
+    var onItemsChanged: (() -> Unit)? = null
 
     init {
         setBackgroundColor(bgColor)
@@ -465,6 +466,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
         api("/jarviss/market", JSONObject().put("action", "buy").put("item_id", item.optString("id")).put("op_id", opId)) { st, j ->
             if (st == 200 && j?.optBoolean("ok") == true) {
                 j.optLong("balance", -1).takeIf { it >= 0 }?.let { balance = it; updatedAt = System.currentTimeMillis() }
+                onItemsChanged?.invoke()
                 GlassDialog.Builder(ctx).setTitle("Покупка выполнена").setMessage("«${item.optString("title")}» теперь в твоих покупках.\nБаланс: ${money(balance ?: 0)}")
                     .setPositiveButton("Мои покупки") { _, _ -> show("inv") }.setNegativeButton("Остаться в магазине") { _, _ -> loadMarket() }.show()
             } else if (st == 0 && attempt < 1) {
@@ -516,7 +518,11 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun equip(id: String, on: Boolean) {
         api("/jarviss/market", JSONObject().put("action", "equip").put("item_id", id).put("on", on)) { st, j ->
-            if (st == 200 && j?.optBoolean("ok") == true) { GlassToast.show(ctx, j.optString("msg")); loadInventory() }
+            if (st == 200 && j?.optBoolean("ok") == true) {
+                GlassToast.show(ctx, j.optString("msg"))
+                onItemsChanged?.invoke()
+                loadInventory()
+            }
             else GlassToast.show(ctx, errorText(st, j), true)
         }
     }
