@@ -214,6 +214,31 @@ class KumarAccessibility : AccessibilityService() {
         return false
     }
 
+    fun longPress(text: String): Boolean {
+        if (rejectProtectedAction()) return false
+        val root = rootInActiveWindow ?: return false
+        val target = root.findAccessibilityNodeInfosByText(text).firstOrNull { it.isVisibleToUser } ?: return false
+        val bounds = Rect()
+        target.getBoundsInScreen(bounds)
+        if (bounds.isEmpty) return false
+        return gesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), null, null, 700)
+    }
+
+    fun swipe(direction: String): Boolean {
+        if (rejectProtectedAction()) return false
+        val m = resources.displayMetrics
+        val cx = m.widthPixels / 2f
+        val cy = m.heightPixels / 2f
+        val (x1, y1, x2, y2) = when (direction) {
+            "up" -> listOf(cx, m.heightPixels * 0.78f, cx, m.heightPixels * 0.28f)
+            "down" -> listOf(cx, m.heightPixels * 0.28f, cx, m.heightPixels * 0.78f)
+            "left" -> listOf(m.widthPixels * 0.82f, cy, m.widthPixels * 0.18f, cy)
+            "right" -> listOf(m.widthPixels * 0.18f, cy, m.widthPixels * 0.82f, cy)
+            else -> return false
+        }
+        return gesture(x1, y1, x2, y2, 350)
+    }
+
     fun scroll(down: Boolean): Boolean {
         if (rejectProtectedAction()) return false
         val m = resources.displayMetrics
