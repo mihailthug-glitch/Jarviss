@@ -24,9 +24,16 @@ internal object AgentLoopGuard {
     /** A protected app must not receive automated UI or global-navigation actions. */
     fun shouldBlockProtectedInteraction(isProtectedWindow: Boolean): Boolean = isProtectedWindow
 
-    /** Continue only after a non-empty batch where every requested action succeeded. */
-    fun shouldContinue(modelRequested: Boolean, actionCount: Int, successfulCount: Int, stopped: Boolean): Boolean =
-        modelRequested && !stopped && actionCount > 0 && successfulCount == actionCount
+    /** Continue after a successful batch, or make a bounded recovery turn after a failed action. */
+    fun shouldContinue(
+        modelRequested: Boolean,
+        actionCount: Int,
+        successfulCount: Int,
+        stopped: Boolean,
+        recoveryRequested: Boolean = false
+    ): Boolean = !stopped && (
+        recoveryRequested || (modelRequested && actionCount > 0 && successfulCount == actionCount)
+    )
 
     /** Describe only whether the sanitized accessibility snapshot changed, never its contents. */
     fun screenObservation(before: String?, after: String?): String = when {
