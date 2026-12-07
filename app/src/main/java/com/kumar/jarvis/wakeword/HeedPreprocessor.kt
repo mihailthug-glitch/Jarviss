@@ -19,6 +19,7 @@ internal class HeedPreprocessor {
         private const val FRAMES = 101
         private const val BINS = 257
         private const val ENERGY_FLOOR = -55.0
+        private val TARGET_PEAK = 10.0.pow(-3.0 / 20.0)
     }
 
     private data class Section(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val a2: Double)
@@ -75,6 +76,7 @@ internal class HeedPreprocessor {
     private var filled = 0
     private var pendingSamples = 0
     private var initialized = false
+    private var peakNormalizeGain = 1.0
     private val hann = DoubleArray(WIN) { 0.5 - 0.5 * cos(2.0 * PI * it / WIN) }
     private val melWeights = buildMelWeights()
     private val fftRe = DoubleArray(FFT)
@@ -109,6 +111,13 @@ internal class HeedPreprocessor {
     }
 
     fun features(): FloatArray {
+        // The Heed training/export contract peak-normalizes each one-second
+        // filtered window to -3 dBFS before log-mel extraction. Without this,
+        // device microphone gain changes the feature distribution dramatically.
+        var peak = 0.0
+        for (sample in audio) peak = max(peak, abs(sample.toDouble()))
+        peakNormalizeGain = if (peak > 1e-9) TARGET_PEAK / peak else 1.0
+
         val advance = min(FRAMES, pendingSamples / HOP)
         pendingSamples -= advance * HOP
         if (!initialized || advance >= FRAMES - 3) {
@@ -145,7 +154,7 @@ internal class HeedPreprocessor {
             else if (idx >= WINDOW) idx = 2 * (WINDOW - 1) - idx
             idx = idx.coerceIn(0, WINDOW - 1)
             val wIndex = n - (FFT - WIN) / 2
-            re[n] = if (wIndex in 0 until WIN) audio[idx] * hann[wIndex] else 0.0
+            re[n] = if (wIndex in 0 until WIN) audio[idx] * peakNormalizeGain * hann[wIndex] else 0.0
             im[n] = 0.0
         }
         fft(re, im)
