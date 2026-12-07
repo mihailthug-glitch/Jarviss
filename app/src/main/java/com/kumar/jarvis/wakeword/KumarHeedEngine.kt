@@ -14,7 +14,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.sqrt
 
@@ -166,12 +165,7 @@ internal class KumarHeedEngine(
                         val currentInterpreter = interpreter ?: break
                         val currentOutput = output ?: break
                         currentInterpreter.run(input, currentOutput)
-                        val logit = when (currentOutput) {
-                            is FloatArray -> currentOutput[0]
-                            is Array<*> -> (currentOutput[0] as FloatArray)[0]
-                            else -> throw IllegalStateException("Неизвестный контейнер выхода Heed")
-                        }
-                        val probability = (1.0 / (1.0 + exp(-logit.toDouble()))).toFloat()
+                        val probability = HeedScore.probability(currentOutput)
                         if (probability > maxScore) maxScore = probability
                         if (probability > threshold) above++ else above = 0
                         val now = android.os.SystemClock.elapsedRealtime()
@@ -270,4 +264,17 @@ internal class KumarHeedEngine(
             return digest.digest().joinToString("") { "%02x".format(it) }
         }
     }
+}
+
+/** Pure helpers for the model output: the exported Heed model emits one raw logit, sigmoid gives the probability. */
+internal object HeedScore {
+    fun logit(container: Any?): Float = when (container) {
+        is FloatArray -> container[0]
+        is Array<*> -> (container[0] as FloatArray)[0]
+        else -> throw IllegalStateException("Неизвестный контейнер выхода Heed")
+    }
+
+    fun sigmoid(logit: Float): Float = (1.0 / (1.0 + kotlin.math.exp(-logit.toDouble()))).toFloat()
+
+    fun probability(container: Any?): Float = sigmoid(logit(container))
 }
