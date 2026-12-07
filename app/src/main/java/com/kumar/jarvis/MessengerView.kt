@@ -613,6 +613,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             val user = data?.optJSONObject("user") ?: JSONObject()
             column.addView(profileCard(user, false), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            val relationHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            column.addView(relationHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            loadPeerRelationship(userId, relationHost)
+            val mediaHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            column.addView(mediaHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            loadSharedMedia(userId, mediaHost)
             val inThisChat = activeConversation?.optJSONObject("peer")?.optLong("id", 0L) == userId
             column.addView(Glass.pillButton(ctx, if (inThisChat) "Вернуться в чат" else "Написать", true) {
                 closeUserProfile()
