@@ -2611,7 +2611,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         details.addView(tv(if (username.isNotBlank()) "@$username" else "Профиль Kumar", 12f, Color.rgb(230, 190, 204)))
-        details.addView(tv("●  Kumar ID: $id", 11f, Color.rgb(210, 170, 185), true))
+        val customTitle = user.optString("custom_title").ifBlank { user.optString("donor_label") }
+        if (customTitle.isNotBlank()) details.addView(tv(customTitle, 10.5f, themeAccent.takeIf { it != 0 } ?: pal.accent, true))
+        details.addView(tv(
+            (if (user.optBoolean("online")) "●  В сети  ·  " else "") + "Kumar ID: $id",
+            11f, if (user.optBoolean("online")) pal.ok else Color.rgb(210, 170, 185), true
+        ))
         identity.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         hero.addView(identity, FrameLayout.LayoutParams(-1, dp(124), Gravity.BOTTOM))
         val coverAction = tv("▧", 20f, Color.WHITE, true).apply {
