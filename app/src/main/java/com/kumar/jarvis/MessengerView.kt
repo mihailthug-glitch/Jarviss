@@ -224,6 +224,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var ownProfile: JSONObject? = null
     private var ownProfileLoaded = false
     private var ownProfileLoading = false
+    private var ownProfileRefreshPending = false
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun sp(base: Float) = base * MessengerPrefs.textScale(ctx)
@@ -2499,14 +2500,24 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     fun ensureOwnProfile(force: Boolean = false) {
-        if (ownProfileLoading || (ownProfileLoaded && !force)) return
+        if (ownProfileLoading) {
+            if (force) ownProfileRefreshPending = true
+            return
+        }
+        if (ownProfileLoaded && !force) return
         ownProfileLoading = true
         apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
             ownProfileLoading = false
-            if (error != null) return@apiRequest
-            ownProfile = data?.optJSONObject("user")
-            ownProfileLoaded = ownProfile != null
-            onOwnProfileUpdated?.invoke()
+            if (error == null) {
+                ownProfile = data?.optJSONObject("user")
+                ownProfileLoaded = ownProfile != null
+                onOwnProfileUpdated?.invoke()
+            }
+            if (ownProfileRefreshPending) {
+                ownProfileRefreshPending = false
+                ownProfileLoaded = false
+                ensureOwnProfile(force = true)
+            }
         }
     }
 
@@ -2524,6 +2535,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     fun refreshProfileAppearance() {
         ownProfileLoaded = false
+        if (ownProfileLoading) ownProfileRefreshPending = true
         if (profileRoot?.visibility == View.VISIBLE) loadProfile()
         else ensureOwnProfile(force = true)
         if (screenVisible) {
