@@ -758,8 +758,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         running = true
         wakeEngineFailed = false
         wakeCommandPending = false
-        if (alwaysListen() && !runCatching { wakeModelFile().isFile }.getOrDefault(false)) {
-            Bus.log("Модель локальной активации «Кумар» пока недоступна. Буду повторять установку Heed без запуска системного распознавателя.")
+        if (alwaysListen()) {
+            Bus.log("Локальная русская модель Sherpa проверится и при необходимости скачается при запуске детектора.")
         }
         Bus.log("Кумар запущен. Привет! Я на связи.")
         audioMon = AudioDeviceMonitor(this).also { it.start() }
