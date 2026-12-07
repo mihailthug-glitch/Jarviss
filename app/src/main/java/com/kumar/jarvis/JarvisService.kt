@@ -730,6 +730,18 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         Bubble.setState(Bubble.State.ARMED)
         Hud.show(this)
         Brain.warmUp(this)
+        if (neuralOn() && !LocalPiperTts.isModelInstalled(this)) {
+            Bus.log("Первый запуск: устанавливаю русский голос Дмитрий. Прогресс загрузки будет в уведомлении Кумара.")
+            updateVoiceDownloadNotification(0)
+            LocalPiperTts.prepare(
+                this,
+                onProgress = { percent -> if (running) updateVoiceDownloadNotification(percent) }
+            ) { ok, error ->
+                updateVoiceDownloadNotification(null)
+                if (ok) Bus.log("Русский голос Дмитрий установлен. Теперь озвучка работает офлайн.")
+                else Bus.log("Не удалось установить голос Piper: $error. При первой речи попробую ещё раз.")
+            }
+        }
         Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
         main.post { listen() }
         return true
