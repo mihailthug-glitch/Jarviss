@@ -697,6 +697,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             override fun onParticipantState(uid: Int, state: PeerConnection.PeerConnectionState) {
                 handler.post {
+                    callScreen?.setParticipantVideo(uid, null)
                     if (state == PeerConnection.PeerConnectionState.CONNECTED) {
                         callConnected = true
                         cancelCallSetupTimeout()
@@ -755,6 +756,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             override fun onParticipantState(uid: Int, state: PeerConnection.PeerConnectionState) {
                 handler.post {
+                    callScreen?.setParticipantVideo(uid, null)
                     if (state == PeerConnection.PeerConnectionState.CONNECTED) {
                         handleCallPeerState(PeerConnection.PeerConnectionState.CONNECTED)
                     } else if (callService?.groupPeerIds()?.isEmpty() == true) {
