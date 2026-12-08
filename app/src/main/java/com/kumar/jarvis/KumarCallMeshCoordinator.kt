@@ -36,7 +36,11 @@ internal class KumarCallMeshCoordinator(
     @Synchronized
     fun updateRoster(roster: Collection<Int>) {
         check(!closed)
-        val members = KumarCallMeshTopology.normalizeRoster(roster, selfId)
+        require(selfId > 0) { "Некорректный ID участника" }
+        val members = (roster.asSequence().filter { it > 0 }.plus(selfId).distinct().sorted().toList())
+        require(members.size in 1..KumarCallMeshTopology.MAX_PARTICIPANTS) {
+            "Групповой звонок поддерживает до ${KumarCallMeshTopology.MAX_PARTICIPANTS} участников"
+        }
         val wanted = members.filter { it != selfId }.toSet()
         (links.keys - wanted).toList().forEach { id ->
             links.remove(id)?.peer?.close()
