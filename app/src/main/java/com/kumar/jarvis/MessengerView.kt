@@ -216,7 +216,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val pendingIce = mutableListOf<IceCandidate>()
     private val pendingSignals = mutableListOf<Pair<String, JSONObject>>()
     private val handler = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor()
+    // Messenger REST, profile loading, media work and key recovery must not block one another.
+    // A small bounded pool keeps requests concurrent without creating an unbounded thread per action.
+    private val io = Executors.newFixedThreadPool(4)
     private val wsClient = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
