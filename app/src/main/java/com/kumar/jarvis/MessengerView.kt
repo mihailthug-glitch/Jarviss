@@ -1369,6 +1369,24 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }.show()
     }
 
+    /** Accepts both numeric Kumar IDs and @usernames/plain usernames. */
+    private fun parseGroupMembers(raw: String): Pair<List<Long>, List<String>> {
+        val ids = linkedSetOf<Long>()
+        val usernames = linkedSetOf<String>()
+        raw.split(Regex("[,;\\\\s]+")).forEach { token ->
+            val value = token.trim()
+            if (value.isBlank()) return@forEach
+            val numeric = value.removePrefix("@").toLongOrNull()
+            if (numeric != null && numeric != 0L) {
+                ids += numeric
+            } else {
+                val username = value.removePrefix("@").lowercase(Locale.ROOT)
+                if (username.matches(Regex("[a-z0-9_.-]{2,32}"))) usernames += username
+            }
+        }
+        return ids.take(49) to usernames.take(49 - ids.size.coerceAtMost(49))
+    }
+
     private fun showCreateGroup() {
         val form = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -1383,7 +1401,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         val members = EditText(ctx).apply {
-            hint = "Kumar ID участников через запятую (необязательно)"
+            hint = "Kumar ID или @username через запятую (необязательно)"
             setTextColor(pal.text)
             setHintTextColor(pal.muted)
             background = round(pal.panel, 12, pal.stroke)
@@ -1398,11 +1416,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             .setPositiveButton("Создать") { _, _ ->
                 val groupTitle = title.text.toString().trim()
                 if (groupTitle.isBlank()) { toast("Укажи название группы."); return@setPositiveButton }
-                val ids = members.text.toString().split(",", ";", "\\n", " ")
-                    .mapNotNull { it.trim().removePrefix("@").toLongOrNull() }
-                    .filter { it != 0L }.distinct().take(49)
+                val (ids, usernames) = parseGroupMembers(members.text.toString())
                 val request = JSONObject().put("action", "create_group").put("title", groupTitle)
                     .put("members", JSONArray(ids))
+                    .put("member_usernames", JSONArray(usernames))
                 apiRequest(request) { data, error ->
                     if (error != null) { toast(error); return@apiRequest }
                     val conv = data?.optJSONObject("conversation") ?: return@apiRequest
@@ -1415,7 +1432,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun showGroupMemberIdsDialog() {
         val input = EditText(ctx).apply {
-            hint = "Kumar ID через запятую"
+            hint = "Kumar ID или @username через запятую"
             setTextColor(pal.text)
             setHintTextColor(pal.muted)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -1424,12 +1441,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         dialog().setTitle("Добавить участников").setView(input)
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Добавить") { _, _ ->
-                val ids = input.text.toString().split(",", ";", "\\n", " ")
-                    .mapNotNull { it.trim().removePrefix("@").toLongOrNull() }
-                    .filter { it != 0L }.distinct().take(49)
+                val (ids, usernames) = parseGroupMembers(input.text.toString())
                 val cid = activeConvId ?: return@setPositiveButton
-                if (ids.isEmpty()) { toast("Укажи хотя бы один Kumar ID."); return@setPositiveButton }
-                apiRequest(JSONObject().put("action", "add_members").put("conv_id", cid).put("members", JSONArray(ids))) { _, error ->
+                if (ids.isEmpty() && usernames.isEmpty()) { toast("Укажи Kumar ID или @username."); return@setPositiveButton }
+                apiRequest(JSONObject().put("action", "add_members").put("conv_id", cid)
+                    .put("members", JSONArray(ids)).put("member_usernames", JSONArray(usernames))) { _, error ->
                     if (error != null) toast(error) else {
                         toast("Участники добавлены.")
                         loadConversations()
