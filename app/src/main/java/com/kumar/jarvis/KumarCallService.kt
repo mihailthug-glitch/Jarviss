@@ -45,6 +45,8 @@ class KumarCallService : Service() {
     private var meshCoordinator: KumarCallMeshCoordinator? = null
     private var meshSelfId: Int? = null
     private val meshRoster = linkedSetOf<Int>()
+    private val meshRemoteVideos = linkedMapOf<Int, VideoTrack>()
+    private val meshPeerStates = linkedMapOf<Int, PeerConnection.PeerConnectionState>()
     private var callUiListener: KumarCallUiListener? = null
     private var lastRemoteVideo: VideoTrack? = null
     private var lastPeerState = PeerConnection.PeerConnectionState.NEW
@@ -113,6 +115,10 @@ class KumarCallService : Service() {
         fun groupEglContext(): org.webrtc.EglBase.Context? = this@KumarCallService.meshMedia?.egl?.eglBaseContext
         fun groupLocalVideoTrack(): VideoTrack? = this@KumarCallService.meshMedia?.videoTrack
         fun switchGroupCamera() = this@KumarCallService.meshMedia?.switchCamera()
+        fun isGroupMeshActive(): Boolean = this@KumarCallService.meshCoordinator != null
+        fun groupMicrophoneEnabled(): Boolean = this@KumarCallService.meshMedia?.audioTrack?.enabled() == true
+        fun groupCameraEnabled(): Boolean = this@KumarCallService.meshMedia?.videoTrack?.enabled() == true
+        fun groupRemoteVideos(): Map<Int, VideoTrack> = this@KumarCallService.meshRemoteVideos.toMap()
     }
     private val binder = LocalBinder()
 
@@ -219,6 +225,8 @@ class KumarCallService : Service() {
         callUiListener = listener
         if (listener != null) {
             lastRemoteVideo?.let(listener::onRemoteVideo)
+            meshRemoteVideos.forEach { (uid, track) -> listener.onParticipantVideo(uid, track) }
+            meshPeerStates.forEach { (uid, state) -> listener.onParticipantState(uid, state) }
             listener.onPeerState(lastPeerState)
             listener.onMicrophoneChanged(callSession?.isMicrophoneEnabled ?: (meshMedia?.audioTrack?.enabled() == true))
         }
@@ -307,8 +315,14 @@ class KumarCallService : Service() {
                     media = media,
                     iceServers = iceServers,
                     onLocalIce = { peerId, candidate -> coordinator.onLocalIce(peerId, candidate) },
-                    onRemoteVideo = { uid, track -> handler.post { callUiListener?.onParticipantVideo(uid, track) } },
-                    onState = { uid, state -> handler.post { callUiListener?.onParticipantState(uid, state) } },
+                    onRemoteVideo = { uid, track -> handler.post {
+                        meshRemoteVideos[uid] = track
+                        callUiListener?.onParticipantVideo(uid, track)
+                    } },
+                    onState = { uid, state -> handler.post {
+                        meshPeerStates[uid] = state
+                        callUiListener?.onParticipantState(uid, state)
+                    } },
                     onError = { uid, message -> handler.post { callUiListener?.onCallError("Участник $uid: $message") } }
                 )
             },
@@ -332,6 +346,8 @@ class KumarCallService : Service() {
     private fun closeGroupMesh() {
         meshCoordinator?.close()
         meshCoordinator = null
+        meshRemoteVideos.clear()
+        meshPeerStates.clear()
         meshMedia?.close()
         meshMedia = null
         meshSelfId = null
