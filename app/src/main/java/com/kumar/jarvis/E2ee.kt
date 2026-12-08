@@ -57,7 +57,8 @@ object E2ee {
 
     private fun myKeyPair(ctx: Context): KeyPair? {
         return try {
-            val pub = myPublicKey(ctx)
+            // Decryption must never silently create a replacement identity on a new device.
+            val pub = Brain.prefs(ctx).getString(pubPref(ctx), null) ?: return null
             val priv = SecretStore.get(ctx, privField(ctx))
             if (priv.isBlank()) return null
             val kf = KeyFactory.getInstance("EC")
