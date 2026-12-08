@@ -327,6 +327,9 @@ class KumarCallService : Service() {
                     onState = { uid, state -> handler.post {
                         if (meshCoordinator?.peerIds()?.contains(uid) == true) {
                             meshPeerStates[uid] = state
+                            if (state == PeerConnection.PeerConnectionState.CONNECTED) {
+                                cancelServiceCallSetupTimeout()
+                            }
                             callUiListener?.onParticipantState(uid, state)
                             if (state == PeerConnection.PeerConnectionState.DISCONNECTED ||
                                 state == PeerConnection.PeerConnectionState.FAILED
@@ -364,12 +367,16 @@ class KumarCallService : Service() {
         meshRoster.clear()
     }
 
+    private fun hasConnectedCallPeer(): Boolean =
+        lastPeerState == PeerConnection.PeerConnectionState.CONNECTED ||
+            meshPeerStates.values.any { it == PeerConnection.PeerConnectionState.CONNECTED }
+
     private fun armServiceCallSetupTimeout() {
         cancelServiceCallSetupTimeout()
         val callId = activeCallId ?: return
         val task = Runnable {
             callSetupTimeoutTask = null
-            if (activeCallId == callId && lastPeerState != PeerConnection.PeerConnectionState.CONNECTED) {
+            if (activeCallId == callId && !hasConnectedCallPeer()) {
                 callUiListener?.onCallError("Не удалось установить соединение за 45 секунд.")
                 signalingListener?.invoke(JSONObject().put("t", "call_ended").put("call_id", callId))
                 endCall(notifyServer = true)
