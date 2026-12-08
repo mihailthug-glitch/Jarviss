@@ -4809,20 +4809,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             media?.let { body.put("media", it) }
             finish(); return
         }
+        if (!myKeyPublished) {
+            toast("Сначала подготовь ключ аккаунта или восстанови его на этом устройстве.")
+            return
+        }
         val peer = target.optJSONObject("peer")?.optLong("id", 0L) ?: 0L
         apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", peer)) { data, error ->
             val key = if (error == null) data?.optString("key").orEmpty() else ""
-            if (key.isNotBlank()) {
-                if (E2ee.checkPin(ctx, peer, key) == E2ee.Pin.CHANGED) { toast("У получателя изменился ключ. Открой чат и проверь код безопасности."); return@apiRequest }
-                val payload = JSONObject().put("t", type).put("text", text)
-                media?.let { payload.put("media", it) }
-                val blob = E2ee.encrypt(ctx, key, cid, payload.toString())
-                if (blob == null) { toast("Не удалось зашифровать."); return@apiRequest }
-                body.put("type", "e2e").put("text", blob)
-            } else {
-                body.put("type", type).put("text", text)
-                media?.let { body.put("media", it) }
+            if (key.isBlank()) {
+                toast("Пересылка в личный чат без ключа запрещена. Получатель должен открыть Kumar Messenger.")
+                return@apiRequest
             }
+            if (E2ee.checkPin(ctx, peer, key) == E2ee.Pin.CHANGED) {
+                toast("У получателя изменился ключ. Открой чат и проверь код безопасности.")
+                return@apiRequest
+            }
+            val payload = JSONObject().put("t", type).put("text", text)
+            media?.let { payload.put("media", it) }
+            val blob = E2ee.encrypt(ctx, key, cid, payload.toString())
+            if (blob == null) { toast("Не удалось зашифровать."); return@apiRequest }
+            body.put("type", "e2e").put("text", blob)
             finish()
         }
     }
