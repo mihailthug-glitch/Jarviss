@@ -1373,7 +1373,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun parseGroupMembers(raw: String): Pair<List<Long>, List<String>> {
         val ids = linkedSetOf<Long>()
         val usernames = linkedSetOf<String>()
-        raw.split(Regex("[,;\\\\s]+")).forEach { token ->
+        raw.split(Regex("[,;\\s]+")).forEach { token ->
             val value = token.trim()
             if (value.isBlank()) return@forEach
             val numeric = value.removePrefix("@").toLongOrNull()
@@ -4338,7 +4338,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         keyBackupPassphrase("Создать резервную копию") { passphrase ->
             io.execute {
                 val blob = E2ee.exportAccountBackup(ctx, passphrase)
-                passphrase.fill('\\u0000')
+                passphrase.fill('\u0000')
                 handler.post {
                     if (blob.isNullOrBlank()) {
                         toast("Не удалось создать резервную копию ключа.")
@@ -4357,19 +4357,19 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         keyBackupPassphrase("Восстановить ключ") { passphrase ->
             apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
                 if (error != null) {
-                    passphrase.fill('\\u0000')
+                    passphrase.fill('\u0000')
                     toast(error)
                     return@apiRequest
                 }
                 val blob = data?.optString("backup").orEmpty()
                 if (blob.isBlank()) {
-                    passphrase.fill('\\u0000')
+                    passphrase.fill('\u0000')
                     toast("Резервной копии нет. Сначала создай её на старом устройстве.")
                     return@apiRequest
                 }
                 io.execute {
                     val restored = E2ee.importAccountBackup(ctx, passphrase, blob)
-                    passphrase.fill('\\u0000')
+                    passphrase.fill('\u0000')
                     val pub = if (restored) E2ee.myPublicKey(ctx) else ""
                     handler.post {
                         if (!restored || pub.isBlank()) {
