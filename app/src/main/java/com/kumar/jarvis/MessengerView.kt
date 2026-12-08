@@ -704,6 +704,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     }
                 }
             }
+            override fun onParticipantLeft(uid: Int) { handler.post { callScreen?.removeParticipant(uid) } }
             override fun onPeerState(state: PeerConnection.PeerConnectionState) {}
             override fun onCallError(message: String) { handler.post { toast(message) } }
             override fun onMicrophoneChanged(enabled: Boolean) {
@@ -761,6 +762,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     }
                 }
             }
+            override fun onParticipantLeft(uid: Int) { handler.post { callScreen?.removeParticipant(uid) } }
             override fun onPeerState(state: PeerConnection.PeerConnectionState) {
                 handler.post { handleCallPeerState(state) }
             }
