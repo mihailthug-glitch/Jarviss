@@ -225,6 +225,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var ownProfileLoaded = false
     private var ownProfileLoading = false
     private var ownProfileRefreshPending = false
+    private var ownAvatarHost: FrameLayout? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun sp(base: Float) = base * MessengerPrefs.textScale(ctx)
@@ -318,6 +319,268 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         peerProfileOverlay = null
     }
 
+    private fun loadPeerRelationship(targetId: Long, host: LinearLayout) {
+        host.removeAllViews()
+        host.addView(tv("Загружаю действия профиля…", 12f, pal.muted))
+        apiRequest(JSONObject().put("view", true).put("section", "relation").put("target", targetId)) { data, error ->
+            if (error != null) {
+                host.removeAllViews()
+                host.addView(tv("Не удалось загрузить связь: $error", 12f, pal.muted))
+                return@apiRequest
+            }
+            val relation = data?.optJSONObject("relation") ?: JSONObject()
+            host.removeAllViews()
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = round(pal.panel, 18, pal.stroke)
+            }
+            card.addView(tv("СВЯЗЬ", 10.5f, pal.accent, true))
+            fun action(label: String, primary: Boolean = false, callback: () -> Unit) =
+                Glass.pillButton(ctx, label, primary, callback).apply { textSize = 11f }
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val friends = relation.optBoolean("friends")
+            val pendingOut = relation.optBoolean("pending_out")
+            val pendingIn = relation.optBoolean("pending_in")
+            val blockedByMe = relation.optBoolean("blocked_by_me")
+            val blocked = relation.optBoolean("blocked")
+            when {
+                friends -> {
+                    row.addView(action("✓ Вы друзья", false) { toast("Вы уже друзья.") },
+                        LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+                    row.addView(action("Удалить", false) {
+                        apiRequest(JSONObject().put("action", "friend_remove").put("target", targetId)) { _, err ->
+                            if (err != null) toast(err) else { toast("Пользователь удалён из друзей."); loadPeerRelationship(targetId, host) }
+                        }
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                }
+                pendingOut -> row.addView(action("Заявка отправлена", false) { toast("Заявка уже ожидает ответа.") }, LinearLayout.LayoutParams(-1, -2))
+                pendingIn -> row.addView(action("Принять заявку", true) {
+                    val requestId = relation.optString("request_id")
+                    apiRequest(JSONObject().put("action", "friend_accept").put("target", targetId)
+                        .put("request_id", requestId)) { _, err ->
+                        if (err != null) toast(err) else { toast("Теперь вы друзья!"); loadPeerRelationship(targetId, host) }
+                    }
+                }, LinearLayout.LayoutParams(-1, -2))
+                blocked -> row.addView(action("Взаимодействие ограничено", false) { toast("Между аккаунтами есть блокировка.") }, LinearLayout.LayoutParams(-1, -2))
+                else -> row.addView(action("＋ Добавить в друзья", true) {
+                    apiRequest(JSONObject().put("action", "friend_request").put("target", targetId)) { _, err ->
+                        if (err != null) toast(err) else { toast("Заявка отправлена."); loadPeerRelationship(targetId, host) }
+                    }
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+            card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
+            if (!blocked || blockedByMe) {
+                val secondary = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                val following = relation.optBoolean("following")
+                secondary.addView(action(if (following) "Отписаться" else "Подписаться", false) {
+                    val verb = if (following) "unfollow" else "follow"
+                    apiRequest(JSONObject().put("action", verb).put("target", targetId)) { _, err ->
+                        if (err != null) toast(err) else { toast(if (following) "Подписка отменена." else "Подписка оформлена."); loadPeerRelationship(targetId, host) }
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+                secondary.addView(action(if (blockedByMe) "Разблокировать" else "Заблокировать", false) {
+                    val verb = if (blockedByMe) "unblock" else "block"
+                    apiRequest(JSONObject().put("action", verb).put("target", targetId)) { _, err ->
+                        if (err != null) toast(err) else { toast(if (blockedByMe) "Пользователь разблокирован." else "Пользователь заблокирован."); loadPeerRelationship(targetId, host) }
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                card.addView(secondary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
+            }
+            host.addView(card)
+        }
+    }
+
+    private fun resolveSharedMediaMessage(message: JSONObject, conversationId: String, peerPublicKey: String): JSONObject? {
+        if (message.optString("type") != "e2e") return message
+        if (peerPublicKey.isBlank()) return null
+        val plain = E2ee.decrypt(ctx, peerPublicKey, conversationId, message.optString("text")) ?: return null
+        val payload = try { JSONObject(plain) } catch (_: Exception) { return null }
+        val copy = try { JSONObject(message.toString()) } catch (_: Exception) { return null }
+        copy.put("type", payload.optString("t", "text"))
+        copy.put("text", payload.optString("text"))
+        payload.optJSONObject("media")?.let { copy.put("media", it) } ?: copy.remove("media")
+        return copy
+    }
+
+    private fun loadSharedMedia(targetId: Long, host: LinearLayout) {
+        host.removeAllViews()
+        host.addView(tv("Ищу фото и видео из вашей переписки…", 12f, pal.muted))
+        fun findConversation(list: JSONArray) {
+            val conversation = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                .firstOrNull { it.optString("type") == "dm" && it.optJSONObject("peer")?.optLong("id", 0L) == targetId }
+            val convId = conversation?.optString("id").orEmpty()
+            if (convId.isBlank()) {
+                renderSharedMedia(host, emptyList(), "У вас пока нет личной переписки с этим пользователем.")
+                return
+            }
+            apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", targetId)) { keyData, keyError ->
+                val peerKey = if (keyError == null) keyData?.optString("key").orEmpty() else ""
+                val found = mutableListOf<JSONObject>()
+                fun page(beforeId: String?, pageNumber: Int) {
+                    val request = JSONObject().put("view", true).put("section", "messages")
+                        .put("conv_id", convId).put("limit", 40)
+                    beforeId?.takeIf { it.isNotBlank() }?.let { request.put("before_id", it) }
+                    apiRequest(request) { pageData, pageError ->
+                        if (pageError != null) {
+                            renderSharedMedia(host, found, "Не удалось дочитать историю: $pageError")
+                            return@apiRequest
+                        }
+                        val rows = pageData?.optJSONArray("messages") ?: JSONArray()
+                        for (i in 0 until rows.length()) {
+                            if (found.size >= 24) break
+                            val raw = rows.optJSONObject(i) ?: continue
+                            if (raw.optBoolean("deleted")) continue
+                            val decoded = resolveSharedMediaMessage(raw, convId, peerKey) ?: continue
+                            val type = decoded.optString("type")
+                            val media = decoded.optJSONObject("media") ?: continue
+                            val mime = media.optString("mime").lowercase()
+                            val isPhoto = type == "image" || mime.startsWith("image/")
+                            val isVideo = mime.startsWith("video/")
+                            if (isPhoto || isVideo) {
+                                decoded.put("_gallery_kind", if (isVideo) "video" else "image")
+                                found += decoded
+                            }
+                        }
+                        val firstId = rows.optJSONObject(0)?.optString("id").orEmpty()
+                        val hasMore = pageData?.optBoolean("has_more") == true
+                        if (hasMore && firstId.isNotBlank() && pageNumber < 12 && found.size < 24) {
+                            page(firstId, pageNumber + 1)
+                        } else {
+                            found.sortByDescending { it.optDouble("created", 0.0) }
+                            renderSharedMedia(host, found,
+                                if (peerKey.isBlank()) "Часть защищённых вложений нельзя показать без ключа собеседника на этом устройстве." else "")
+                        }
+                    }
+                }
+                page(null, 0)
+            }
+        }
+        val cached = conversations
+        if (cached.length() > 0) findConversation(cached)
+        else apiRequest(JSONObject().put("view", true).put("section", "list")) { listData, error ->
+            if (error != null) renderSharedMedia(host, emptyList(), "Не удалось загрузить список диалогов: $error")
+            else {
+                val list = listData?.optJSONArray("conversations") ?: JSONArray()
+                conversations = list
+                findConversation(list)
+            }
+        }
+    }
+
+    private fun renderSharedMedia(host: LinearLayout, items: List<JSONObject>, note: String) {
+        host.removeAllViews()
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = round(pal.panel, 18, pal.stroke)
+        }
+        card.addView(tv("ОБЩИЕ ВЛОЖЕНИЯ", 10.5f, pal.accent, true))
+        card.addView(tv("Фото и видео из личного чата · ${items.size}", 12f, pal.muted).apply {
+            setPadding(0, dp(4), 0, dp(9))
+        })
+        if (items.isEmpty()) {
+            card.addView(tv(note.ifBlank { "Фото и видео пока не отправляли." }, 12f, pal.muted))
+        } else {
+            var index = 0
+            while (index < items.size) {
+                val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                for (offset in 0..1) {
+                    val item = items.getOrNull(index + offset) ?: continue
+                    val video = item.optString("_gallery_kind") == "video"
+                    val media = item.optJSONObject("media") ?: JSONObject()
+                    val tile = FrameLayout(ctx).apply {
+                        background = round(pal.bg, 13, pal.stroke)
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener { showSharedMediaItem(item) }
+                    }
+                    if (video) {
+                        val videoInfo = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.VERTICAL
+                            gravity = Gravity.CENTER
+                            addView(tv("▶", 27f, pal.accent, true))
+                            addView(tv("ВИДЕО", 10f, pal.text, true))
+                            addView(tv(media.optString("name").ifBlank { "Видео" }, 9.5f, pal.muted).apply {
+                                maxLines = 1
+                                ellipsize = android.text.TextUtils.TruncateAt.END
+                            })
+                        }
+                        tile.addView(videoInfo, FrameLayout.LayoutParams(-1, dp(112)))
+                    } else {
+                        try {
+                            val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                            var sample = 1
+                            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 420) sample *= 2
+                            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                                BitmapFactory.Options().apply { inSampleSize = sample })
+                            if (bitmap != null) tile.addView(ImageView(ctx).apply {
+                                setImageBitmap(bitmap)
+                                scaleType = ImageView.ScaleType.CENTER_CROP
+                            }, FrameLayout.LayoutParams(-1, dp(112)))
+                            else tile.addView(tv("📷 Фото", 13f, pal.muted).apply { gravity = Gravity.CENTER },
+                                FrameLayout.LayoutParams(-1, dp(112)))
+                        } catch (_: Exception) {
+                            tile.addView(tv("📷 Фото", 13f, pal.muted).apply { gravity = Gravity.CENTER },
+                                FrameLayout.LayoutParams(-1, dp(112)))
+                        }
+                    }
+                    row.addView(tile, LinearLayout.LayoutParams(0, dp(112), 1f).apply {
+                        if (offset == 0) rightMargin = dp(5) else leftMargin = dp(5)
+                        bottomMargin = dp(8)
+                    })
+                }
+                card.addView(row)
+                index += 2
+            }
+        }
+        host.addView(card)
+    }
+
+    private fun showSharedMediaItem(item: JSONObject) {
+        val media = item.optJSONObject("media") ?: return
+        val kind = item.optString("_gallery_kind")
+        val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+            .format(Date((item.optDouble("created", 0.0) * 1000).toLong()))
+        if (kind == "video") {
+            try {
+                val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
+                if (bytes.isEmpty()) { toast("Видео недоступно."); return }
+                val mime = media.optString("mime").lowercase()
+                val ext = when (mime) {
+                    "video/webm" -> "webm"
+                    "video/3gpp" -> "3gp"
+                    else -> "mp4"
+                }
+                val file = java.io.File(ctx.cacheDir, "shared_video_${item.optString("id")}.$ext")
+                if (!file.exists() || file.length() != bytes.size.toLong()) file.writeBytes(bytes)
+                val player = android.widget.VideoView(ctx).apply {
+                    setVideoPath(file.absolutePath)
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(250))
+                }
+                val dialog = GlassDialog.Builder(ctx).setTitle("Видео из переписки · $date")
+                    .setView(player).setNegativeButton("Закрыть").create()
+                dialog.setOnDismissListener { try { player.stopPlayback() } catch (_: Exception) {} }
+                dialog.show()
+                player.setOnPreparedListener { it.start() }
+                player.setOnErrorListener { _, _, _ -> toast("Этот видеоформат не поддерживается проигрывателем Android."); true }
+            } catch (_: Exception) { toast("Не удалось открыть видео.") }
+        } else {
+            val bytes = try { Base64.decode(media.optString("data"), Base64.DEFAULT) } catch (_: Exception) { return }
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+            val preview = ImageView(ctx).apply {
+                setImageBitmap(bitmap)
+                adjustViewBounds = true
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(pal.bg)
+            }
+            GlassDialog.Builder(ctx).setTitle("Фото из переписки · $date").setView(preview)
+                .setPositiveButton("Закрыть").show()
+        }
+    }
+
     private fun showUserProfile(userId: Long) {
         if (userId == 0L) return
         closeUserProfile()
@@ -344,6 +607,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             val user = data?.optJSONObject("user") ?: JSONObject()
             column.addView(profileCard(user, false), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            val relationHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            column.addView(relationHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            loadPeerRelationship(userId, relationHost)
+            val mediaHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            column.addView(mediaHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            loadSharedMedia(userId, mediaHost)
             val inThisChat = activeConversation?.optJSONObject("peer")?.optLong("id", 0L) == userId
             column.addView(Glass.pillButton(ctx, if (inThisChat) "Вернуться в чат" else "Написать", true) {
                 closeUserProfile()
@@ -704,8 +973,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         addView(col, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val top = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(12), dp(8), dp(2))
+            setPadding(dp(14), dp(10), dp(8), dp(2))
         }
+        val accountAvatar = FrameLayout(ctx)
+        ownAvatarHost = accountAvatar
+        top.addView(accountAvatar, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(10) })
+        renderOwnAvatar(accountAvatar, 36)
         top.addView(tv("Чаты", 24f, pal.text, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         top.addView(flatIcon(R.drawable.ic_search, "Поиск чатов") { toggleSearch() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         top.addView(flatIcon(R.drawable.ic_plus, "Новый чат") { showNewChat() }, LinearLayout.LayoutParams(dp(44), dp(44)))
@@ -2307,11 +2580,44 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             .filter { it.isNotBlank() }.joinToString(" ")
     }
 
+    /** Persistent, attachment-aware pulse so purchased profile effects remain visible while the card is open. */
+    private fun animateMarketPulse(view: View, duration: Long = 820L) {
+        val pulse = ObjectAnimator.ofFloat(view, View.ALPHA, 0.58f, 1f).apply {
+            this.duration = duration
+            repeatMode = android.animation.ValueAnimator.REVERSE
+            repeatCount = android.animation.ValueAnimator.INFINITE
+        }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                if (!pulse.isStarted) pulse.start()
+            }
+            override fun onViewDetachedFromWindow(v: View) {
+                pulse.cancel()
+            }
+        })
+        if (view.isAttachedToWindow) pulse.start()
+    }
+
+    private fun marketEffectView(value: String): View {
+        val (label, foreground, bgColor) = when (value.lowercase()) {
+            "flame" -> Triple("🔥  ПЛАМЯ  🔥", Color.rgb(255, 190, 110), Color.rgb(74, 20, 7))
+            "sparks" -> Triple("✦  ИСКРЫ  ✨", Color.rgb(255, 190, 230), Color.rgb(70, 13, 43))
+            else -> Triple("✨  $value  ✨", Color.WHITE, Color.rgb(58, 18, 38))
+        }
+        return tv(label, 12f, foreground, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(13), dp(7), dp(13), dp(7))
+            background = round(bgColor, 18, foreground)
+            animateMarketPulse(this, 680L)
+        }
+    }
+
     private fun marketAvatarView(user: JSONObject?, fallback: String, sizeDp: Int, group: Boolean = false): View {
         val style = user?.optJSONObject("market")
         val avatarValue = style?.optJSONObject("avatar")?.optString("value").orEmpty()
         val photo = user?.optJSONObject("avatar_photo")
-        val frame = marketFrameColor(style?.optJSONObject("frame")?.optString("value").orEmpty())
+        val frameValue = style?.optJSONObject("frame")?.optString("value").orEmpty()
+        val frame = marketFrameColor(frameValue)
         val inset = if (frame != 0) dp(3) else 0
         val root = FrameLayout(ctx).apply {
             setPadding(inset, inset, inset, inset)
@@ -2347,6 +2653,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
         }
         root.addView(child, FrameLayout.LayoutParams(-1, -1))
+        if (frame != 0 && frameValue.equals("neon", true)) {
+            val glow = View(ctx).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(3), Color.rgb(34, 211, 238))
+                }
+            }
+            root.addView(glow, FrameLayout.LayoutParams(-1, -1))
+            animateMarketPulse(glow, 620L)
+        }
         return root
     }
 
@@ -2375,10 +2692,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             // Купленные в Kumar Market предметы, надетые владельцем профиля.
             val style = user.optJSONObject("market")
             fun styleValue(slot: String) = style?.optJSONObject(slot)?.optString("value").orEmpty()
-            val frameColor = marketFrameColor(styleValue("frame"))
-            if (frameColor != 0) avatar.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(pal.bg); setStroke(dp(4), frameColor)
-            }
             val themeColor = when (styleValue("theme")) {
                 "blood" -> Color.rgb(159, 18, 57); "ice" -> Color.rgb(56, 189, 248); "gold" -> Color.rgb(245, 196, 81); else -> 0
             }
@@ -2389,17 +2702,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 .filter { it.isNotBlank() }.joinToString(" ")
             card.addView(tv(name + (if (profileMarks.isNotBlank()) " $profileMarks" else ""), 21f, nameColor, true))
             styleValue("effect").takeIf { it.isNotBlank() }?.let { fx ->
-                val effect = tv(when (fx) { "sparks" -> "✦  ✨  ✦"; "flame" -> "🔥  ♨  🔥"; else -> "" }, 18f, pal.text).apply {
-                    gravity = Gravity.CENTER
-                    setPadding(0, dp(4), 0, dp(4))
-                }
-                card.addView(effect)
-                ObjectAnimator.ofFloat(effect, View.ALPHA, 0.62f, 1f).apply {
-                    duration = 720L
-                    repeatMode = android.animation.ValueAnimator.REVERSE
-                    repeatCount = 3
-                    start()
-                }
+                card.addView(marketEffectView(fx), LinearLayout.LayoutParams(-2, -2).apply {
+                    topMargin = dp(7); bottomMargin = dp(3)
+                })
             }
             styleValue("music").takeIf { it.isNotBlank() }?.let { card.addView(tv("♪ $it", 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER }) }
             style?.optJSONArray("stickers")?.let { packs ->
@@ -2511,6 +2816,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (error == null) {
                 ownProfile = data?.optJSONObject("user")
                 ownProfileLoaded = ownProfile != null
+                ownAvatarHost?.let { renderOwnAvatar(it, 36) }
                 onOwnProfileUpdated?.invoke()
             }
             if (ownProfileRefreshPending) {
@@ -2570,6 +2876,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val column = profileColumn ?: return
         ownProfile = user
         ownProfileLoaded = true
+        ownAvatarHost?.let { renderOwnAvatar(it, 36) }
         onOwnProfileUpdated?.invoke()
         val market = user.optJSONObject("market")
         val themeAccent = profileThemeColor(market?.optJSONObject("theme")?.optString("value").orEmpty())
@@ -2631,6 +2938,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         ))
         identity.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         hero.addView(identity, FrameLayout.LayoutParams(-1, dp(124), Gravity.BOTTOM))
+        market?.optJSONObject("effect")?.optString("value")?.takeIf { it.isNotBlank() }?.let { fx ->
+            hero.addView(marketEffectView(fx),
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(12), 0, 0) })
+        }
         val coverAction = tv("▧", 20f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
             background = round(Color.argb(145, 15, 5, 10), 30, Color.argb(130, 255, 255, 255))
@@ -2721,14 +3033,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setPadding(0, dp(5), 0, dp(5))
             }
             val marker = tv(emoji.ifBlank { "◆" }, 18f, pal.text)
-            if (slot == "effect") {
-                ObjectAnimator.ofFloat(marker, View.ALPHA, 0.58f, 1f).apply {
-                    duration = 720L
-                    repeatMode = android.animation.ValueAnimator.REVERSE
-                    repeatCount = 3
-                    start()
-                }
-            }
+            if (slot == "effect") marker.alpha = 0.92f
             line.addView(marker, LinearLayout.LayoutParams(dp(34), -2))
             val text = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             text.addView(tv(label, 10f, pal.muted, true))
@@ -3264,6 +3569,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     layoutParams = LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
                 }
             }
+            "file" -> {
+                val media = msg.optJSONObject("media") ?: return null
+                if (!media.optString("mime").lowercase().startsWith("video/")) return null
+                return tv("▶  Видео · " + media.optString("name").ifBlank { "Открыть" }, 13f,
+                    if (mine) pal.onAccent else pal.accent, true).apply {
+                    setPadding(0, dp(7), dp(8), dp(4))
+                    setOnClickListener { playVideoAttachment(id, media) }
+                }
+            }
             "voice" -> {
                 val media = msg.optJSONObject("media") ?: return null
                 val secs = media.optInt("duration")
@@ -3343,10 +3657,89 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         return null
     }
 
-    private fun sendMedia(cid: String, type: String, mime: String, bytes: ByteArray, duration: Int) {
+    private fun sendMedia(cid: String, type: String, mime: String, bytes: ByteArray, duration: Int, name: String = "") {
         val media = JSONObject().put("mime", mime).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
         if (duration > 0) media.put("duration", duration)
+        if (name.isNotBlank()) media.put("name", name.take(80))
         sendPayload(type, "", media) { }
+    }
+
+    private fun pickVideo() {
+        val act = ctx as? Activity ?: return
+        try {
+            act.startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("video/*"), REQUEST_PICK_VIDEO)
+        } catch (_: Exception) { toast("Не удалось открыть выбор видео.") }
+    }
+
+    /** Sends a short video clip small enough for the chat's encrypted JSON envelope. */
+    fun onVideoPicked(uri: Uri?) {
+        val cid = activeConvId ?: return
+        if (uri == null) return
+        toast("Подготавливаю видео…")
+        io.execute {
+            try {
+                val resolver = ctx.contentResolver
+                val mime = resolver.getType(uri)?.lowercase()?.substringBefore(';').orEmpty()
+                if (mime !in setOf("video/mp4", "video/webm", "video/3gpp")) {
+                    handler.post { toast("Поддерживаются MP4, WebM и 3GP.") }
+                    return@execute
+                }
+                val bytes = java.io.ByteArrayOutputStream()
+                val input = resolver.openInputStream(uri) ?: throw IllegalStateException("Не удалось открыть файл.")
+                input.use { stream ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        if (bytes.size() + count > 450_000) {
+                            handler.post { toast("Для отправки видео должно быть не больше 450 КБ. Выбери короткий клип.") }
+                            return@execute
+                        }
+                        bytes.write(buffer, 0, count)
+                    }
+                }
+                val name = try {
+                    resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else ""
+                    }.orEmpty()
+                } catch (_: Exception) { "" }
+                val payload = bytes.toByteArray()
+                if (payload.isEmpty()) throw IllegalStateException("Видео пустое.")
+                handler.post { sendMedia(cid, "file", mime, payload, 0, name.ifBlank { "video" }) }
+            } catch (e: Exception) {
+                val message = e.message ?: "Не удалось подготовить видео."
+                handler.post { toast(message) }
+            }
+        }
+    }
+
+    private fun playVideoAttachment(id: String, media: JSONObject) {
+        try {
+            val encoded = media.optString("data")
+            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            if (bytes.isEmpty() || bytes.size > 450_000) {
+                toast("Видео недоступно или слишком большое.")
+                return
+            }
+            val mime = media.optString("mime").lowercase()
+            val ext = when (mime) {
+                "video/webm" -> "webm"
+                "video/3gpp" -> "3gp"
+                else -> "mp4"
+            }
+            val file = java.io.File(ctx.cacheDir, "chat_video_$id.$ext")
+            if (!file.exists() || file.length() != bytes.size.toLong()) file.writeBytes(bytes)
+            val player = android.widget.VideoView(ctx).apply {
+                setVideoPath(file.absolutePath)
+                layoutParams = LinearLayout.LayoutParams(-1, dp(250))
+            }
+            val dlg = GlassDialog.Builder(ctx).setTitle(media.optString("name").ifBlank { "Видео из чата" })
+                .setView(player).setNegativeButton("Закрыть").create()
+            dlg.setOnDismissListener { try { player.stopPlayback() } catch (_: Exception) {} }
+            dlg.show()
+            player.setOnPreparedListener { it.start() }
+            player.setOnErrorListener { _, _, _ -> toast("Этот видеоформат не поддерживается."); true }
+        } catch (_: Exception) { toast("Не удалось открыть видео.") }
     }
 
     /** Tap to start recording, tap again to stop and send (max 30 s). */
@@ -3569,11 +3962,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showAttachMenu() {
-        val items = mutableListOf("📷  Фото", "📍  Геопозиция", "😀  Стикеры")
+        val items = mutableListOf("📷  Фото", "🎬  Видео", "📍  Геопозиция", "😀  Стикеры")
         if (activeConversation?.optString("type") == "group") items += "📊  Опрос"
         dialog().bottom().setItems(items.toTypedArray()) { _, which ->
             when (items[which].substring(3).trim()) {
                 "Фото" -> pickImage()
+                "Видео" -> pickVideo()
                 "Геопозиция" -> shareLocation()
                 "Стикеры" -> showStickers()
                 "Опрос" -> showPollCreator()
@@ -4006,5 +4400,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         const val REQUEST_PICK_PROFILE_IMAGE = 43
         const val REQUEST_PICK_PROFILE_MUSIC = 44
         const val REQUEST_PICK_PROFILE_COVER = 45
+        const val REQUEST_PICK_VIDEO = 46
     }
 }
