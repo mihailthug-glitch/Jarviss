@@ -78,6 +78,16 @@ internal class KumarCallSharedMedia(context: Context) : AutoCloseable {
     }
 
     @Synchronized
+    fun switchCamera() {
+        camera?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontCamera: Boolean) {}
+            override fun onCameraSwitchError(errorDescription: String) {
+                Log.w("KumarCallMesh", "camera switch: $errorDescription")
+            }
+        })
+    }
+
+    @Synchronized
     fun setCameraEnabled(enabled: Boolean) {
         check(!closed)
         if (enabled == cameraEnabled) return
