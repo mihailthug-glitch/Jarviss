@@ -4296,11 +4296,99 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             items += status to { showSafetyNumber() }
         }
+        items += "🔐 Перенести шифрование на другое устройство" to { showKeySyncMenu() }
         val ttl = ttlSeconds(cid)
         items += ("⏱ Исчезающие сообщения: " + ttlLabel(ttl)) to { showTtlPicker() }
         dialog().setTitle("Защита чата")
             .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
             .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun showKeySyncMenu() {
+        dialog().setTitle("Синхронизация шифрования")
+            .setMessage("Создай зашифрованную резервную копию ключа на этом устройстве. На втором устройстве войди в тот же аккаунт и восстанови её с той же секретной фразой. Фраза не отправляется на сервер.")
+            .setItems(arrayOf("Создать / обновить резервную копию", "Восстановить ключ на этом устройстве")) { _, which ->
+                if (which == 0) createE2eeBackup() else restoreE2eeBackup()
+            }
+            .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun keyBackupPassphrase(title: String, onSubmit: (CharArray) -> Unit) {
+        val field = EditText(ctx).apply {
+            hint = "Секретная фраза, минимум 10 символов"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+        }
+        dialog().setTitle(title)
+            .setMessage("Запомни фразу или сохрани её в надёжном менеджере паролей. Без неё восстановить ключ невозможно.")
+            .setView(field)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Продолжить") { _, _ ->
+                val value = field.text.toString()
+                if (value.length < 10) {
+                    toast("Фраза должна содержать минимум 10 символов.")
+                    return@setPositiveButton
+                }
+                onSubmit(value.toCharArray())
+            }.show()
+    }
+
+    private fun createE2eeBackup() {
+        keyBackupPassphrase("Создать резервную копию") { passphrase ->
+            io.execute {
+                val blob = E2ee.exportAccountBackup(ctx, passphrase)
+                passphrase.fill('\\u0000')
+                handler.post {
+                    if (blob.isNullOrBlank()) {
+                        toast("Не удалось создать резервную копию ключа.")
+                        return@post
+                    }
+                    apiRequest(JSONObject().put("action", "e2ee_backup_set").put("backup", blob)) { _, error ->
+                        if (error != null) toast(error)
+                        else toast("Зашифрованная копия сохранена. На втором устройстве выбери «Восстановить ключ».")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun restoreE2eeBackup() {
+        keyBackupPassphrase("Восстановить ключ") { passphrase ->
+            apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
+                if (error != null) {
+                    passphrase.fill('\\u0000')
+                    toast(error)
+                    return@apiRequest
+                }
+                val blob = data?.optString("backup").orEmpty()
+                if (blob.isBlank()) {
+                    passphrase.fill('\\u0000')
+                    toast("Резервной копии нет. Сначала создай её на старом устройстве.")
+                    return@apiRequest
+                }
+                io.execute {
+                    val restored = E2ee.importAccountBackup(ctx, passphrase, blob)
+                    passphrase.fill('\\u0000')
+                    val pub = if (restored) E2ee.myPublicKey(ctx) else ""
+                    handler.post {
+                        if (!restored || pub.isBlank()) {
+                            toast("Не удалось восстановить ключ. Проверь секретную фразу.")
+                            return@post
+                        }
+                        apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", pub)) { _, publishError ->
+                            if (publishError != null) toast(publishError)
+                            else {
+                                myKeyPublished = true
+                                decrypted.clear()
+                                loadPeerKey()
+                                toast("Ключ восстановлен. Старые зашифрованные сообщения теперь доступны на этом устройстве.")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun ttlLabel(sec: Int) = when (sec) {
@@ -4321,7 +4409,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (peerKey.isBlank()) { toast("У собеседника ещё нет ключа шифрования. Пусть обновит приложение и откроет чат."); return }
         val builder = dialog().setTitle("Код безопасности")
             .setMessage("Сравни этот код с собеседником лично или по другому каналу. Если коды совпадают, никто не вклинился в переписку.\n\n" +
-                E2ee.safetyNumber(ctx, peerKey) + "\n\nСообщения шифруются на телефонах, сервер видит только шифртекст. Ключ хранится только на этом устройстве: на другом телефоне старые сообщения не прочитать.")
+                E2ee.safetyNumber(ctx, peerKey) + "\n\nСообщения шифруются на устройствах, сервер видит только шифртекст. Чтобы читать старую переписку на втором устройстве, перенеси ключ через зашифрованную резервную копию в меню «Защита чата».")
             .setPositiveButton("Закрыть", null)
         if (peerKeyState == E2ee.Pin.CHANGED) builder.setNegativeButton("Принять новый ключ") { _, _ ->
             E2ee.acceptKey(ctx, peerId(), peerKey); peerKeyState = E2ee.Pin.SAME; decrypted.clear(); updateLockIcon(); renderMessages()
