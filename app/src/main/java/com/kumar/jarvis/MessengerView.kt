@@ -4206,23 +4206,28 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     fun ensureKeyPublished() {
         if (myKeyPublished || keyBootstrapPending || !Auth.isLoggedIn(ctx)) return
         keyBootstrapPending = true
-        // Do not publish a freshly generated device key over an existing account identity.
-        // On a new phone, offer recovery first so old ciphertext remains readable.
-        if (!E2ee.hasLocalIdentity(ctx)) {
-            apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
-                if (error == null && !data?.optString("backup").isNullOrBlank()) {
-                    keyBootstrapPending = false
-                    dialog().setTitle("Найден ключ шифрования")
-                        .setMessage("Для доступа к старым зашифрованным сообщениям восстанови ключ аккаунта. Если создать новый, старая переписка на этом устройстве не откроется.")
-                        .setPositiveButton("Восстановить") { _, _ -> restoreE2eeBackup() }
-                        .setNegativeButton("Создать новый") { _, _ -> publishLocalE2eeKey() }
-                        .show()
-                } else {
+        io.execute {
+            val hasLocal = E2ee.hasLocalIdentity(ctx)
+            handler.post {
+                if (hasLocal) {
                     publishLocalE2eeKey()
+                } else {
+                    // Do not publish a freshly generated device key over an existing account identity.
+                    // On a new phone, offer recovery first so old ciphertext remains readable.
+                    apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
+                        if (error == null && !data?.optString("backup").isNullOrBlank()) {
+                            keyBootstrapPending = false
+                            dialog().setTitle("Найден ключ шифрования")
+                                .setMessage("Для доступа к старым зашифрованным сообщениям восстанови ключ аккаунта. Если создать новый, старая переписка на этом устройстве не откроется.")
+                                .setPositiveButton("Восстановить") { _, _ -> restoreE2eeBackup() }
+                                .setNegativeButton("Создать новый") { _, _ -> publishLocalE2eeKey() }
+                                .show()
+                        } else {
+                            publishLocalE2eeKey()
+                        }
+                    }
                 }
             }
-        } else {
-            publishLocalE2eeKey()
         }
     }
 
@@ -4404,6 +4409,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun restoreE2eeBackup() {
+        keyBootstrapPending = true
         keyBackupPassphrase("Восстановить ключ") { passphrase ->
             apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
                 if (error != null) {
@@ -4423,6 +4429,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     val pub = if (restored) E2ee.myPublicKey(ctx) else ""
                     handler.post {
                         if (!restored || pub.isBlank()) {
+                            keyBootstrapPending = false
                             toast("Не удалось восстановить ключ. Проверь секретную фразу.")
                             return@post
                         }
