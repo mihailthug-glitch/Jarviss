@@ -4437,12 +4437,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
                 if (error != null) {
                     passphrase.fill('\u0000')
+                    keyBootstrapPending = false
                     toast(error)
                     return@apiRequest
                 }
                 val blob = data?.optString("backup").orEmpty()
                 if (blob.isBlank()) {
                     passphrase.fill('\u0000')
+                    keyBootstrapPending = false
                     toast("Резервной копии нет. Сначала создай её на старом устройстве.")
                     return@apiRequest
                 }
@@ -4457,8 +4459,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             return@post
                         }
                         apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", pub)) { _, publishError ->
-                            if (publishError != null) toast(publishError)
-                            else {
+                            if (publishError != null) {
+                                keyBootstrapPending = false
+                                toast(publishError)
+                            } else {
                                 myKeyPublished = true
                                 keyBootstrapPending = false
                                 decrypted.clear()
