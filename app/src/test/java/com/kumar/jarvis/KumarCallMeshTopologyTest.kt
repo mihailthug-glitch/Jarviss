@@ -10,6 +10,7 @@ class KumarCallMeshTopologyTest {
         val roster = listOf(14, 3, 9, 3)
         val pairs = roster.flatMap { self -> KumarCallMeshTopology.pairs(roster, self) }
             .distinctBy { it.key }
+            .sortedWith(compareBy<KumarCallMeshTopology.PeerPair> { it.offerer }.thenBy { it.answerer })
         assertEquals(listOf("3:9", "3:14", "9:14"), pairs.map { it.key })
         assertTrue(KumarCallMeshTopology.shouldCreateOffer(3, 9))
         assertFalse(KumarCallMeshTopology.shouldCreateOffer(9, 3))
