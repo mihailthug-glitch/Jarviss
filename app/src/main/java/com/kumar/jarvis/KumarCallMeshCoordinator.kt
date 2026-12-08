@@ -18,6 +18,7 @@ internal class KumarCallMeshCoordinator(
     interface Peer {
         fun createOffer(callback: (String?) -> Unit)
         fun createAnswer(callback: (String?) -> Unit)
+        fun createIceRestartOffer(callback: (String?) -> Unit) { createOffer(callback) }
         fun setRemoteDescription(type: SessionDescription.Type, sdp: String, callback: (Boolean) -> Unit)
         fun addIce(candidate: IceCandidate)
         fun close()
@@ -27,7 +28,8 @@ internal class KumarCallMeshCoordinator(
         val peer: Peer,
         val pendingIce: ArrayDeque<IceCandidate> = ArrayDeque(),
         var remoteSdpReady: Boolean = false,
-        var offerStarted: Boolean = false
+        var offerStarted: Boolean = false,
+        var lastRestartAt: Long = 0L
     )
 
     private val links = linkedMapOf<Int, Link>()
@@ -85,6 +87,9 @@ internal class KumarCallMeshCoordinator(
                     }
                 }
             }
+            "ice_restart_request" -> {
+                if (KumarCallMeshTopology.shouldCreateOffer(selfId, from)) startIceRestart(from, link)
+            }
             "ice" -> {
                 val candidate = IceCandidate(
                     data.optString("mid"),
@@ -107,6 +112,22 @@ internal class KumarCallMeshCoordinator(
     }
 
     @Synchronized
+    fun restartPeer(remoteId: Int) {
+        if (closed) return
+        val link = links[remoteId] ?: return
+        if (KumarCallMeshTopology.shouldCreateOffer(selfId, remoteId)) {
+            startIceRestart(remoteId, link)
+        } else {
+            sendTo(remoteId, "ice_restart_request", JSONObject())
+        }
+    }
+
+    @Synchronized
+    fun restartAll() {
+        links.keys.toList().forEach(::restartPeer)
+    }
+
+    @Synchronized
     fun peerIds(): List<Int> = links.keys.sorted()
 
     @Synchronized
@@ -125,6 +146,18 @@ internal class KumarCallMeshCoordinator(
             if (offer == null) {
                 synchronized(this) { if (links[peerId] === link) link.offerStarted = false }
             } else {
+                sendTo(peerId, "offer", JSONObject().put("sdp", offer))
+            }
+        }
+    }
+
+    private fun startIceRestart(peerId: Int, link: Link) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - link.lastRestartAt < 5000L) return
+        link.lastRestartAt = now
+        link.remoteSdpReady = false
+        link.peer.createIceRestartOffer { offer ->
+            if (offer != null && !closed && links[peerId] === link) {
                 sendTo(peerId, "offer", JSONObject().put("sdp", offer))
             }
         }
