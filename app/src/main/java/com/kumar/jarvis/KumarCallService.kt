@@ -111,7 +111,7 @@ class KumarCallService : Service() {
             this@KumarCallService.startGroupMesh(iceServers, selfId, roster)
         fun updateGroupRoster(roster: List<Int>) = this@KumarCallService.updateGroupRoster(roster)
         fun setGroupMicrophoneEnabled(enabled: Boolean) = this@KumarCallService.meshMedia?.setMicrophoneEnabled(enabled)
-        fun setGroupCameraEnabled(enabled: Boolean) = this@KumarCallService.meshMedia?.setCameraEnabled(enabled)
+        fun setGroupCameraEnabled(enabled: Boolean) = this@KumarCallService.setGroupCameraEnabled(enabled)
         fun groupPeerIds(): List<Int> = this@KumarCallService.meshCoordinator?.peerIds().orEmpty()
         fun groupEglContext(): org.webrtc.EglBase.Context? = this@KumarCallService.meshMedia?.egl?.eglBaseContext
         fun groupLocalVideoTrack(): VideoTrack? = this@KumarCallService.meshMedia?.videoTrack
@@ -190,10 +190,9 @@ class KumarCallService : Service() {
             if (video) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             startForeground(NOTIFICATION_ID, notification, types)
         } else if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(
-                NOTIFICATION_ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
+            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (video) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            startForeground(NOTIFICATION_ID, notification, types)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -360,6 +359,14 @@ class KumarCallService : Service() {
             callUiListener?.onParticipantLeft(uid)
         }
         meshCoordinator?.updateRoster(meshRoster)
+    }
+
+    private fun setGroupCameraEnabled(enabled: Boolean) {
+        if (enabled && !activeCallVideo) {
+            activeCallVideo = true
+            startCallNotification(true)
+        }
+        meshMedia?.setCameraEnabled(enabled)
     }
 
     private fun closeGroupMesh() {
