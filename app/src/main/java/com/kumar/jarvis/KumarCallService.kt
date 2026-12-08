@@ -33,6 +33,7 @@ interface KumarCallUiListener {
     fun onRemoteVideo(track: VideoTrack)
     fun onParticipantVideo(uid: Int, track: VideoTrack) { onRemoteVideo(track) }
     fun onParticipantState(uid: Int, state: PeerConnection.PeerConnectionState) {}
+    fun onParticipantLeft(uid: Int) {}
     fun onPeerState(state: PeerConnection.PeerConnectionState)
     fun onCallError(message: String)
     fun onMicrophoneChanged(enabled: Boolean)
@@ -301,8 +302,10 @@ class KumarCallService : Service() {
         callSession = null
         ensureAudioRouter()
         meshSelfId = selfId
+        val rosterEventsReceivedBeforeMedia = meshRoster.toList()
         meshRoster.clear()
         meshRoster.addAll(roster.filter { it > 0 })
+        meshRoster.addAll(rosterEventsReceivedBeforeMedia)
         meshRoster.add(selfId)
         val media = KumarCallSharedMedia(applicationContext)
         meshMedia = media
@@ -611,7 +614,10 @@ class KumarCallService : Service() {
                 val uid = event.optInt("uid")
                 if (uid > 0) {
                     meshRoster.remove(uid)
+                    meshRemoteVideos.remove(uid)
+                    meshPeerStates.remove(uid)
                     meshCoordinator?.updateRoster(meshRoster)
+                    callUiListener?.onParticipantLeft(uid)
                 }
                 signalingListener?.invoke(event)
             }
