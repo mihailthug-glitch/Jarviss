@@ -338,7 +338,13 @@ class KumarCallService : Service() {
                     onError = { uid, message -> handler.post { callUiListener?.onCallError("Участник $uid: $message") } }
                 )
             },
-            sendSignal = { kind, data -> sendCallSignal(kind, data) }
+            sendSignal = { kind, data ->
+                // WebRTC callbacks run on native threads. Serialize WebSocket writes
+                // and pending-signal queue access on the service handler thread.
+                handler.post {
+                    if (meshCoordinator === coordinator) sendCallSignal(kind, data)
+                }
+            }
         )
         meshCoordinator = coordinator
         coordinator.updateRoster(meshRoster)
