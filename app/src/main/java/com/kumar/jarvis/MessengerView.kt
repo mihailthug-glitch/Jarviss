@@ -4267,7 +4267,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     updateLockIcon()
                     renderMessages()
                 }
-        }
     }
 
     /** For an encrypted message returns a copy with the decrypted type/text/media; other messages unchanged. */
