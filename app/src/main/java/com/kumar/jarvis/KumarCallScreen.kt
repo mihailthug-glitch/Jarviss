@@ -392,6 +392,7 @@ class KumarCallScreen(
         val showGrid = participantTracks.isNotEmpty()
         participantGrid.visibility = if (showGrid) View.VISIBLE else View.GONE
         remoteRenderer.visibility = if (showGrid) View.INVISIBLE else View.VISIBLE
+        remotePlaceholder.visibility = if (showGrid) View.GONE else View.VISIBLE
     }
     fun removeParticipant(uid: Int) {
         participantTracks.remove(uid)
@@ -399,6 +400,7 @@ class KumarCallScreen(
         val showGrid = participantTracks.isNotEmpty()
         participantGrid.visibility = if (showGrid) View.VISIBLE else View.GONE
         remoteRenderer.visibility = if (showGrid) View.INVISIBLE else View.VISIBLE
+        remotePlaceholder.visibility = if (showGrid) View.GONE else View.VISIBLE
     }
     fun release() {
         connectedAt = 0L
