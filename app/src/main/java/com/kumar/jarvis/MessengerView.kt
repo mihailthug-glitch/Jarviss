@@ -147,6 +147,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var messagesScroll: ScrollView? = null
     private var chatInput: EditText? = null
     private var screenVisible = false
+    private var chatsTitleTapCount = 0
+    private var chatsTitleLastTapAt = 0L
     private val callActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == KumarCallService.ACTION_HANGUP_EVENT && activeCallId != null) {
@@ -299,7 +301,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val labels = mutableListOf<String>()
         val actions = mutableListOf<() -> Unit>()
         fun item(label: String, run: () -> Unit) { labels += label; actions += run }
-        if (dm) item("Профиль собеседника") { showUserProfile(peerId()) } else item("О группе") { showConversationInfo() }
+        val convType = activeConversation?.optString("type")
+        if (dm) item("Профиль собеседника") { showUserProfile(peerId()) }
+        else if (convType == "group") {
+            item("О группе") { showConversationInfo() }
+            item("Добавить участников") { showGroupMemberIdsDialog() }
+            item("Покинуть группу") {
+                val cid = activeConvId ?: return@item
+                dialog().setTitle("Покинуть группу?").setMessage("Ты больше не будешь получать сообщения этой группы.")
+                    .setNegativeButton("Отмена", null).setPositiveButton("Выйти") { _, _ ->
+                        apiRequest(JSONObject().put("action", "leave").put("conv_id", cid)) { _, error ->
+                            if (error != null) toast(error) else {
+                                activeConversation = null; activeConvId = null; build(); loadConversations()
+                            }
+                        }
+                    }.show()
+            }
+        } else item("О Kumar CHAT") { showConversationInfo() }
         item("Поиск по чату") { showChatSearch() }
         item("Kumar Music") { showMusicRoomForCurrentChat() }
         item(when {
@@ -979,7 +997,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         ownAvatarHost = accountAvatar
         top.addView(accountAvatar, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(10) })
         renderOwnAvatar(accountAvatar, 36)
-        top.addView(tv("Чаты", 24f, pal.text, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(tv("Чаты", 24f, pal.text, true).apply {
+            setOnClickListener { handleChatsTitleTap() }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         top.addView(flatIcon(R.drawable.ic_search, "Поиск чатов") { toggleSearch() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         top.addView(flatIcon(R.drawable.ic_plus, "Новый чат") { showNewChat() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         col.addView(top)
@@ -1266,8 +1286,165 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showNewChat() {
-        focusSearch()
-        toast("Введи имя, @username или Kumar ID")
+        dialog().bottom().setTitle("Новый диалог")
+            .setItems(arrayOf("Личный чат", "Создать группу")) { _, which ->
+                if (which == 0) {
+                    focusSearch()
+                    toast("Введи имя, @username или Kumar ID")
+                } else showCreateGroup()
+            }.show()
+    }
+
+    private fun showCreateGroup() {
+        val form = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val title = EditText(ctx).apply {
+            hint = "Название группы"
+            setSingleLine()
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            background = round(pal.panel, 12, pal.stroke)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val members = EditText(ctx).apply {
+            hint = "Kumar ID участников через запятую (необязательно)"
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            background = round(pal.panel, 12, pal.stroke)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 2
+        }
+        form.addView(title)
+        form.addView(members, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        dialog().setTitle("Новая группа").setView(form)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Создать") { _, _ ->
+                val groupTitle = title.text.toString().trim()
+                if (groupTitle.isBlank()) { toast("Укажи название группы."); return@setPositiveButton }
+                val ids = members.text.toString().split(",", ";", "\\n", " ")
+                    .mapNotNull { it.trim().removePrefix("@").toLongOrNull() }
+                    .filter { it != 0L }.distinct().take(49)
+                val request = JSONObject().put("action", "create_group").put("title", groupTitle)
+                    .put("members", JSONArray(ids))
+                apiRequest(request) { data, error ->
+                    if (error != null) { toast(error); return@apiRequest }
+                    val conv = data?.optJSONObject("conversation") ?: return@apiRequest
+                    loadConversations()
+                    openConversation(conv)
+                    toast("Группа создана.")
+                }
+            }.show()
+    }
+
+    private fun showGroupMemberIdsDialog() {
+        val input = EditText(ctx).apply {
+            hint = "Kumar ID через запятую"
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 2
+        }
+        dialog().setTitle("Добавить участников").setView(input)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Добавить") { _, _ ->
+                val ids = input.text.toString().split(",", ";", "\\n", " ")
+                    .mapNotNull { it.trim().removePrefix("@").toLongOrNull() }
+                    .filter { it != 0L }.distinct().take(49)
+                val cid = activeConvId ?: return@setPositiveButton
+                if (ids.isEmpty()) { toast("Укажи хотя бы один Kumar ID."); return@setPositiveButton }
+                apiRequest(JSONObject().put("action", "add_members").put("conv_id", cid).put("members", JSONArray(ids))) { _, error ->
+                    if (error != null) toast(error) else {
+                        toast("Участники добавлены.")
+                        loadConversations()
+                    }
+                }
+            }.show()
+    }
+
+    private fun handleChatsTitleTap() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - chatsTitleLastTapAt > 1800L) chatsTitleTapCount = 0
+        chatsTitleLastTapAt = now
+        chatsTitleTapCount++
+        if (chatsTitleTapCount >= 5) {
+            chatsTitleTapCount = 0
+            openAdminEntry()
+        }
+    }
+
+    private fun openAdminEntry() {
+        val saved = MessengerPrefs.p(ctx).getString("admin_token", "").orEmpty()
+        if (saved.isNotBlank()) {
+            apiRequest(JSONObject().put("action", "admin_check").put("admin_token", saved)) { _, error ->
+                if (error == null) showAdminPanel(saved)
+                else {
+                    MessengerPrefs.p(ctx).edit().remove("admin_token").apply()
+                    requestAdminPassword()
+                }
+            }
+            return
+        }
+        requestAdminPassword()
+    }
+
+    private fun requestAdminPassword() {
+        val password = EditText(ctx).apply {
+            hint = "Админ-пароль"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+        }
+        dialog().setTitle("KUMAR ADMIN").setMessage("Подтверди доступ к панели управления.")
+            .setView(password).setNegativeButton("Отмена", null)
+            .setPositiveButton("Войти") { _, _ ->
+                apiRequest(JSONObject().put("action", "admin_login").put("password", password.text.toString())) { data, error ->
+                    if (error != null) { toast(error); return@apiRequest }
+                    val token = data?.optString("admin_token").orEmpty()
+                    if (token.isBlank()) { toast("Сервер не выдал админ-сессию."); return@apiRequest }
+                    MessengerPrefs.p(ctx).edit().putString("admin_token", token).apply()
+                    showAdminPanel(token)
+                }
+            }.show()
+    }
+
+    private fun showAdminPanel(token: String) {
+        dialog().setTitle("KUMAR ADMIN")
+            .setItems(arrayOf("Управление Kumar CHAT")) { _, which ->
+                if (which == 0) showKumarChatManagement(token)
+            }
+            .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun showKumarChatManagement(token: String) {
+        val input = EditText(ctx).apply {
+            hint = "Сообщение для всех пользователей"
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            minLines = 3
+            maxLines = 7
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        dialog().setTitle("Управление Kumar CHAT")
+            .setMessage("Сообщение будет опубликовано от имени KUMAR.")
+            .setView(input).setNegativeButton("Отмена", null)
+            .setPositiveButton("Отправить всем") { _, _ ->
+                val text = input.text.toString().trim()
+                if (text.isBlank()) { toast("Напиши сообщение."); return@setPositiveButton }
+                apiRequest(JSONObject().put("action", "admin_send_global").put("admin_token", token).put("text", text)) { _, error ->
+                    if (error != null) {
+                        if (error.contains("сессия", true) || error.contains("админ", true)) {
+                            MessengerPrefs.p(ctx).edit().remove("admin_token").apply()
+                        }
+                        toast(error)
+                    } else {
+                        toast("Сообщение отправлено всем в Kumar CHAT.")
+                        loadConversations()
+                    }
+                }
+            }.show()
     }
 
     private fun searchUsers(q: String) {
@@ -1363,14 +1540,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         updateHeaderStatus()
         who.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         top.addView(who, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(flatIcon(R.drawable.ic_video, "Видеозвонок") { startCall(true) }, LinearLayout.LayoutParams(dp(44), dp(44)))
-        // Voice call: a filled accent button with a proper handset icon.
-        val callButton = flatIcon(R.drawable.ic_call, "Голосовой звонок", pal.onAccent) { startCall(false) }.apply {
-            setPadding(dp(9), dp(9), dp(9), dp(9))
-            background = round(pal.accent, 20)
-            Glass.pressable(this)
+        if (conv.optString("type") != "global") {
+            top.addView(flatIcon(R.drawable.ic_video, "Видеозвонок") { startCall(true) }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            // Group calls are wired only after multi-peer WebRTC is active; avoid offering a false button meanwhile.
+            val callButton = flatIcon(R.drawable.ic_call, "Голосовой звонок", pal.onAccent) { startCall(false) }.apply {
+                setPadding(dp(9), dp(9), dp(9), dp(9))
+                background = round(pal.accent, 20)
+                Glass.pressable(this)
+            }
+            top.addView(callButton, LinearLayout.LayoutParams(dp(38), dp(38)).apply { leftMargin = dp(4); rightMargin = dp(2) })
         }
-        top.addView(callButton, LinearLayout.LayoutParams(dp(38), dp(38)).apply { leftMargin = dp(4); rightMargin = dp(2) })
         top.addView(flatIcon(R.drawable.ic_more, "Меню чата") { showChatMenu() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         root.addView(top)
 
@@ -1461,6 +1640,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val peer = conv.optJSONObject("peer")
         val message = if (conv.optString("type") == "group") {
             "Группа\nУчастников: " + conv.optInt("members_count") + "\nID: " + conv.optString("id")
+        } else if (conv.optString("type") == "global") {
+            "Общий чат всех зарегистрированных пользователей Kumar.\nУчастников: " + conv.optInt("members_count")
         } else {
             "Личный диалог\n" + (peer?.optString("name") ?: conv.optString("title")) +
                 "\nKumar ID: " + (peer?.optString("kumar_id") ?: "—")
@@ -1522,14 +1703,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setPadding(dp(12), dp(8), dp(12), dp(6))
                 background = round(if (mine) pal.bubbleOut else pal.bubbleIn, 18, if (mine) Color.argb(90, 225, 29, 72) else pal.hair)
             }
-            if (!mine && activeConversation?.optString("type") == "group") {
+            if (!mine && activeConversation?.optString("type") in setOf("group", "global")) {
                 if (!sameGroup) {
                     val authorRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                     authorRow.addView(marketAvatarView(msg.optJSONObject("author"), model.authorName.trim().take(1).ifBlank { "K" }.uppercase(), 22),
                         LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(6) })
-                    authorRow.addView(tv(model.authorName + marketBadge(msg.optJSONObject("author")).let { if (it.isNotBlank()) " $it" else "" }, 11f, marketNameColor(msg.optJSONObject("author")).takeIf { it != pal.text } ?: pal.accent, true).apply {
-                        setOnClickListener { showUserProfile(authorId) }
-                    })
+                    val systemAuthor = msg.optJSONObject("author")?.optBoolean("system") == true || model.authorName == "KUMAR"
+                    val authorLabel = tv(model.authorName + if (systemAuthor) " ◆" else marketBadge(msg.optJSONObject("author")).let { if (it.isNotBlank()) " $it" else "" },
+                        11f, if (systemAuthor) Color.rgb(255, 35, 75) else marketNameColor(msg.optJSONObject("author")).takeIf { it != pal.text } ?: pal.accent, true).apply {
+                        if (!systemAuthor && authorId != 0L) setOnClickListener { showUserProfile(authorId) }
+                    }
+                    authorRow.addView(authorLabel)
+                    if (systemAuthor) ObjectAnimator.ofFloat(authorLabel, "alpha", 0.42f, 1f).apply {
+                        duration = 720L
+                        repeatCount = ObjectAnimator.INFINITE
+                        repeatMode = ObjectAnimator.REVERSE
+                        start()
+                    }
                     bubble.addView(authorRow)
                 }
             }
