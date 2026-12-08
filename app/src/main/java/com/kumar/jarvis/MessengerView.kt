@@ -356,16 +356,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 }
                 pendingOut -> row.addView(action("Заявка отправлена", false) { toast("Заявка уже ожидает ответа.") }, LinearLayout.LayoutParams(-1, -2))
                 pendingIn -> row.addView(action("Принять заявку", true) {
-                    apiRequest(JSONObject().put("view", true).put("section", "requests")) { requests, reqError ->
-                        if (reqError != null) { toast(reqError); return@apiRequest }
-                        val incoming = requests?.optJSONArray("incoming") ?: JSONArray()
-                        val requestId = (0 until incoming.length()).mapNotNull { incoming.optJSONObject(it) }
-                            .firstOrNull { it.optJSONObject("user")?.optLong("id", 0L) == targetId }
-                            ?.optString("request_id").orEmpty()
-                        if (requestId.isBlank()) { toast("Заявка уже обработана."); loadPeerRelationship(targetId, host); return@apiRequest }
-                        apiRequest(JSONObject().put("action", "friend_accept").put("request_id", requestId)) { _, err ->
-                            if (err != null) toast(err) else { toast("Теперь вы друзья!"); loadPeerRelationship(targetId, host) }
-                        }
+                    val requestId = relation.optString("request_id")
+                    apiRequest(JSONObject().put("action", "friend_accept").put("target", targetId)
+                        .put("request_id", requestId)) { _, err ->
+                        if (err != null) toast(err) else { toast("Теперь вы друзья!"); loadPeerRelationship(targetId, host) }
                     }
                 }, LinearLayout.LayoutParams(-1, -2))
                 blocked -> row.addView(action("Взаимодействие ограничено", false) { toast("Между аккаунтами есть блокировка.") }, LinearLayout.LayoutParams(-1, -2))
