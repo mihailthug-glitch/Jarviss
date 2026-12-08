@@ -142,6 +142,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var e2eeReady = false
     private var lockButton: TextView? = null
     private val decrypted = HashMap<String, JSONObject?>()
+    private val decrypting = mutableSetOf<String>()
+    private var decryptRenderPending = false
     private var myKeyPublished = false
     private var keyBootstrapPending = false
     private var messagesHost: LinearLayout? = null
@@ -4252,7 +4254,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Publishes our public key once, then fetches and pins the peer's key before anything is sent or shown. */
     private fun loadPeerKey() {
-        peerKey = ""; peerKeyState = E2ee.Pin.NEW; e2eeReady = !isDm(); decrypted.clear()
+        peerKey = ""; peerKeyState = E2ee.Pin.NEW; e2eeReady = !isDm(); decrypted.clear(); decrypting.clear()
         updateLockIcon()
         if (!isDm()) return
         val cid = activeConvId
@@ -4278,16 +4280,40 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val cached = decrypted[id]
         val payload = if (decrypted.containsKey(id)) cached else {
             if (peerKey.isBlank()) null else {
-                val plain = E2ee.decrypt(ctx, peerKey, activeConvId.orEmpty(), msg.optString("text"))
-                val parsed = plain?.let { try { JSONObject(it) } catch (_: Exception) { null } }
-                decrypted[id] = parsed
-                parsed
+                if (decrypting.add(id)) {
+                    val cid = activeConvId.orEmpty()
+                    val key = peerKey
+                    val blob = msg.optString("text")
+                    io.execute {
+                        val plain = E2ee.decrypt(ctx, key, cid, blob)
+                        val parsed = plain?.let { try { JSONObject(it) } catch (_: Exception) { null } }
+                        handler.post {
+                            decrypting.remove(id)
+                            if (cid == activeConvId && key == peerKey) {
+                                decrypted[id] = parsed
+                                if (!decryptRenderPending) {
+                                    decryptRenderPending = true
+                                    handler.postDelayed({
+                                        decryptRenderPending = false
+                                        renderMessages()
+                                    }, 100)
+                                }
+                            }
+                        }
+                    }
+                }
+                null
             }
         }
         val copy = JSONObject(msg.toString())
         if (payload == null) {
             copy.put("type", "text")
-            copy.put("text", if (!e2eeReady) "🔒 Расшифровываю…" else "🔒 Не удалось расшифровать: сообщение с другого устройства или ключ изменился.")
+            copy.put("text", when {
+                !e2eeReady -> "🔒 Подключаю шифрование…"
+                decrypting.contains(id) -> "🔒 Расшифровываю…"
+                peerKey.isBlank() -> "🔒 Нет открытого ключа собеседника."
+                else -> "🔒 Не удалось расшифровать: проверь синхронизацию ключей."
+            })
             copy.remove("media")
         } else {
             copy.put("type", payload.optString("t", "text"))
