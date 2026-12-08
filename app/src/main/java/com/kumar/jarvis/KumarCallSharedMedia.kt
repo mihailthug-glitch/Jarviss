@@ -130,7 +130,20 @@ internal class KumarCallSharedMedia(context: Context) : AutoCloseable {
         val peer = factory.createPeerConnection(config, observer)
             ?: throw IllegalStateException("Не удалось создать WebRTC PeerConnection")
         peer.addTrack(audioTrack, listOf("kumar-mesh-media"))
-        peer.addTrack(videoTrack, listOf("kumar-mesh-media"))
+        val videoSender = peer.addTrack(videoTrack, listOf("kumar-mesh-media"))
+        // Mesh duplicates the local video stream to every remote peer. Keep each
+        // outgoing leg deliberately modest so a full 8-person call does not saturate uplink.
+        try {
+            val parameters = videoSender.parameters
+            parameters.encodings.forEach { encoding ->
+                encoding.maxBitrateBps = 450_000
+                encoding.maxFramerate = 18
+                encoding.scaleResolutionDownBy = 1.5
+            }
+            videoSender.parameters = parameters
+        } catch (error: Exception) {
+            Log.w("KumarCallMesh", "Could not apply mesh video limits", error)
+        }
         return peer
     }
 
