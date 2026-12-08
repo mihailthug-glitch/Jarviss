@@ -151,9 +151,13 @@ object E2ee {
             val publicKey = kf.generatePublic(X509EncodedKeySpec(Base64.decode(pub, Base64.NO_WRAP)))
             val privateKey = kf.generatePrivate(PKCS8EncodedKeySpec(Base64.decode(priv, Base64.NO_WRAP)))
             if (publicKey.algorithm != "EC" || privateKey.algorithm != "EC") return false
-            SecretStore.put(ctx, priv, privField(ctx))
-            Brain.prefs(ctx).edit().putString(pubPref(ctx), pub).apply()
-            true
+            val agreement = KeyAgreement.getInstance("ECDH").apply {
+                init(privateKey)
+                doPhase(publicKey, true)
+            }
+            if (agreement.generateSecret().size != 32) return false
+            if (!SecretStore.put(ctx, priv, privField(ctx))) return false
+            Brain.prefs(ctx).edit().putString(pubPref(ctx), pub).commit()
         } catch (_: Exception) { false }
     }
 
