@@ -4189,7 +4189,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     // ---- end-to-end encryption, disappearing messages, attachments ----
     private fun isDm() = activeConversation?.optString("type") == "dm"
     private fun peerId() = activeConversation?.optJSONObject("peer")?.optLong("id", 0L) ?: 0L
-    private fun encryptionActive() = isDm() && peerKey.isNotBlank() && peerKeyState != E2ee.Pin.CHANGED
+    private fun encryptionActive() = isDm() && myKeyPublished && e2eeReady &&
+        peerKey.isNotBlank() && peerKeyState != E2ee.Pin.CHANGED
 
     private fun updateLockIcon() {
         updateHeaderStatus()
@@ -4253,14 +4254,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         updateLockIcon()
         if (!isDm()) return
         val cid = activeConvId
-        io.execute {
-            val mine = try { E2ee.myPublicKey(ctx) } catch (_: Exception) { "" }
-            handler.post {
-                if (mine.isNotBlank() && !myKeyPublished) {
-                    myKeyPublished = true
-                    apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", mine)) { _, error -> if (error != null) myKeyPublished = false }
-                }
-                apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", peerId())) { data, error ->
+        ensureKeyPublished()
+        apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", peerId())) { data, error ->
                     if (cid != activeConvId) return@apiRequest
                     val key = if (error == null) data?.optString("key").orEmpty() else ""
                     if (key.isNotBlank()) {
@@ -4272,7 +4267,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     updateLockIcon()
                     renderMessages()
                 }
-            }
         }
     }
 
@@ -4311,21 +4305,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         replyTo?.optString("id")?.takeIf { it.isNotBlank() }?.let { body.put("reply_to", it) }
         ttlSeconds(cid).takeIf { it > 0 }?.let { body.put("ttl", it) }
         if (isDm()) {
-            if (!e2eeReady) { toast("Готовлю шифрование… повтори через секунду."); done("wait"); return }
-            if (peerKey.isNotBlank()) {
-                if (peerKeyState == E2ee.Pin.CHANGED) {
-                    toast("Ключ собеседника изменился. Открой 🔒 и проверь код безопасности.")
-                    done("key changed"); return
-                }
-                val payload = JSONObject().put("t", type).put("text", text)
-                media?.let { payload.put("media", it) }
-                val blob = E2ee.encrypt(ctx, peerKey, cid, payload.toString())
-                if (blob == null) { toast("Не удалось зашифровать сообщение."); done("crypto"); return }
-                body.put("type", "e2e").put("text", blob)
-            } else {
-                body.put("type", type).put("text", text)
-                media?.let { body.put("media", it) }
+            if (!myKeyPublished) {
+                toast("Ключ аккаунта ещё не готов. Если это новое устройство, восстанови ключ из резервной копии.")
+                done("key not ready"); return
             }
+            if (!e2eeReady || peerKey.isBlank()) {
+                toast("У собеседника ещё нет ключа шифрования. Пусть он откроет Kumar Messenger.")
+                done("peer key missing"); return
+            }
+            if (peerKeyState == E2ee.Pin.CHANGED) {
+                toast("Ключ собеседника изменился. Открой 🔒 и проверь код безопасности.")
+                done("key changed"); return
+            }
+            val payload = JSONObject().put("t", type).put("text", text)
+            media?.let { payload.put("media", it) }
+            val blob = E2ee.encrypt(ctx, peerKey, cid, payload.toString())
+            if (blob == null) { toast("Не удалось зашифровать сообщение."); done("crypto"); return }
+            body.put("type", "e2e").put("text", blob)
         } else {
             body.put("type", type).put("text", text)
             media?.let { body.put("media", it) }
