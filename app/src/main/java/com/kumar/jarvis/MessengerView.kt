@@ -4368,7 +4368,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             .setNegativeButton("Закрыть", null).show()
     }
 
-    private fun keyBackupPassphrase(title: String, onSubmit: (CharArray) -> Unit) {
+    private fun keyBackupPassphrase(title: String, onCancel: () -> Unit = {}, onSubmit: (CharArray) -> Unit) {
         val field = EditText(ctx).apply {
             hint = "Секретная фраза, минимум 10 символов"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -4378,7 +4378,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         dialog().setTitle(title)
             .setMessage("Запомни фразу или сохрани её в надёжном менеджере паролей. Без неё восстановить ключ невозможно.")
             .setView(field)
-            .setNegativeButton("Отмена", null)
+            .setNegativeButton("Отмена") { _, _ -> onCancel() }
             .setPositiveButton("Продолжить") { _, _ ->
                 val value = field.text.toString()
                 if (value.length < 10) {
@@ -4410,7 +4410,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun restoreE2eeBackup() {
         keyBootstrapPending = true
-        keyBackupPassphrase("Восстановить ключ") { passphrase ->
+        keyBackupPassphrase("Восстановить ключ", onCancel = { keyBootstrapPending = false }) { passphrase ->
             apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
                 if (error != null) {
                     passphrase.fill('\u0000')
