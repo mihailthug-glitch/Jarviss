@@ -69,6 +69,7 @@ internal class KumarCallParticipantGrid(
         }
         val renderer = SurfaceViewRenderer(context).apply {
             init(eglContext, null)
+            setZOrderMediaOverlay(true)
             setEnableHardwareScaler(true)
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
             setMirror(false)
