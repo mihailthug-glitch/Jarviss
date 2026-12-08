@@ -143,6 +143,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var lockButton: TextView? = null
     private val decrypted = HashMap<String, JSONObject?>()
     private var myKeyPublished = false
+    private var keyBootstrapPending = false
     private var messagesHost: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
     private var chatInput: EditText? = null
@@ -4203,13 +4204,40 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Makes sure the server knows our public key so others can already encrypt to us. Safe to call often. */
     fun ensureKeyPublished() {
-        if (myKeyPublished || !Auth.isLoggedIn(ctx)) return
+        if (myKeyPublished || keyBootstrapPending || !Auth.isLoggedIn(ctx)) return
+        keyBootstrapPending = true
+        // Do not publish a freshly generated device key over an existing account identity.
+        // On a new phone, offer recovery first so old ciphertext remains readable.
+        if (!E2ee.hasLocalIdentity(ctx)) {
+            apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
+                if (error == null && !data?.optString("backup").isNullOrBlank()) {
+                    keyBootstrapPending = false
+                    dialog().setTitle("Найден ключ шифрования")
+                        .setMessage("Для доступа к старым зашифрованным сообщениям восстанови ключ аккаунта. Если создать новый, старая переписка на этом устройстве не откроется.")
+                        .setPositiveButton("Восстановить") { _, _ -> restoreE2eeBackup() }
+                        .setNegativeButton("Создать новый") { _, _ -> publishLocalE2eeKey() }
+                        .show()
+                } else {
+                    publishLocalE2eeKey()
+                }
+            }
+        } else {
+            publishLocalE2eeKey()
+        }
+    }
+
+    private fun publishLocalE2eeKey() {
         io.execute {
             val mine = try { E2ee.myPublicKey(ctx) } catch (_: Exception) { "" }
             handler.post {
-                if (mine.isBlank() || myKeyPublished) return@post
-                myKeyPublished = true
-                apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", mine)) { _, error -> if (error != null) myKeyPublished = false }
+                if (mine.isBlank() || myKeyPublished) {
+                    keyBootstrapPending = false
+                    return@post
+                }
+                apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", mine)) { _, error ->
+                    keyBootstrapPending = false
+                    myKeyPublished = error == null
+                }
             }
         }
     }
@@ -4402,6 +4430,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             if (publishError != null) toast(publishError)
                             else {
                                 myKeyPublished = true
+                                keyBootstrapPending = false
                                 decrypted.clear()
                                 loadPeerKey()
                                 toast("Ключ восстановлен. Старые зашифрованные сообщения теперь доступны на этом устройстве.")
