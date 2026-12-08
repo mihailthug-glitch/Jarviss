@@ -95,7 +95,8 @@ class KumarCallMeshCoordinatorTest {
         }
         answerer.updateRoster(listOf(2, 5))
         answerer.restartPeer(2)
-        assertTrue(sent.any { it.first == "ice_restart_request" && it.second.optInt("to") == 2 })
+        answerer.restartPeer(2)
+        assertEquals(1, sent.count { it.first == "ice_restart_request" && it.second.optInt("to") == 2 })
         answerer.close()
     }
 
