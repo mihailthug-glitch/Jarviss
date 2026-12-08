@@ -1378,9 +1378,19 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun openAdminEntry() {
         val saved = MessengerPrefs.p(ctx).getString("admin_token", "").orEmpty()
         if (saved.isNotBlank()) {
-            showAdminPanel(saved)
+            apiRequest(JSONObject().put("action", "admin_check").put("admin_token", saved)) { _, error ->
+                if (error == null) showAdminPanel(saved)
+                else {
+                    MessengerPrefs.p(ctx).edit().remove("admin_token").apply()
+                    requestAdminPassword()
+                }
+            }
             return
         }
+        requestAdminPassword()
+    }
+
+    private fun requestAdminPassword() {
         val password = EditText(ctx).apply {
             hint = "Админ-пароль"
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
