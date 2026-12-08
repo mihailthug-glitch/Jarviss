@@ -11,6 +11,7 @@ class KumarCallMeshCoordinatorTest {
     private class FakePeer : KumarCallMeshCoordinator.Peer {
         var offers = 0
         var answers = 0
+        var restartOffers = 0
         var closed = false
         val remoteIce = mutableListOf<IceCandidate>()
         private var remoteCallback: ((Boolean) -> Unit)? = null
@@ -21,6 +22,10 @@ class KumarCallMeshCoordinatorTest {
         override fun createAnswer(callback: (String?) -> Unit) {
             answers++
             callback("answer-sdp")
+        }
+        override fun createIceRestartOffer(callback: (String?) -> Unit) {
+            restartOffers++
+            callback("restart-sdp")
         }
         override fun setRemoteDescription(
             type: SessionDescription.Type,
@@ -72,4 +77,26 @@ class KumarCallMeshCoordinatorTest {
         mesh.close()
         assertTrue(peers.getValue(12).closed)
     }
+    @Test fun onlyOffererCreatesIceRestartAndOtherSideRequestsIt() {
+        val offererPeers = mutableMapOf<Int, FakePeer>()
+        val sent = mutableListOf<Pair<String, JSONObject>>()
+        val offerer = KumarCallMeshCoordinator(2, { id -> FakePeer().also { offererPeers[id] = it } }) { kind, data ->
+            sent += kind to JSONObject(data.toString())
+        }
+        offerer.updateRoster(listOf(2, 5))
+        offerer.restartPeer(5)
+        offerer.restartPeer(5)
+        assertEquals(1, offererPeers.getValue(5).restartOffers)
+        assertTrue(sent.any { it.first == "offer" && it.second.optInt("to") == 5 })
+        offerer.close()
+
+        val answerer = KumarCallMeshCoordinator(5, { FakePeer() }) { kind, data ->
+            sent += kind to JSONObject(data.toString())
+        }
+        answerer.updateRoster(listOf(2, 5))
+        answerer.restartPeer(2)
+        assertTrue(sent.any { it.first == "ice_restart_request" && it.second.optInt("to") == 2 })
+        answerer.close()
+    }
+
 }
