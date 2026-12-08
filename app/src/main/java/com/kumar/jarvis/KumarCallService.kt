@@ -319,12 +319,16 @@ class KumarCallService : Service() {
                     iceServers = iceServers,
                     onLocalIce = { peerId, candidate -> coordinator.onLocalIce(peerId, candidate) },
                     onRemoteVideo = { uid, track -> handler.post {
-                        meshRemoteVideos[uid] = track
-                        callUiListener?.onParticipantVideo(uid, track)
+                        if (meshCoordinator?.peerIds()?.contains(uid) == true) {
+                            meshRemoteVideos[uid] = track
+                            callUiListener?.onParticipantVideo(uid, track)
+                        }
                     } },
                     onState = { uid, state -> handler.post {
-                        meshPeerStates[uid] = state
-                        callUiListener?.onParticipantState(uid, state)
+                        if (meshCoordinator?.peerIds()?.contains(uid) == true) {
+                            meshPeerStates[uid] = state
+                            callUiListener?.onParticipantState(uid, state)
+                        }
                     } },
                     onError = { uid, message -> handler.post { callUiListener?.onCallError("Участник $uid: $message") } }
                 )
