@@ -717,7 +717,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callScreen = KumarCallScreen(
             ctx, eglContext,
             onMic = { binder.setGroupMicrophoneEnabled(it) },
-            onCamera = { binder.setGroupCameraEnabled(it) },
+            onCamera = { enabled ->
+                if (enabled && ctx.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    callScreen?.setCameraEnabled(false)
+                    (ctx as? Activity)?.requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 7422)
+                    toast("Разреши доступ к камере и нажми кнопку камеры ещё раз.")
+                } else binder.setGroupCameraEnabled(enabled)
+            },
             onSwitchCamera = { binder.switchGroupCamera() },
             onAddParticipant = { toast("Участники подключаются из группового чата.") },
             onAudioRoute = { binder.nextAudioRoute() },
@@ -2470,7 +2476,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 callScreen = KumarCallScreen(
                     ctx, eglContext,
                     onMic = { callService?.setGroupMicrophoneEnabled(it) },
-                    onCamera = { callService?.setGroupCameraEnabled(it) },
+                    onCamera = { enabled ->
+                        if (enabled && ctx.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            callScreen?.setCameraEnabled(false)
+                            (ctx as? Activity)?.requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 7422)
+                            toast("Разреши доступ к камере и нажми кнопку камеры ещё раз.")
+                        } else callService?.setGroupCameraEnabled(enabled)
+                    },
                     onSwitchCamera = { callService?.switchGroupCamera() },
                     onAddParticipant = { toast("Чтобы подключить участника, он должен принять приглашение в групповом чате.") },
                     onAudioRoute = { callService?.nextAudioRoute()?.takeIf { it.isNotBlank() }.orEmpty() },
