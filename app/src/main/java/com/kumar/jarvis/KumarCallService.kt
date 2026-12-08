@@ -328,6 +328,9 @@ class KumarCallService : Service() {
                         if (meshCoordinator?.peerIds()?.contains(uid) == true) {
                             meshPeerStates[uid] = state
                             callUiListener?.onParticipantState(uid, state)
+                            if (state == PeerConnection.PeerConnectionState.DISCONNECTED ||
+                                state == PeerConnection.PeerConnectionState.FAILED
+                            ) meshCoordinator?.restartPeer(uid)
                         }
                     } },
                     onError = { uid, message -> handler.post { callUiListener?.onCallError("Участник $uid: $message") } }
@@ -587,7 +590,8 @@ class KumarCallService : Service() {
         }
         when (event.optString("t")) {
             "hello" -> {
-                if (callInitiator && callSession != null) restartIceNegotiation()
+                if (meshCoordinator != null) meshCoordinator?.restartAll()
+                else if (callInitiator && callSession != null) restartIceNegotiation()
             }
             "call_joined" -> {
                 if (event.optString("call_id") == activeCallId) {
