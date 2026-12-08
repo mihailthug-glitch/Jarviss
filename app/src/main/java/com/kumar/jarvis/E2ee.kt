@@ -37,6 +37,10 @@ object E2ee {
     private fun privField(ctx: Context) = "e2ee_priv_" + owner(ctx)
     private fun pubPref(ctx: Context) = "e2ee_pub_" + owner(ctx)
 
+    fun hasLocalIdentity(ctx: Context): Boolean =
+        Brain.prefs(ctx).getString(pubPref(ctx), null).orEmpty().isNotBlank() &&
+            SecretStore.get(ctx, privField(ctx)).isNotBlank()
+
     /** Returns the base64 public key of this account, creating the key pair on first use. */
     @Synchronized
     fun myPublicKey(ctx: Context): String {
