@@ -189,6 +189,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     callAudioRouter = null
                 } else if (callSession == null && binder.activeCallId() != null && serviceSession != null) {
                     restoreActiveCallFromService(binder, serviceSession)
+                } else if (callSession == null && binder.activeCallId() != null && binder.isGroupMeshActive()) {
+                    restoreGroupActiveCallFromService(binder)
                 }
                 callUiListener?.let { callService?.setCallUiListener(it) }
             }
@@ -682,6 +684,64 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callService?.setActiveCall(id, base, token)
     }
 
+    private fun restoreGroupActiveCallFromService(binder: KumarCallService.LocalBinder) {
+        val id = binder.activeCallId() ?: return
+        val eglContext = binder.groupEglContext() ?: return
+        activeCallId = id
+        callInitiator = binder.activeCallInitiator()
+        activeCallVideo = binder.activeCallVideo()
+        val listener = object : KumarCallUiListener {
+            override fun onRemoteVideo(track: org.webrtc.VideoTrack) {}
+            override fun onParticipantVideo(uid: Int, track: org.webrtc.VideoTrack) {
+                handler.post { callScreen?.setParticipantVideo(uid, track) }
+            }
+            override fun onParticipantState(uid: Int, state: PeerConnection.PeerConnectionState) {
+                handler.post {
+                    callScreen?.setParticipantVideo(uid, null)
+                    if (state == PeerConnection.PeerConnectionState.CONNECTED) {
+                        callConnected = true
+                        cancelCallSetupTimeout()
+                        callScreen?.setCallStatus("CONNECTED")
+                    }
+                }
+            }
+            override fun onParticipantLeft(uid: Int) { handler.post { callScreen?.removeParticipant(uid) } }
+            override fun onPeerState(state: PeerConnection.PeerConnectionState) {}
+            override fun onCallError(message: String) { handler.post { toast(message) } }
+            override fun onMicrophoneChanged(enabled: Boolean) {
+                handler.post { callScreen?.setMicrophoneEnabled(enabled) }
+            }
+        }
+        callUiListener = listener
+        binder.setCallUiListener(listener)
+        callScreen = KumarCallScreen(
+            ctx, eglContext,
+            onMic = { binder.setGroupMicrophoneEnabled(it) },
+            onCamera = { enabled ->
+                if (enabled && ctx.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    callScreen?.setCameraEnabled(false)
+                    (ctx as? Activity)?.requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 7422)
+                    toast("Разреши доступ к камере и нажми кнопку камеры ещё раз.")
+                } else binder.setGroupCameraEnabled(enabled)
+            },
+            onSwitchCamera = { binder.switchGroupCamera() },
+            onAddParticipant = { toast("Участники подключаются из группового чата.") },
+            onAudioRoute = { binder.nextAudioRoute() },
+            onVideoQuality = { "АВТО" },
+            onAdaptiveVideo = { false },
+            onDiagnostics = { "ГРУППОВОЙ ЗВОНОК • MESH" },
+            onHangup = { finishCall(true) }
+        ).also { screen ->
+            screen.attachLocal(binder.groupLocalVideoTrack())
+            screen.setMicrophoneEnabled(binder.groupMicrophoneEnabled())
+            screen.setCameraEnabled(binder.groupCameraEnabled())
+            binder.groupRemoteVideos().forEach { (uid, track) -> screen.setParticipantVideo(uid, track) }
+            screen.setCallStatus("ГРУППОВОЙ ЗВОНОК")
+            attachCallView(screen)
+        }
+        if (callConnected) cancelCallSetupTimeout() else armCallSetupTimeout()
+    }
+
     /** Rebuild only the call surface after Activity/View recreation; keep the service PeerConnection. */
     private fun restoreActiveCallFromService(
         binder: KumarCallService.LocalBinder,
@@ -697,6 +757,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             override fun onRemoteVideo(track: org.webrtc.VideoTrack) {
                 handler.post { callScreen?.attachRemote(track) }
             }
+            override fun onParticipantVideo(uid: Int, track: org.webrtc.VideoTrack) {
+                handler.post { callScreen?.setParticipantVideo(uid, track) }
+            }
+            override fun onParticipantState(uid: Int, state: PeerConnection.PeerConnectionState) {
+                handler.post {
+                    callScreen?.setParticipantVideo(uid, null)
+                    if (state == PeerConnection.PeerConnectionState.CONNECTED) {
+                        handleCallPeerState(PeerConnection.PeerConnectionState.CONNECTED)
+                    } else if (callService?.groupPeerIds()?.isEmpty() == true) {
+                        handleCallPeerState(state)
+                    }
+                }
+            }
+            override fun onParticipantLeft(uid: Int) { handler.post { callScreen?.removeParticipant(uid) } }
             override fun onPeerState(state: PeerConnection.PeerConnectionState) {
                 handler.post { handleCallPeerState(state) }
             }
@@ -2100,7 +2174,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             callInitiator = false
             syncActiveCallWithService()
             armCallSetupTimeout()
-            createCallMedia(data?.optJSONObject("call")?.optJSONArray("ice_servers"), video)
+            val call = data?.optJSONObject("call") ?: JSONObject()
+            createCallMedia(
+                call.optJSONArray("ice_servers"), video,
+                call.optInt("self_uid"),
+                call.optJSONArray("joined").toIntList(),
+                (call.optJSONArray("participants")?.length() ?: 0) > 2
+            )
         }
     }
 
@@ -2229,7 +2309,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             callInitiator = true
             syncActiveCallWithService()
             armCallSetupTimeout()
-            createCallMedia(call.optJSONArray("ice_servers"), video)
+            createCallMedia(
+                call.optJSONArray("ice_servers"), video,
+                call.optInt("self_uid"),
+                call.optJSONArray("joined").toIntList(),
+                (call.optJSONArray("participants")?.length() ?: 0) > 2
+            )
         }
     }
 
@@ -2296,14 +2381,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun createCallMedia(servers: JSONArray?, video: Boolean) {
+    private fun createCallMedia(
+        servers: JSONArray?,
+        video: Boolean,
+        selfUid: Int = 0,
+        joinedRoster: List<Int> = emptyList(),
+        groupCall: Boolean = false
+    ) {
         if (callService == null) {
             if (callServiceWaitStartedAt == 0L) callServiceWaitStartedAt = android.os.SystemClock.elapsedRealtime()
             bindCallService()
             if (android.os.SystemClock.elapsedRealtime() - callServiceWaitStartedAt < 4000L) {
                 handler.postDelayed({
-                    if (activeCallId != null && callSession == null) createCallMedia(servers, video)
+                    if (activeCallId != null && callSession == null) createCallMedia(servers, video, selfUid, joinedRoster, groupCall)
                 }, 150L)
+                return
+            }
+            if (groupCall) {
+                callServiceWaitStartedAt = 0L
+                toast("Не удалось подключить службу группового звонка. Повтори вызов.")
+                finishCall(true)
                 return
             }
         }
@@ -2342,6 +2439,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             override fun onRemoteVideo(track: org.webrtc.VideoTrack) {
                 handler.post { callScreen?.attachRemote(track) }
             }
+            override fun onParticipantVideo(uid: Int, track: org.webrtc.VideoTrack) {
+                handler.post { callScreen?.setParticipantVideo(uid, track) }
+            }
+            override fun onParticipantState(uid: Int, state: PeerConnection.PeerConnectionState) {
+                handler.post {
+                    if (state == PeerConnection.PeerConnectionState.CONNECTED) {
+                        handleCallPeerState(PeerConnection.PeerConnectionState.CONNECTED)
+                    } else if (callService?.groupPeerIds()?.isEmpty() == true) {
+                        handleCallPeerState(state)
+                    }
+                }
+            }
             override fun onPeerState(state: PeerConnection.PeerConnectionState) {
                 handler.post { handleCallPeerState(state) }
             }
@@ -2354,6 +2463,59 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         callUiListener = uiListener
         callService?.setCallUiListener(uiListener)
+        if (groupCall) {
+            if (selfUid <= 0 || callService == null) {
+                toast("Сервер не передал ID участника для группового звонка.")
+                finishCall(true)
+                return
+            }
+            try {
+                callService?.startGroupMesh(ice, selfUid, joinedRoster)
+                val eglContext = callService?.groupEglContext()
+                    ?: throw IllegalStateException("Не удалось создать общий медиадвижок")
+                callScreen = KumarCallScreen(
+                    ctx, eglContext,
+                    onMic = { callService?.setGroupMicrophoneEnabled(it) },
+                    onCamera = { enabled ->
+                        if (enabled && ctx.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            callScreen?.setCameraEnabled(false)
+                            (ctx as? Activity)?.requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 7422)
+                            toast("Разреши доступ к камере и нажми кнопку камеры ещё раз.")
+                        } else callService?.setGroupCameraEnabled(enabled)
+                    },
+                    onSwitchCamera = { callService?.switchGroupCamera() },
+                    onAddParticipant = { toast("Чтобы подключить участника, он должен принять приглашение в групповом чате.") },
+                    onAudioRoute = { callService?.nextAudioRoute()?.takeIf { it.isNotBlank() }.orEmpty() },
+                    onVideoQuality = { "АВТО" },
+                    onAdaptiveVideo = { false },
+                    onDiagnostics = { "ГРУППОВОЙ ЗВОНОК • MESH" },
+                    onHangup = { finishCall(true) }
+                ).also { screen ->
+                    screen.attachLocal(callService?.groupLocalVideoTrack())
+                    screen.setMicrophoneEnabled(true)
+                    attachCallView(screen)
+                    outgoingView?.bringToFront()
+                }
+                if (video) {
+                    callService?.setGroupCameraEnabled(true)
+                    callScreen?.setCameraEnabled(true)
+                }
+                outgoingView?.let { ring ->
+                    if (!ring.micOn) {
+                        callService?.setGroupMicrophoneEnabled(false)
+                        callScreen?.setMicrophoneEnabled(false)
+                    }
+                    if (video && !ring.cameraOn) {
+                        callService?.setGroupCameraEnabled(false)
+                        callScreen?.setCameraEnabled(false)
+                    }
+                }
+            } catch (error: Exception) {
+                toast("Не удалось запустить групповой звонок: " + (error.message ?: "ошибка"))
+                finishCall(true)
+            }
+            return
+        }
         val session = try {
             callService?.createSession(ice) ?: KumarCallSession(ctx, ice,
                 onLocalIce = { candidate ->
@@ -4592,4 +4754,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         const val REQUEST_PICK_PROFILE_COVER = 45
         const val REQUEST_PICK_VIDEO = 46
     }
+    private fun JSONArray?.toIntList(): List<Int> {
+        val array = this ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            array.optInt(index).takeIf { it > 0 }
+        }.distinct()
+    }
+
 }

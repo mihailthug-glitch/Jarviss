@@ -38,6 +38,8 @@ class KumarCallScreen(
     private val textColor = Color.rgb(248, 234, 240)
     private val muted = Color.rgb(176, 146, 160)
     private val remoteRenderer = SurfaceViewRenderer(context)
+    private val participantGrid = KumarCallParticipantGrid(context, eglContext)
+    private val participantTracks = linkedMapOf<Int, Pair<String, VideoTrack?>>()
     private val localRenderer = SurfaceViewRenderer(context)
     // SurfaceView must not carry its own background (it is drawn over the video), so the
     // rounded border of the local picture-in-picture lives on this frame.
@@ -101,6 +103,8 @@ class KumarCallScreen(
         remoteRenderer.setZOrderMediaOverlay(false)
         remoteRenderer.setMirror(false)
         addView(remoteRenderer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        participantGrid.visibility = View.GONE
+        addView(participantGrid, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         val scrim = View(context).apply {
             background = GradientDrawable(
@@ -381,6 +385,23 @@ class KumarCallScreen(
         localTrack = track
         track?.addSink(localRenderer)
     }
+    fun setParticipantVideo(uid: Int, track: VideoTrack?, label: String = "Участник $uid") {
+        if (uid <= 0) return
+        participantTracks[uid] = label to track
+        participantGrid.setParticipants(participantTracks)
+        val showGrid = participantTracks.isNotEmpty()
+        participantGrid.visibility = if (showGrid) View.VISIBLE else View.GONE
+        remoteRenderer.visibility = if (showGrid) View.INVISIBLE else View.VISIBLE
+        remotePlaceholder.visibility = if (showGrid) View.GONE else View.VISIBLE
+    }
+    fun removeParticipant(uid: Int) {
+        participantTracks.remove(uid)
+        participantGrid.setParticipants(participantTracks)
+        val showGrid = participantTracks.isNotEmpty()
+        participantGrid.visibility = if (showGrid) View.VISIBLE else View.GONE
+        remoteRenderer.visibility = if (showGrid) View.INVISIBLE else View.VISIBLE
+        remotePlaceholder.visibility = if (showGrid) View.GONE else View.VISIBLE
+    }
     fun release() {
         connectedAt = 0L
         callIsConnected = false
@@ -388,6 +409,8 @@ class KumarCallScreen(
         timerHandler.removeCallbacks(diagnosticsTask)
         remoteTrack?.removeSink(remoteRenderer)
         localTrack?.removeSink(localRenderer)
+        participantTracks.clear()
+        participantGrid.release()
         remoteTrack = null
         localTrack = null
         remoteRenderer.release()
