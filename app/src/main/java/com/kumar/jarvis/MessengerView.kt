@@ -1019,8 +1019,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    private var fallbackRefreshCount = 0
+
     private fun loadCurrentScreen() {
-        if (activeConvId == null) loadConversations() else loadMessages(silent = true)
+        if (activeConvId == null) {
+            loadConversations()
+        } else {
+            fallbackRefreshCount++
+            // Poll only the tail between periodic full reconciliations. WebSocket invalidations
+            // still request a full page so edits, reactions and deletes are reflected immediately.
+            loadMessages(silent = true, incremental = fallbackRefreshCount % 4 != 0)
+        }
     }
 
     private fun build() {
@@ -1972,9 +1981,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun loadMessages(silent: Boolean) {
+    private fun loadMessages(silent: Boolean, incremental: Boolean = false) {
         val cid = activeConvId ?: return
-        apiRequest(JSONObject().put("view", true).put("section", "messages").put("conv_id", cid).put("limit", 60)) { data, error ->
+        val request = JSONObject().put("view", true).put("section", "messages").put("conv_id", cid).put("limit", 60)
+        val currentLastId = messages.optJSONObject(messages.length() - 1)?.optString("id").orEmpty()
+        if (incremental && currentLastId.isNotBlank()) request.put("since_id", currentLastId)
+        apiRequest(request) { data, error ->
             if (error != null) {
                 if (!silent) toast(error)
                 return@apiRequest
@@ -1986,8 +1998,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 typingClear?.let { handler.removeCallbacks(it) }
                 typingClear = Runnable { peerTyping = false; updateHeaderStatus() }.also { handler.postDelayed(it, 5000) }
             }
-            val changed = next.toString() != messages.toString()
-            messages = next
+            val merged = if (incremental && currentLastId.isNotBlank()) {
+                val byId = linkedMapOf<String, JSONObject>()
+                for (i in 0 until messages.length()) {
+                    messages.optJSONObject(i)?.let { byId[it.optString("id")] = it }
+                }
+                for (i in 0 until next.length()) {
+                    next.optJSONObject(i)?.let { byId[it.optString("id")] = it }
+                }
+                JSONArray().apply { byId.values.toList().takeLast(60).forEach { put(it) } }
+            } else next
+            val changed = merged.toString() != messages.toString()
+            messages = merged
             if (changed || !silent) renderMessages()
             val newLast = messages.optJSONObject(messages.length() - 1)?.optString("id").orEmpty()
             if (newLast.isNotBlank() && newLast != lastMarkedReadId) {
