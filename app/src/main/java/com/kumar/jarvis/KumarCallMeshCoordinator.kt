@@ -119,7 +119,7 @@ internal class KumarCallMeshCoordinator(
             startIceRestart(remoteId, link)
         } else {
             val now = (System.nanoTime() / 1_000_000L)
-            if (now - link.lastRestartAt < 5000L) return
+            if (link.lastRestartAt != 0L && now - link.lastRestartAt < 5000L) return
             link.lastRestartAt = now
             sendTo(remoteId, "ice_restart_request", JSONObject())
         }
@@ -156,7 +156,7 @@ internal class KumarCallMeshCoordinator(
 
     private fun startIceRestart(peerId: Int, link: Link) {
         val now = (System.nanoTime() / 1_000_000L)
-        if (now - link.lastRestartAt < 5000L) return
+        if (link.lastRestartAt != 0L && now - link.lastRestartAt < 5000L) return
         link.lastRestartAt = now
         link.remoteSdpReady = false
         link.peer.createIceRestartOffer { offer ->
