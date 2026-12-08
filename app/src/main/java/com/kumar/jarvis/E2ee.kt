@@ -15,6 +15,9 @@ import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+import org.json.JSONObject
 
 /**
  * End-to-end encryption for direct chats.
@@ -102,6 +105,66 @@ object E2ee {
             }
             String(cipher.doFinal(raw.copyOfRange(12, raw.size)), Charsets.UTF_8)
         } catch (_: Exception) { null }
+    }
+
+    /**
+     * Creates an account-portable backup of the existing identity key.
+     * The server receives only AES-GCM ciphertext; the recovery phrase never leaves this device.
+     * PBKDF2-HMAC-SHA256 with a random salt makes the backup independent of Android Keystore.
+     */
+    fun exportAccountBackup(ctx: Context, passphrase: CharArray): String? {
+        if (passphrase.size < 10) return null
+        return try {
+            val pub = myPublicKey(ctx)
+            val priv = SecretStore.get(ctx, privField(ctx))
+            if (pub.isBlank() || priv.isBlank()) return null
+            val plain = JSONObject().put("v", 1).put("public", pub).put("private", priv)
+                .toString().toByteArray(Charsets.UTF_8)
+            val salt = ByteArray(16).also { rng.nextBytes(it) }
+            val iv = ByteArray(12).also { rng.nextBytes(it) }
+            val key = backupKey(passphrase, salt)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+                updateAAD("kumar-e2ee-account-backup-v1".toByteArray())
+            }
+            "e2b1:" + Base64.encodeToString(salt + iv + cipher.doFinal(plain), Base64.NO_WRAP)
+        } catch (_: Exception) { null }
+    }
+
+    /** Restores the same account identity on a second device; wrong phrases fail closed. */
+    fun importAccountBackup(ctx: Context, passphrase: CharArray, blob: String): Boolean {
+        if (passphrase.size < 10 || !blob.startsWith("e2b1:")) return false
+        return try {
+            val raw = Base64.decode(blob.removePrefix("e2b1:"), Base64.NO_WRAP)
+            if (raw.size < 16 + 12 + 16) return false
+            val salt = raw.copyOfRange(0, 16)
+            val iv = raw.copyOfRange(16, 28)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.DECRYPT_MODE, backupKey(passphrase, salt), GCMParameterSpec(128, iv))
+                updateAAD("kumar-e2ee-account-backup-v1".toByteArray())
+            }
+            val data = JSONObject(String(cipher.doFinal(raw.copyOfRange(28, raw.size)), Charsets.UTF_8))
+            if (data.optInt("v") != 1) return false
+            val pub = data.optString("public")
+            val priv = data.optString("private")
+            val kf = KeyFactory.getInstance("EC")
+            val publicKey = kf.generatePublic(X509EncodedKeySpec(Base64.decode(pub, Base64.NO_WRAP)))
+            val privateKey = kf.generatePrivate(PKCS8EncodedKeySpec(Base64.decode(priv, Base64.NO_WRAP)))
+            if (publicKey.algorithm != "EC" || privateKey.algorithm != "EC") return false
+            SecretStore.put(ctx, priv, privField(ctx))
+            Brain.prefs(ctx).edit().putString(pubPref(ctx), pub).apply()
+            true
+        } catch (_: Exception) { false }
+    }
+
+    private fun backupKey(passphrase: CharArray, salt: ByteArray): SecretKeySpec {
+        val spec = PBEKeySpec(passphrase, salt, 310_000, 256)
+        return try {
+            val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            SecretKeySpec(bytes, "AES")
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     /** 60-digit safety number identical on both phones; compare it in person or over another channel. */
