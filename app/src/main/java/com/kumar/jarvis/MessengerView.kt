@@ -4872,12 +4872,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         val found = mutableListOf<JSONObject>()
                         val list = data?.optJSONArray("results")
                         for (i in 0 until (list?.length() ?: 0)) list?.optJSONObject(i)?.optJSONObject("message")?.let { found.add(it) }
-                        // Encrypted messages are unreadable for the server, so they are searched here on the phone.
-                        for (i in 0 until messages.length()) {
-                            val raw = messages.optJSONObject(i) ?: continue
-                            if (raw.optString("type") != "e2e") continue
-                            val plain = resolve(raw)
-                            if (plain.optString("text").contains(q, true)) found.add(plain)
+                        // Encrypted messages are unreadable for the server, so search their plaintext
+                        // locally. This is a user-triggered operation, separate from background rendering.
+                        if (peerKey.isNotBlank()) {
+                            for (i in 0 until messages.length()) {
+                                val raw = messages.optJSONObject(i) ?: continue
+                                if (raw.optString("type") != "e2e") continue
+                                val plaintext = E2ee.decrypt(ctx, peerKey, cid, raw.optString("text")) ?: continue
+                                val payload = try { JSONObject(plaintext) } catch (_: Exception) { continue }
+                                val searchable = payload.optString("text")
+                                if (!searchable.contains(q, true)) continue
+                                val copy = JSONObject(raw.toString())
+                                copy.put("type", payload.optString("t", "text"))
+                                copy.put("text", searchable)
+                                payload.optJSONObject("media")?.let { copy.put("media", it) } ?: copy.remove("media")
+                                found.add(copy)
+                            }
                         }
                         if (found.isEmpty()) { results.addView(tv("Ничего не найдено", 13f, pal.muted).apply { setPadding(0, dp(12), 0, 0) }); return@apiRequest }
                         for (m in found) {
