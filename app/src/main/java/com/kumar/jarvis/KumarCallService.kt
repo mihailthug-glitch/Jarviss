@@ -31,6 +31,8 @@ import java.util.concurrent.TimeUnit
 /** UI callbacks are detachable; the media/signalling session remains owned by the service. */
 interface KumarCallUiListener {
     fun onRemoteVideo(track: VideoTrack)
+    fun onParticipantVideo(uid: Int, track: VideoTrack) { onRemoteVideo(track) }
+    fun onParticipantState(uid: Int, state: PeerConnection.PeerConnectionState) {}
     fun onPeerState(state: PeerConnection.PeerConnectionState)
     fun onCallError(message: String)
     fun onMicrophoneChanged(enabled: Boolean)
@@ -39,6 +41,10 @@ interface KumarCallUiListener {
 /** Foreground-process protection and a persistent return-to-call notification. */
 class KumarCallService : Service() {
     private var callSession: KumarCallSession? = null
+    private var meshMedia: KumarCallSharedMedia? = null
+    private var meshCoordinator: KumarCallMeshCoordinator? = null
+    private var meshSelfId: Int? = null
+    private val meshRoster = linkedSetOf<Int>()
     private var callUiListener: KumarCallUiListener? = null
     private var lastRemoteVideo: VideoTrack? = null
     private var lastPeerState = PeerConnection.PeerConnectionState.NEW
@@ -98,6 +104,12 @@ class KumarCallService : Service() {
         fun activeCallInitiator(): Boolean = this@KumarCallService.callInitiator
         fun activeSession(): KumarCallSession? = this@KumarCallService.callSession
         fun activePeerState(): PeerConnection.PeerConnectionState = this@KumarCallService.lastPeerState
+        fun startGroupMesh(iceServers: List<PeerConnection.IceServer>, selfId: Int, roster: List<Int>) =
+            this@KumarCallService.startGroupMesh(iceServers, selfId, roster)
+        fun updateGroupRoster(roster: List<Int>) = this@KumarCallService.updateGroupRoster(roster)
+        fun setGroupMicrophoneEnabled(enabled: Boolean) = this@KumarCallService.meshMedia?.setMicrophoneEnabled(enabled)
+        fun setGroupCameraEnabled(enabled: Boolean) = this@KumarCallService.meshMedia?.setCameraEnabled(enabled)
+        fun groupPeerIds(): List<Int> = this@KumarCallService.meshCoordinator?.peerIds().orEmpty()
     }
     private val binder = LocalBinder()
 
@@ -183,14 +195,19 @@ class KumarCallService : Service() {
         audioRouter = KumarAudioRouter(applicationContext) { hasFocus ->
             handler.post {
                 val sessionNow = callSession
+                val micEnabled = sessionNow?.isMicrophoneEnabled ?: (meshMedia?.audioTrack?.enabled() == true)
                 if (!hasFocus) {
-                    restoreMicAfterFocus = sessionNow?.isMicrophoneEnabled == true
+                    restoreMicAfterFocus = micEnabled
                     sessionNow?.setMicrophoneEnabled(false)
+                    meshMedia?.setMicrophoneEnabled(false)
                 } else if (restoreMicAfterFocus) {
                     sessionNow?.setMicrophoneEnabled(true)
+                    meshMedia?.setMicrophoneEnabled(true)
                     restoreMicAfterFocus = false
                 }
-                callUiListener?.onMicrophoneChanged(sessionNow?.isMicrophoneEnabled == true)
+                callUiListener?.onMicrophoneChanged(
+                    sessionNow?.isMicrophoneEnabled ?: (meshMedia?.audioTrack?.enabled() == true)
+                )
             }
         }.also { it.start() }
     }
@@ -200,7 +217,7 @@ class KumarCallService : Service() {
         if (listener != null) {
             lastRemoteVideo?.let(listener::onRemoteVideo)
             listener.onPeerState(lastPeerState)
-            listener.onMicrophoneChanged(callSession?.isMicrophoneEnabled == true)
+            listener.onMicrophoneChanged(callSession?.isMicrophoneEnabled ?: (meshMedia?.audioTrack?.enabled() == true))
         }
     }
 
@@ -258,6 +275,63 @@ class KumarCallService : Service() {
         queued.forEach { (kind, data) -> handleRemoteSignal(kind, data) }
         if (pendingCallJoined && callInitiator) createCallOffer(false)
         return session
+    }
+
+    /** Start a true mesh using one shared microphone/camera source and one PeerConnection per remote UID. */
+    private fun startGroupMesh(
+        iceServers: List<PeerConnection.IceServer>,
+        selfId: Int,
+        roster: List<Int>
+    ) {
+        require(selfId > 0) { "Некорректный ID текущего участника" }
+        closeGroupMesh()
+        callSession?.close()
+        callSession = null
+        ensureAudioRouter()
+        meshSelfId = selfId
+        meshRoster.clear()
+        meshRoster.addAll(roster.filter { it > 0 })
+        meshRoster.add(selfId)
+        val media = KumarCallSharedMedia(applicationContext)
+        meshMedia = media
+        lateinit var coordinator: KumarCallMeshCoordinator
+        coordinator = KumarCallMeshCoordinator(
+            selfId = selfId,
+            peerFactory = { remoteId ->
+                KumarCallMeshPeerConnection(
+                    remoteId = remoteId,
+                    media = media,
+                    iceServers = iceServers,
+                    onLocalIce = { peerId, candidate -> coordinator.onLocalIce(peerId, candidate) },
+                    onRemoteVideo = { uid, track -> handler.post { callUiListener?.onParticipantVideo(uid, track) } },
+                    onState = { uid, state -> handler.post { callUiListener?.onParticipantState(uid, state) } },
+                    onError = { uid, message -> handler.post { callUiListener?.onCallError("Участник $uid: $message") } }
+                )
+            },
+            sendSignal = { kind, data -> sendCallSignal(kind, data) }
+        )
+        meshCoordinator = coordinator
+        coordinator.updateRoster(meshRoster)
+        handler.post {
+            callUiListener?.onMicrophoneChanged(media.audioTrack.enabled())
+        }
+    }
+
+    private fun updateGroupRoster(roster: List<Int>) {
+        val selfId = meshSelfId ?: return
+        meshRoster.clear()
+        meshRoster.addAll(roster.filter { it > 0 })
+        meshRoster.add(selfId)
+        meshCoordinator?.updateRoster(meshRoster)
+    }
+
+    private fun closeGroupMesh() {
+        meshCoordinator?.close()
+        meshCoordinator = null
+        meshMedia?.close()
+        meshMedia = null
+        meshSelfId = null
+        meshRoster.clear()
     }
 
     private fun armServiceCallSetupTimeout() {
@@ -366,6 +440,7 @@ class KumarCallService : Service() {
             restoreMicAfterFocus = false
             lastRemoteVideo = null
             lastPeerState = PeerConnection.PeerConnectionState.CLOSED
+            closeGroupMesh()
             activeCallVideo = false
         }
     }
@@ -487,20 +562,43 @@ class KumarCallService : Service() {
                 if (callInitiator && callSession != null) restartIceNegotiation()
             }
             "call_joined" -> {
-                if (callInitiator && event.optString("call_id") == activeCallId) {
-                    pendingCallJoined = true
-                    if (callSession != null) createCallOffer(false)
+                if (event.optString("call_id") == activeCallId) {
+                    val uid = event.optInt("uid")
+                    if (uid > 0) {
+                        meshRoster.add(uid)
+                        meshSelfId?.let { meshCoordinator?.updateRoster(meshRoster) }
+                    }
+                    if (callInitiator && callSession != null) {
+                        pendingCallJoined = true
+                        createCallOffer(false)
+                    }
                 }
             }
             "call_signal" -> {
                 if (event.optString("call_id") == activeCallId) {
-                    handleRemoteSignal(
-                        event.optString("kind"),
-                        event.optJSONObject("data") ?: JSONObject()
-                    )
+                    val kind = event.optString("kind")
+                    val data = event.optJSONObject("data") ?: JSONObject()
+                    val from = event.optInt("from")
+                    if (meshCoordinator != null && from > 0) {
+                        meshCoordinator?.onSignal(from, kind, data)
+                    } else {
+                        handleRemoteSignal(kind, data)
+                    }
                 }
             }
-            "call_left", "call_ended", "call_error" -> signalingListener?.invoke(event)
+            "call_left" -> {
+                val uid = event.optInt("uid")
+                if (uid > 0) {
+                    meshRoster.remove(uid)
+                    meshCoordinator?.updateRoster(meshRoster)
+                }
+                signalingListener?.invoke(event)
+            }
+            "call_ended" -> {
+                closeGroupMesh()
+                signalingListener?.invoke(event)
+            }
+            "call_error" -> signalingListener?.invoke(event)
         }
     }
 
@@ -735,6 +833,7 @@ class KumarCallService : Service() {
     private fun endCall(notifyServer: Boolean) {
         if (notifyServer) sendLeaveRequest()
         closeSignaling()
+        closeGroupMesh()
         activeCallId = null
         activeCallVideo = false
         apiBaseUrl = null
@@ -785,6 +884,7 @@ class KumarCallService : Service() {
 
     override fun onDestroy() {
         closeSignaling()
+        closeGroupMesh()
         activeCallId = null
         apiBaseUrl = null
         accessToken = null
