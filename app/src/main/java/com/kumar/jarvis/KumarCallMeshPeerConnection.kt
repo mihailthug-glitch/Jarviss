@@ -46,8 +46,19 @@ internal class KumarCallMeshPeerConnection(
     })
 
     override fun createOffer(callback: (String?) -> Unit) {
+        createOfferWithConstraints(MediaConstraints(), callback)
+    }
+
+    override fun createIceRestartOffer(callback: (String?) -> Unit) {
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+        }
+        createOfferWithConstraints(constraints, callback)
+    }
+
+    private fun createOfferWithConstraints(constraints: MediaConstraints, callback: (String?) -> Unit) {
         if (closed) { callback(null); return }
-        peer.createOffer(observer(callback), MediaConstraints())
+        peer.createOffer(observer(callback), constraints)
     }
 
     override fun createAnswer(callback: (String?) -> Unit) {
