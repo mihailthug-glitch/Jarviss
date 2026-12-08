@@ -698,13 +698,17 @@ class KumarCallService : Service() {
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 val result = if (raw.isBlank()) JSONObject() else JSONObject(raw)
                 val call = result.optJSONObject("call")
-                if (status in 200..299 && result.optBoolean("ok") &&
-                    call?.optJSONArray("joined")?.length()?.let { it > 1 } == true
-                ) {
+                if (status in 200..299 && result.optBoolean("ok") && call != null) {
+                    val joined = call.optJSONArray("joined")
+                    val joinedIds = (0 until (joined?.length() ?: 0))
+                        .mapNotNull { index -> joined?.optInt(index)?.takeIf { it > 0 } }
                     handler.post {
-                        if (activeCallId == id && callInitiator) {
-                            pendingCallJoined = true
-                            if (callSession != null) createCallOffer(false)
+                        if (activeCallId == id) {
+                            if (meshCoordinator != null) updateGroupRoster(joinedIds)
+                            if (joinedIds.size > 1 && callInitiator) {
+                                pendingCallJoined = true
+                                if (callSession != null) createCallOffer(false)
+                            }
                         }
                     }
                 }
