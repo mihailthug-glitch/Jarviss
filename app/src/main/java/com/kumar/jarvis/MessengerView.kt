@@ -142,7 +142,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var e2eeReady = false
     private var lockButton: TextView? = null
     private val decrypted = HashMap<String, JSONObject?>()
+    private val decrypting = mutableSetOf<String>()
+    private var decryptRenderPending = false
     private var myKeyPublished = false
+    private var keyBootstrapPending = false
     private var messagesHost: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
     private var chatInput: EditText? = null
@@ -215,7 +218,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val pendingIce = mutableListOf<IceCandidate>()
     private val pendingSignals = mutableListOf<Pair<String, JSONObject>>()
     private val handler = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor()
+    // Messenger REST, profile loading, media work and key recovery must not block one another.
+    // A small bounded pool keeps requests concurrent without creating an unbounded thread per action.
+    private val io = Executors.newFixedThreadPool(4)
     private val wsClient = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -1019,8 +1024,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    private var fallbackRefreshCount = 0
+
     private fun loadCurrentScreen() {
-        if (activeConvId == null) loadConversations() else loadMessages(silent = true)
+        if (activeConvId == null) {
+            loadConversations()
+        } else {
+            fallbackRefreshCount++
+            // Poll only the tail between periodic full reconciliations. WebSocket invalidations
+            // still request a full page so edits, reactions and deletes are reflected immediately.
+            loadMessages(silent = true, incremental = fallbackRefreshCount % 4 != 0)
+        }
     }
 
     private fun build() {
@@ -1369,6 +1383,24 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }.show()
     }
 
+    /** Accepts both numeric Kumar IDs and @usernames/plain usernames. */
+    private fun parseGroupMembers(raw: String): Pair<List<Long>, List<String>> {
+        val ids = linkedSetOf<Long>()
+        val usernames = linkedSetOf<String>()
+        raw.split(Regex("[,;\\s]+")).forEach { token ->
+            val value = token.trim()
+            if (value.isBlank()) return@forEach
+            val numeric = value.removePrefix("@").toLongOrNull()
+            if (numeric != null && numeric != 0L) {
+                ids += numeric
+            } else {
+                val username = value.removePrefix("@").lowercase(Locale.ROOT)
+                if (username.matches(Regex("[a-z0-9_.-]{2,32}"))) usernames += username
+            }
+        }
+        return ids.take(49) to usernames.take(49 - ids.size.coerceAtMost(49))
+    }
+
     private fun showCreateGroup() {
         val form = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -1383,7 +1415,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         val members = EditText(ctx).apply {
-            hint = "Kumar ID участников через запятую (необязательно)"
+            hint = "Kumar ID или @username через запятую (необязательно)"
             setTextColor(pal.text)
             setHintTextColor(pal.muted)
             background = round(pal.panel, 12, pal.stroke)
@@ -1398,11 +1430,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             .setPositiveButton("Создать") { _, _ ->
                 val groupTitle = title.text.toString().trim()
                 if (groupTitle.isBlank()) { toast("Укажи название группы."); return@setPositiveButton }
-                val ids = members.text.toString().split(",", ";", "\\n", " ")
-                    .mapNotNull { it.trim().removePrefix("@").toLongOrNull() }
-                    .filter { it != 0L }.distinct().take(49)
+                val (ids, usernames) = parseGroupMembers(members.text.toString())
                 val request = JSONObject().put("action", "create_group").put("title", groupTitle)
                     .put("members", JSONArray(ids))
+                    .put("member_usernames", JSONArray(usernames))
                 apiRequest(request) { data, error ->
                     if (error != null) { toast(error); return@apiRequest }
                     val conv = data?.optJSONObject("conversation") ?: return@apiRequest
@@ -1415,7 +1446,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun showGroupMemberIdsDialog() {
         val input = EditText(ctx).apply {
-            hint = "Kumar ID через запятую"
+            hint = "Kumar ID или @username через запятую"
             setTextColor(pal.text)
             setHintTextColor(pal.muted)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -1424,12 +1455,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         dialog().setTitle("Добавить участников").setView(input)
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Добавить") { _, _ ->
-                val ids = input.text.toString().split(",", ";", "\\n", " ")
-                    .mapNotNull { it.trim().removePrefix("@").toLongOrNull() }
-                    .filter { it != 0L }.distinct().take(49)
+                val (ids, usernames) = parseGroupMembers(input.text.toString())
                 val cid = activeConvId ?: return@setPositiveButton
-                if (ids.isEmpty()) { toast("Укажи хотя бы один Kumar ID."); return@setPositiveButton }
-                apiRequest(JSONObject().put("action", "add_members").put("conv_id", cid).put("members", JSONArray(ids))) { _, error ->
+                if (ids.isEmpty() && usernames.isEmpty()) { toast("Укажи Kumar ID или @username."); return@setPositiveButton }
+                apiRequest(JSONObject().put("action", "add_members").put("conv_id", cid)
+                    .put("members", JSONArray(ids)).put("member_usernames", JSONArray(usernames))) { _, error ->
                     if (error != null) toast(error) else {
                         toast("Участники добавлены.")
                         loadConversations()
@@ -1956,9 +1986,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun loadMessages(silent: Boolean) {
+    private fun loadMessages(silent: Boolean, incremental: Boolean = false) {
         val cid = activeConvId ?: return
-        apiRequest(JSONObject().put("view", true).put("section", "messages").put("conv_id", cid).put("limit", 60)) { data, error ->
+        val request = JSONObject().put("view", true).put("section", "messages").put("conv_id", cid).put("limit", 60)
+        val currentLastId = messages.optJSONObject(messages.length() - 1)?.optString("id").orEmpty()
+        if (incremental && currentLastId.isNotBlank()) request.put("since_id", currentLastId)
+        apiRequest(request) { data, error ->
             if (error != null) {
                 if (!silent) toast(error)
                 return@apiRequest
@@ -1970,8 +2003,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 typingClear?.let { handler.removeCallbacks(it) }
                 typingClear = Runnable { peerTyping = false; updateHeaderStatus() }.also { handler.postDelayed(it, 5000) }
             }
-            val changed = next.toString() != messages.toString()
-            messages = next
+            val merged = if (incremental && currentLastId.isNotBlank()) {
+                val byId = linkedMapOf<String, JSONObject>()
+                for (i in 0 until messages.length()) {
+                    messages.optJSONObject(i)?.let { byId[it.optString("id")] = it }
+                }
+                for (i in 0 until next.length()) {
+                    next.optJSONObject(i)?.let { byId[it.optString("id")] = it }
+                }
+                JSONArray().apply { byId.values.toList().takeLast(60).forEach { put(it) } }
+            } else next
+            val changed = merged.toString() != messages.toString()
+            messages = merged
             if (changed || !silent) renderMessages()
             val newLast = messages.optJSONObject(messages.length() - 1)?.optString("id").orEmpty()
             if (newLast.isNotBlank() && newLast != lastMarkedReadId) {
@@ -4150,7 +4193,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     // ---- end-to-end encryption, disappearing messages, attachments ----
     private fun isDm() = activeConversation?.optString("type") == "dm"
     private fun peerId() = activeConversation?.optJSONObject("peer")?.optLong("id", 0L) ?: 0L
-    private fun encryptionActive() = isDm() && peerKey.isNotBlank() && peerKeyState != E2ee.Pin.CHANGED
+    private fun encryptionActive() = isDm() && myKeyPublished && e2eeReady &&
+        peerKey.isNotBlank() && peerKeyState != E2ee.Pin.CHANGED
 
     private fun updateLockIcon() {
         updateHeaderStatus()
@@ -4165,31 +4209,57 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Makes sure the server knows our public key so others can already encrypt to us. Safe to call often. */
     fun ensureKeyPublished() {
-        if (myKeyPublished || !Auth.isLoggedIn(ctx)) return
+        if (myKeyPublished || keyBootstrapPending || !Auth.isLoggedIn(ctx)) return
+        keyBootstrapPending = true
+        io.execute {
+            val hasLocal = E2ee.hasLocalIdentity(ctx)
+            handler.post {
+                if (hasLocal) {
+                    publishLocalE2eeKey()
+                } else {
+                    // Do not publish a freshly generated device key over an existing account identity.
+                    // On a new phone, offer recovery first so old ciphertext remains readable.
+                    apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
+                        if (error == null && !data?.optString("backup").isNullOrBlank()) {
+                            keyBootstrapPending = false
+                            dialog().setTitle("Найден ключ шифрования")
+                                .setMessage("Для доступа к старым зашифрованным сообщениям восстанови ключ аккаунта. Если создать новый, старая переписка на этом устройстве не откроется.")
+                                .setPositiveButton("Восстановить") { _, _ -> restoreE2eeBackup() }
+                                .setNegativeButton("Создать новый") { _, _ -> publishLocalE2eeKey() }
+                                .show()
+                        } else {
+                            publishLocalE2eeKey()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun publishLocalE2eeKey() {
         io.execute {
             val mine = try { E2ee.myPublicKey(ctx) } catch (_: Exception) { "" }
             handler.post {
-                if (mine.isBlank() || myKeyPublished) return@post
-                myKeyPublished = true
-                apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", mine)) { _, error -> if (error != null) myKeyPublished = false }
+                if (mine.isBlank() || myKeyPublished) {
+                    keyBootstrapPending = false
+                    return@post
+                }
+                apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", mine)) { _, error ->
+                    keyBootstrapPending = false
+                    myKeyPublished = error == null
+                }
             }
         }
     }
 
     /** Publishes our public key once, then fetches and pins the peer's key before anything is sent or shown. */
     private fun loadPeerKey() {
-        peerKey = ""; peerKeyState = E2ee.Pin.NEW; e2eeReady = !isDm(); decrypted.clear()
+        peerKey = ""; peerKeyState = E2ee.Pin.NEW; e2eeReady = !isDm(); decrypted.clear(); decrypting.clear()
         updateLockIcon()
         if (!isDm()) return
         val cid = activeConvId
-        io.execute {
-            val mine = try { E2ee.myPublicKey(ctx) } catch (_: Exception) { "" }
-            handler.post {
-                if (mine.isNotBlank() && !myKeyPublished) {
-                    myKeyPublished = true
-                    apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", mine)) { _, error -> if (error != null) myKeyPublished = false }
-                }
-                apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", peerId())) { data, error ->
+        ensureKeyPublished()
+        apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", peerId())) { data, error ->
                     if (cid != activeConvId) return@apiRequest
                     val key = if (error == null) data?.optString("key").orEmpty() else ""
                     if (key.isNotBlank()) {
@@ -4201,8 +4271,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     updateLockIcon()
                     renderMessages()
                 }
-            }
-        }
     }
 
     /** For an encrypted message returns a copy with the decrypted type/text/media; other messages unchanged. */
@@ -4212,16 +4280,40 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val cached = decrypted[id]
         val payload = if (decrypted.containsKey(id)) cached else {
             if (peerKey.isBlank()) null else {
-                val plain = E2ee.decrypt(ctx, peerKey, activeConvId.orEmpty(), msg.optString("text"))
-                val parsed = plain?.let { try { JSONObject(it) } catch (_: Exception) { null } }
-                decrypted[id] = parsed
-                parsed
+                if (decrypting.add(id)) {
+                    val cid = activeConvId.orEmpty()
+                    val key = peerKey
+                    val blob = msg.optString("text")
+                    io.execute {
+                        val plain = E2ee.decrypt(ctx, key, cid, blob)
+                        val parsed = plain?.let { try { JSONObject(it) } catch (_: Exception) { null } }
+                        handler.post {
+                            decrypting.remove(id)
+                            if (cid == activeConvId && key == peerKey) {
+                                decrypted[id] = parsed
+                                if (!decryptRenderPending) {
+                                    decryptRenderPending = true
+                                    handler.postDelayed({
+                                        decryptRenderPending = false
+                                        renderMessages()
+                                    }, 100)
+                                }
+                            }
+                        }
+                    }
+                }
+                null
             }
         }
         val copy = JSONObject(msg.toString())
         if (payload == null) {
             copy.put("type", "text")
-            copy.put("text", if (!e2eeReady) "🔒 Расшифровываю…" else "🔒 Не удалось расшифровать: сообщение с другого устройства или ключ изменился.")
+            copy.put("text", when {
+                !e2eeReady -> "🔒 Подключаю шифрование…"
+                decrypting.contains(id) -> "🔒 Расшифровываю…"
+                peerKey.isBlank() -> "🔒 Нет открытого ключа собеседника."
+                else -> "🔒 Не удалось расшифровать: проверь синхронизацию ключей."
+            })
             copy.remove("media")
         } else {
             copy.put("type", payload.optString("t", "text"))
@@ -4240,21 +4332,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         replyTo?.optString("id")?.takeIf { it.isNotBlank() }?.let { body.put("reply_to", it) }
         ttlSeconds(cid).takeIf { it > 0 }?.let { body.put("ttl", it) }
         if (isDm()) {
-            if (!e2eeReady) { toast("Готовлю шифрование… повтори через секунду."); done("wait"); return }
-            if (peerKey.isNotBlank()) {
-                if (peerKeyState == E2ee.Pin.CHANGED) {
-                    toast("Ключ собеседника изменился. Открой 🔒 и проверь код безопасности.")
-                    done("key changed"); return
-                }
-                val payload = JSONObject().put("t", type).put("text", text)
-                media?.let { payload.put("media", it) }
-                val blob = E2ee.encrypt(ctx, peerKey, cid, payload.toString())
-                if (blob == null) { toast("Не удалось зашифровать сообщение."); done("crypto"); return }
-                body.put("type", "e2e").put("text", blob)
-            } else {
-                body.put("type", type).put("text", text)
-                media?.let { body.put("media", it) }
+            if (!myKeyPublished) {
+                toast("Ключ аккаунта ещё не готов. Если это новое устройство, восстанови ключ из резервной копии.")
+                done("key not ready"); return
             }
+            if (!e2eeReady || peerKey.isBlank()) {
+                toast("У собеседника ещё нет ключа шифрования. Пусть он откроет Kumar Messenger.")
+                done("peer key missing"); return
+            }
+            if (peerKeyState == E2ee.Pin.CHANGED) {
+                toast("Ключ собеседника изменился. Открой 🔒 и проверь код безопасности.")
+                done("key changed"); return
+            }
+            val payload = JSONObject().put("t", type).put("text", text)
+            media?.let { payload.put("media", it) }
+            val blob = E2ee.encrypt(ctx, peerKey, cid, payload.toString())
+            if (blob == null) { toast("Не удалось зашифровать сообщение."); done("crypto"); return }
+            body.put("type", "e2e").put("text", blob)
         } else {
             body.put("type", type).put("text", text)
             media?.let { body.put("media", it) }
@@ -4280,11 +4374,106 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             items += status to { showSafetyNumber() }
         }
+        items += "🔐 Перенести шифрование на другое устройство" to { showKeySyncMenu() }
         val ttl = ttlSeconds(cid)
         items += ("⏱ Исчезающие сообщения: " + ttlLabel(ttl)) to { showTtlPicker() }
         dialog().setTitle("Защита чата")
             .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
             .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun showKeySyncMenu() {
+        dialog().setTitle("Синхронизация шифрования")
+            .setMessage("Создай зашифрованную резервную копию ключа на этом устройстве. На втором устройстве войди в тот же аккаунт и восстанови её с той же секретной фразой. Фраза не отправляется на сервер.")
+            .setItems(arrayOf("Создать / обновить резервную копию", "Восстановить ключ на этом устройстве")) { _, which ->
+                if (which == 0) createE2eeBackup() else restoreE2eeBackup()
+            }
+            .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun keyBackupPassphrase(title: String, onCancel: () -> Unit = {}, onSubmit: (CharArray) -> Unit) {
+        val field = EditText(ctx).apply {
+            hint = "Секретная фраза, минимум 10 символов"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+        }
+        dialog().setTitle(title)
+            .setMessage("Запомни фразу или сохрани её в надёжном менеджере паролей. Без неё восстановить ключ невозможно.")
+            .setView(field)
+            .setNegativeButton("Отмена") { _, _ -> onCancel() }
+            .setPositiveButton("Продолжить") { _, _ ->
+                val value = field.text.toString()
+                if (value.length < 10) {
+                    toast("Фраза должна содержать минимум 10 символов.")
+                    return@setPositiveButton
+                }
+                onSubmit(value.toCharArray())
+            }.show()
+    }
+
+    private fun createE2eeBackup() {
+        keyBackupPassphrase("Создать резервную копию") { passphrase ->
+            io.execute {
+                val blob = E2ee.exportAccountBackup(ctx, passphrase)
+                passphrase.fill('\u0000')
+                handler.post {
+                    if (blob.isNullOrBlank()) {
+                        toast("Не удалось создать резервную копию ключа.")
+                        return@post
+                    }
+                    apiRequest(JSONObject().put("action", "e2ee_backup_set").put("backup", blob)) { _, error ->
+                        if (error != null) toast(error)
+                        else toast("Зашифрованная копия сохранена. На втором устройстве выбери «Восстановить ключ».")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun restoreE2eeBackup() {
+        keyBootstrapPending = true
+        keyBackupPassphrase("Восстановить ключ", onCancel = { keyBootstrapPending = false }) { passphrase ->
+            apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
+                if (error != null) {
+                    passphrase.fill('\u0000')
+                    keyBootstrapPending = false
+                    toast(error)
+                    return@apiRequest
+                }
+                val blob = data?.optString("backup").orEmpty()
+                if (blob.isBlank()) {
+                    passphrase.fill('\u0000')
+                    keyBootstrapPending = false
+                    toast("Резервной копии нет. Сначала создай её на старом устройстве.")
+                    return@apiRequest
+                }
+                io.execute {
+                    val restored = E2ee.importAccountBackup(ctx, passphrase, blob)
+                    passphrase.fill('\u0000')
+                    val pub = if (restored) E2ee.myPublicKey(ctx) else ""
+                    handler.post {
+                        if (!restored || pub.isBlank()) {
+                            keyBootstrapPending = false
+                            toast("Не удалось восстановить ключ. Проверь секретную фразу.")
+                            return@post
+                        }
+                        apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", pub)) { _, publishError ->
+                            if (publishError != null) {
+                                keyBootstrapPending = false
+                                toast(publishError)
+                            } else {
+                                myKeyPublished = true
+                                keyBootstrapPending = false
+                                decrypted.clear()
+                                loadPeerKey()
+                                toast("Ключ восстановлен. Старые зашифрованные сообщения теперь доступны на этом устройстве.")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun ttlLabel(sec: Int) = when (sec) {
@@ -4305,7 +4494,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (peerKey.isBlank()) { toast("У собеседника ещё нет ключа шифрования. Пусть обновит приложение и откроет чат."); return }
         val builder = dialog().setTitle("Код безопасности")
             .setMessage("Сравни этот код с собеседником лично или по другому каналу. Если коды совпадают, никто не вклинился в переписку.\n\n" +
-                E2ee.safetyNumber(ctx, peerKey) + "\n\nСообщения шифруются на телефонах, сервер видит только шифртекст. Ключ хранится только на этом устройстве: на другом телефоне старые сообщения не прочитать.")
+                E2ee.safetyNumber(ctx, peerKey) + "\n\nСообщения шифруются на устройствах, сервер видит только шифртекст. Чтобы читать старую переписку на втором устройстве, перенеси ключ через зашифрованную резервную копию в меню «Защита чата».")
             .setPositiveButton("Закрыть", null)
         if (peerKeyState == E2ee.Pin.CHANGED) builder.setNegativeButton("Принять новый ключ") { _, _ ->
             E2ee.acceptKey(ctx, peerId(), peerKey); peerKeyState = E2ee.Pin.SAME; decrypted.clear(); updateLockIcon(); renderMessages()
@@ -4624,20 +4813,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             media?.let { body.put("media", it) }
             finish(); return
         }
+        if (!myKeyPublished) {
+            toast("Сначала подготовь ключ аккаунта или восстанови его на этом устройстве.")
+            return
+        }
         val peer = target.optJSONObject("peer")?.optLong("id", 0L) ?: 0L
         apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", peer)) { data, error ->
             val key = if (error == null) data?.optString("key").orEmpty() else ""
-            if (key.isNotBlank()) {
-                if (E2ee.checkPin(ctx, peer, key) == E2ee.Pin.CHANGED) { toast("У получателя изменился ключ. Открой чат и проверь код безопасности."); return@apiRequest }
-                val payload = JSONObject().put("t", type).put("text", text)
-                media?.let { payload.put("media", it) }
-                val blob = E2ee.encrypt(ctx, key, cid, payload.toString())
-                if (blob == null) { toast("Не удалось зашифровать."); return@apiRequest }
-                body.put("type", "e2e").put("text", blob)
-            } else {
-                body.put("type", type).put("text", text)
-                media?.let { body.put("media", it) }
+            if (key.isBlank()) {
+                toast("Пересылка в личный чат без ключа запрещена. Получатель должен открыть Kumar Messenger.")
+                return@apiRequest
             }
+            if (E2ee.checkPin(ctx, peer, key) == E2ee.Pin.CHANGED) {
+                toast("У получателя изменился ключ. Открой чат и проверь код безопасности.")
+                return@apiRequest
+            }
+            val payload = JSONObject().put("t", type).put("text", text)
+            media?.let { payload.put("media", it) }
+            val blob = E2ee.encrypt(ctx, key, cid, payload.toString())
+            if (blob == null) { toast("Не удалось зашифровать."); return@apiRequest }
+            body.put("type", "e2e").put("text", blob)
             finish()
         }
     }
@@ -4677,12 +4872,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         val found = mutableListOf<JSONObject>()
                         val list = data?.optJSONArray("results")
                         for (i in 0 until (list?.length() ?: 0)) list?.optJSONObject(i)?.optJSONObject("message")?.let { found.add(it) }
-                        // Encrypted messages are unreadable for the server, so they are searched here on the phone.
-                        for (i in 0 until messages.length()) {
-                            val raw = messages.optJSONObject(i) ?: continue
-                            if (raw.optString("type") != "e2e") continue
-                            val plain = resolve(raw)
-                            if (plain.optString("text").contains(q, true)) found.add(plain)
+                        // Encrypted messages are unreadable for the server, so search their plaintext
+                        // locally. This is a user-triggered operation, separate from background rendering.
+                        if (peerKey.isNotBlank()) {
+                            for (i in 0 until messages.length()) {
+                                val raw = messages.optJSONObject(i) ?: continue
+                                if (raw.optString("type") != "e2e") continue
+                                val plaintext = E2ee.decrypt(ctx, peerKey, cid, raw.optString("text")) ?: continue
+                                val payload = try { JSONObject(plaintext) } catch (_: Exception) { continue }
+                                val searchable = payload.optString("text")
+                                if (!searchable.contains(q, true)) continue
+                                val copy = JSONObject(raw.toString())
+                                copy.put("type", payload.optString("t", "text"))
+                                copy.put("text", searchable)
+                                payload.optJSONObject("media")?.let { copy.put("media", it) } ?: copy.remove("media")
+                                found.add(copy)
+                            }
                         }
                         if (found.isEmpty()) { results.addView(tv("Ничего не найдено", 13f, pal.muted).apply { setPadding(0, dp(12), 0, 0) }); return@apiRequest }
                         for (m in found) {
