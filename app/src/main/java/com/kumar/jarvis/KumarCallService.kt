@@ -110,6 +110,9 @@ class KumarCallService : Service() {
         fun setGroupMicrophoneEnabled(enabled: Boolean) = this@KumarCallService.meshMedia?.setMicrophoneEnabled(enabled)
         fun setGroupCameraEnabled(enabled: Boolean) = this@KumarCallService.meshMedia?.setCameraEnabled(enabled)
         fun groupPeerIds(): List<Int> = this@KumarCallService.meshCoordinator?.peerIds().orEmpty()
+        fun groupEglContext(): org.webrtc.EglBase.Context? = this@KumarCallService.meshMedia?.egl?.eglBaseContext
+        fun groupLocalVideoTrack(): VideoTrack? = this@KumarCallService.meshMedia?.videoTrack
+        fun switchGroupCamera() = this@KumarCallService.meshMedia?.switchCamera()
     }
     private val binder = LocalBinder()
 
@@ -223,6 +226,7 @@ class KumarCallService : Service() {
 
     /** Create PeerConnection resources with application context; no Activity/View is captured. */
     private fun createSession(iceServers: List<PeerConnection.IceServer>): KumarCallSession {
+        closeGroupMesh()
         callSession?.close()
         ensureAudioRouter()
         lastRemoteVideo = null
@@ -379,6 +383,7 @@ class KumarCallService : Service() {
     }
 
     private fun adoptSession(session: KumarCallSession) {
+        closeGroupMesh()
         if (callSession !== session) callSession?.close()
         callSession = session
         ensureAudioRouter()
