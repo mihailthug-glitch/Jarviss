@@ -2377,6 +2377,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             override fun onRemoteVideo(track: org.webrtc.VideoTrack) {
                 handler.post { callScreen?.attachRemote(track) }
             }
+            override fun onParticipantVideo(uid: Int, track: org.webrtc.VideoTrack) {
+                handler.post { callScreen?.setParticipantVideo(uid, track) }
+            }
+            override fun onParticipantState(uid: Int, state: PeerConnection.PeerConnectionState) {
+                handler.post {
+                    if (state == PeerConnection.PeerConnectionState.CONNECTED) {
+                        handleCallPeerState(PeerConnection.PeerConnectionState.CONNECTED)
+                    } else if (callService?.groupPeerIds()?.isEmpty() == true) {
+                        handleCallPeerState(state)
+                    }
+                }
+            }
             override fun onPeerState(state: PeerConnection.PeerConnectionState) {
                 handler.post { handleCallPeerState(state) }
             }
