@@ -353,6 +353,12 @@ class KumarCallService : Service() {
         meshRoster.clear()
         meshRoster.addAll(roster.filter { it > 0 })
         meshRoster.add(selfId)
+        val departed = (meshRemoteVideos.keys + meshPeerStates.keys).filterNot { it in meshRoster }.distinct()
+        departed.forEach { uid ->
+            meshRemoteVideos.remove(uid)
+            meshPeerStates.remove(uid)
+            callUiListener?.onParticipantLeft(uid)
+        }
         meshCoordinator?.updateRoster(meshRoster)
     }
 
