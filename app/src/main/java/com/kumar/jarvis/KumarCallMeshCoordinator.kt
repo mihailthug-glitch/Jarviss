@@ -118,6 +118,9 @@ internal class KumarCallMeshCoordinator(
         if (KumarCallMeshTopology.shouldCreateOffer(selfId, remoteId)) {
             startIceRestart(remoteId, link)
         } else {
+            val now = (System.nanoTime() / 1_000_000L)
+            if (now - link.lastRestartAt < 5000L) return
+            link.lastRestartAt = now
             sendTo(remoteId, "ice_restart_request", JSONObject())
         }
     }
