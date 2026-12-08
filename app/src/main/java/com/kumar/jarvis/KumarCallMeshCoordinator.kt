@@ -152,7 +152,7 @@ internal class KumarCallMeshCoordinator(
     }
 
     private fun startIceRestart(peerId: Int, link: Link) {
-        val now = android.os.SystemClock.elapsedRealtime()
+        val now = (System.nanoTime() / 1_000_000L)
         if (now - link.lastRestartAt < 5000L) return
         link.lastRestartAt = now
         link.remoteSdpReady = false
