@@ -169,6 +169,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var typingRunnable: Runnable? = null
     private var lastMarkedReadId = ""
     private var activeCallId: String? = null
+    private var activeCallConvId: String? = null
+    private val incomingCallConvIds = mutableMapOf<String, String>()
     private var activeCallVideo = false
     private var systemPipActive = false
     private var miniBeforeSystemPip = false
@@ -359,6 +361,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     }.show()
             }
         } else item("О Kumar CHAT") { showConversationInfo() }
+        item("Уведомления чата") { showNotificationSettings() }
         item("Поиск по чату") { showChatSearch() }
         item("Kumar Music") { showMusicRoomForCurrentChat() }
         item(when {
@@ -764,7 +767,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 } else binder.setGroupCameraEnabled(enabled)
             },
             onSwitchCamera = { binder.switchGroupCamera() },
-            onAddParticipant = { toast("Участники подключаются из группового чата.") },
+            onAddParticipant = { showCallInviteDialog() },
             onAudioRoute = { binder.nextAudioRoute() },
             onVideoQuality = { "АВТО" },
             onAdaptiveVideo = { false },
@@ -825,7 +828,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             onMic = { session.setMicrophoneEnabled(it) },
             onCamera = { session.setCameraEnabled(it) },
             onSwitchCamera = { session.switchCamera() },
-            onAddParticipant = { toast("Групповые WebRTC-звонки пока не поддерживаются.") },
+            onAddParticipant = { showCallInviteDialog() },
             onAudioRoute = { binder.nextAudioRoute() },
             onVideoQuality = { session.cycleVideoQuality() },
             onAdaptiveVideo = { session.setAdaptiveVideoEnabled(!session.isAdaptiveVideoEnabled) },
@@ -1030,10 +1033,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (intent?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) != true) return
         val callId = intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_CALL_ID).orEmpty()
         if (callId.isBlank()) return
+        val convId = intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_CONVERSATION_ID).orEmpty()
+        if (convId.isNotBlank()) incomingCallConvIds[callId] = convId
         val event = JSONObject()
             .put("t", "call_invite")
             .put("call_id", callId)
-            .put("conv_id", intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_CONVERSATION_ID).orEmpty())
+            .put("conv_id", convId)
             .put("caller_name", intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_CALLER_NAME).orEmpty())
             .put("video", intent.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_VIDEO, false))
             .put("replayed", true)
@@ -1783,6 +1788,62 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         loadConversations()
     }
 
+    private fun showNotificationSettings() {
+        val cid = activeConvId ?: return
+        val conv = activeConversation ?: JSONObject()
+        val mode = conv.optString("notification_mode").ifBlank {
+            if (conv.optBoolean("muted")) "none" else "all"
+        }
+        val modeLabels = arrayOf("Все сообщения", "Только упоминания @username", "Без уведомлений")
+        val modeValues = arrayOf("all", "mentions", "none")
+        val selected = modeValues.indexOf(mode).coerceAtLeast(0)
+        val form = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(6))
+        }
+        form.addView(tv("КАКИЕ УВЕДОМЛЕНИЯ ПОЛУЧАТЬ", 11f, pal.muted, true))
+        val radioGroup = android.widget.RadioGroup(ctx).apply {
+            orientation = android.widget.RadioGroup.VERTICAL
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        modeLabels.forEachIndexed { index, label ->
+            radioGroup.addView(android.widget.RadioButton(ctx).apply {
+                id = View.generateViewId()
+                text = label
+                tag = modeValues[index]
+                setTextColor(pal.text)
+                isChecked = index == selected
+            })
+        }
+        form.addView(radioGroup)
+        val sound = android.widget.CheckBox(ctx).apply {
+            text = "Звук уведомлений"
+            setTextColor(pal.text)
+            isChecked = conv.optBoolean("notification_sound", true)
+        }
+        val preview = android.widget.CheckBox(ctx).apply {
+            text = "Показывать текст сообщения"
+            setTextColor(pal.text)
+            isChecked = conv.optBoolean("notification_preview", true)
+        }
+        form.addView(sound)
+        form.addView(preview)
+        dialog().setTitle("Уведомления чата").setView(form)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val checked = radioGroup.findViewById<android.widget.RadioButton>(radioGroup.checkedRadioButtonId)
+                val selectedMode = checked?.tag?.toString() ?: "all"
+                apiRequest(JSONObject().put("action", "set_notifications").put("conv_id", cid)
+                    .put("mode", selectedMode).put("sound", sound.isChecked)
+                    .put("preview", preview.isChecked)) { _, error ->
+                    if (error != null) toast(error) else {
+                        toast("Настройки уведомлений сохранены.")
+                        loadConversations()
+                    }
+                }
+            }.show()
+    }
+
     private fun showConversationInfo() {
         val conv = activeConversation ?: return
         val peer = conv.optJSONObject("peer")
@@ -2237,6 +2298,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         incomingCallId = null
     }
 
+    fun handleIncomingMessagePush(intent: Intent?) {
+        if (intent?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_MESSAGE_PUSH, false) != true) return
+        val convId = intent.getStringExtra(KumarFirebaseMessagingService.EXTRA_MESSAGE_CONVERSATION_ID).orEmpty()
+        if (convId.isBlank()) return
+        intent.removeExtra(KumarFirebaseMessagingService.EXTRA_MESSAGE_PUSH)
+        handler.post {
+            apiRequest(JSONObject().put("view", true).put("section", "conv").put("conv_id", convId)) { data, error ->
+                if (error != null) { toast(error); return@apiRequest }
+                val conv = data?.optJSONObject("conversation") ?: return@apiRequest
+                openConversation(conv)
+            }
+        }
+    }
+
     private fun acceptIncoming(id: String, video: Boolean) {
         val required = if (video) arrayOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.CAMERA)
             else arrayOf(android.Manifest.permission.RECORD_AUDIO)
@@ -2262,6 +2337,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 return@callRequest
             }
             activeCallId = id
+            activeCallConvId = incomingCallConvIds[id] ?: activeConvId
             activeCallVideo = video
             callInitiator = false
             syncActiveCallWithService()
@@ -2271,7 +2347,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 call.optJSONArray("ice_servers"), video,
                 call.optInt("self_uid"),
                 call.optJSONArray("joined").toIntList(),
-                (call.optJSONArray("participants")?.length() ?: 0) > 2
+                call.optBoolean("group", (call.optJSONArray("participants")?.length() ?: 0) > 2)
             )
         }
     }
@@ -2367,6 +2443,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             return
         }
         val convId = activeConvId ?: run { toast("Сначала открой чат."); return }
+        activeCallConvId = convId
         if (!startCallForeground(video)) return
         activeCallVideo = video
         outgoingCancelled = false
@@ -2405,7 +2482,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 call.optJSONArray("ice_servers"), video,
                 call.optInt("self_uid"),
                 call.optJSONArray("joined").toIntList(),
-                (call.optJSONArray("participants")?.length() ?: 0) > 2
+                call.optBoolean("group", (call.optJSONArray("participants")?.length() ?: 0) > 2)
             )
         }
     }
@@ -2556,7 +2633,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callUiListener = uiListener
         callService?.setCallUiListener(uiListener)
         if (groupCall) {
-            if (selfUid <= 0 || callService == null) {
+            if (selfUid == 0 || callService == null) {
                 toast("Сервер не передал ID участника для группового звонка.")
                 finishCall(true)
                 return
@@ -2576,7 +2653,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         } else callService?.setGroupCameraEnabled(enabled)
                     },
                     onSwitchCamera = { callService?.switchGroupCamera() },
-                    onAddParticipant = { toast("Чтобы подключить участника, он должен принять приглашение в групповом чате.") },
+                    onAddParticipant = { showCallInviteDialog() },
                     onAudioRoute = { callService?.nextAudioRoute()?.takeIf { it.isNotBlank() }.orEmpty() },
                     onVideoQuality = { "АВТО" },
                     onAdaptiveVideo = { false },
@@ -2627,7 +2704,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             onMic = { session.setMicrophoneEnabled(it) },
             onCamera = { session.setCameraEnabled(it) },
             onSwitchCamera = { session.switchCamera() },
-            onAddParticipant = { toast("Групповые WebRTC-звонки ещё подключаются. Пока доступен звонок один на один.") },
+            onAddParticipant = { showCallInviteDialog() },
             onAudioRoute = { callService?.nextAudioRoute()?.takeIf { it.isNotBlank() } ?: callAudioRouter?.nextRoute().orEmpty() },
             onVideoQuality = { callSession?.cycleVideoQuality().orEmpty() },
             onAdaptiveVideo = { callSession?.setAdaptiveVideoEnabled(!(callSession?.isAdaptiveVideoEnabled ?: false)) ?: false },
@@ -2786,6 +2863,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callService?.setSignalingListener(null)
         stopCallForeground()
         activeCallId = null
+        activeCallConvId = null
         activeCallVideo = false
         systemPipActive = false
         callConnected = false
@@ -2927,6 +3005,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val id = event.optString("call_id")
                 val video = event.optBoolean("video")
                 val callerName = event.optString("caller_name").trim().ifBlank { "Пользователь Kumar" }
+                val inviteConvId = event.optString("conv_id")
+                if (id.isNotBlank() && inviteConvId.isNotBlank()) incomingCallConvIds[id] = inviteConvId
                 if (id.isBlank() || id == activeCallId || !pendingIncomingInviteIds.add(id)) return
                 handler.post {
                     if (id == activeCallId) {
@@ -5055,7 +5135,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun JSONArray?.toIntList(): List<Int> {
         val array = this ?: return emptyList()
         return (0 until array.length()).mapNotNull { index ->
-            array.optInt(index).takeIf { it > 0 }
+            array.optInt(index).takeIf { it != 0 }
         }.distinct()
     }
 
