@@ -276,19 +276,53 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         b.contentDescription = when { recording -> "Остановить и отправить"; hasText -> "Отправить сообщение"; else -> "Записать голосовое" }
     }
 
-    private fun isPinned(id: String) = MessengerPrefs.p(ctx).getStringSet("pinned", emptySet())?.contains(id) == true
+    private fun conversationById(id: String): JSONObject? {
+        for (i in 0 until conversations.length()) {
+            val item = conversations.optJSONObject(i) ?: continue
+            if (item.optString("id") == id) return item
+        }
+        return null
+    }
+
+    private fun isPinned(id: String) = conversationById(id)?.optBoolean("pinned") == true
+    private fun isFavorite(id: String) = conversationById(id)?.optBoolean("favorite") == true
+
     private fun togglePin(id: String) {
-        val set = (MessengerPrefs.p(ctx).getStringSet("pinned", emptySet()) ?: emptySet()).toMutableSet()
-        if (!set.add(id)) set.remove(id)
-        MessengerPrefs.p(ctx).edit().putStringSet("pinned", set).apply()
-        renderList()
+        apiRequest(JSONObject().put("action", "pin_conv").put("conv_id", id)
+            .put("enabled", !isPinned(id))) { _, error ->
+            if (error != null) toast(error) else loadConversations()
+        }
+    }
+
+    private fun toggleFavorite(id: String) {
+        apiRequest(JSONObject().put("action", "favorite_conv").put("conv_id", id)
+            .put("enabled", !isFavorite(id))) { _, error ->
+            if (error != null) toast(error) else loadConversations()
+        }
+    }
+
+    private fun toggleArchive(id: String, archived: Boolean) {
+        apiRequest(JSONObject().put("action", "archive").put("conv_id", id)
+            .put("enabled", !archived)) { _, error ->
+            if (error != null) toast(error) else loadConversations()
+        }
     }
 
     private fun showConvMenu(conv: JSONObject) {
         val id = conv.optString("id")
-        val labels = arrayOf("Открыть чат", if (isPinned(id)) "Открепить" else "Закрепить")
+        val labels = arrayOf(
+            "Открыть чат",
+            if (isPinned(id)) "Открепить чат" else "Закрепить чат",
+            if (isFavorite(id)) "Убрать из избранного" else "В избранное",
+            if (conv.optBoolean("archived")) "Вернуть из архива" else "В архив"
+        )
         dialog().bottom().setTitle(conv.optString("title", "Чат")).setItems(labels) { _, i ->
-            if (i == 0) openConversation(conv) else togglePin(id)
+            when (i) {
+                0 -> openConversation(conv)
+                1 -> togglePin(id)
+                2 -> toggleFavorite(id)
+                3 -> toggleArchive(id, conv.optBoolean("archived"))
+            }
         }.show()
     }
 
@@ -1115,16 +1149,24 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
         val chips = LinearLayout(ctx).apply { setPadding(dp(14), dp(10), dp(14), dp(6)) }
         val unreadTotal = (0 until conversations.length()).sumOf { conversations.optJSONObject(it)?.optInt("unread", 0) ?: 0 }
-        val names = mutableListOf("all" to "Все", "dm" to "Личные", "group" to "Группы")
+        val names = mutableListOf(
+            "all" to "Все", "dm" to "Личные", "group" to "Группы",
+            "fav" to "Избранное", "archived" to "Архив"
+        )
         if (unreadTotal > 0) names += "unread" to "Новые $unreadTotal"
-        if (filter == "fav" || (filter == "unread" && unreadTotal == 0)) filter = "all"
+        if (filter == "unread" && unreadTotal == 0) filter = "all"
         for ((key, name) in names) {
             val on = key == filter
             val chip = tv(name, 13f, if (on) pal.onAccent else pal.text, on).apply {
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 background = if (on) round(pal.accent, 18) else null
                 setTextColor(if (on) pal.onAccent else pal.muted)
-                setOnClickListener { filter = key; build(); renderList() }
+                setOnClickListener {
+                    val wasArchived = filter == "archived"
+                    filter = key
+                    build()
+                    if (key == "archived" || wasArchived) loadConversations() else renderList()
+                }
             }
             chips.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
         }
@@ -1153,7 +1195,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (filter == "dm" && type != "dm") continue
             if (filter == "group" && type != "group") continue
             if (filter == "unread" && unread <= 0) continue
-            if (filter == "fav") continue
+            if (filter == "fav" && !c.optBoolean("favorite")) continue
+            if (filter == "archived" && !c.optBoolean("archived")) continue
             if (query.isNotBlank() && !title.contains(query, true) && !preview.contains(query, true)) continue
             visible.add(c)
         }
@@ -1235,6 +1278,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val titleLine = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
         val peerBadge = marketBadge(peer)
         titleLine.addView(tv(name + (if (peerBadge.isNotBlank()) " $peerBadge" else ""), 15f, marketNameColor(peer), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (isFavorite(conv.optString("id"))) titleLine.addView(tv("★", 13f, pal.accent, true), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(4) })
         if (isPinned(conv.optString("id"))) titleLine.addView(ImageView(ctx).apply { setImageResource(R.drawable.ic_pin); setColorFilter(pal.muted) }, LinearLayout.LayoutParams(dp(13), dp(13)).apply { rightMargin = dp(4) })
         if (conv.optBoolean("online") && type == "dm") titleLine.addView(tv("●", 9f, pal.ok))
         info.addView(titleLine)
@@ -1971,7 +2015,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun loadConversations() {
         ensureKeyPublished()
-        apiRequest(JSONObject().put("view", true).put("section", "list")) { data, error ->
+        apiRequest(JSONObject().put("view", true).put("section", "list")
+            .put("archived", filter == "archived")
+            .put("archived_only", filter == "archived")) { data, error ->
             if (error != null) {
                 serverState = "⚠ " + error
                 serverOk = false
