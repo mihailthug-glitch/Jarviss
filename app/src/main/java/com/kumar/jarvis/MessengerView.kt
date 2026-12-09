@@ -1917,7 +1917,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 addView(bubble, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
             if (type != "call") {
-                bubble.setOnLongClickListener { showMessageMenu(msg, mine); true }
+                bubble.setOnLongClickListener { showMessageMenu(msg, mine, raw.optString("type")); true }
                 attachSwipeToReply(bubble, msg)
             }
             messageViews[msg.optString("id")] = line
@@ -4802,7 +4802,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun showMessageMenu(msg: JSONObject, mine: Boolean) {
+    private fun showMessageMenu(msg: JSONObject, mine: Boolean, storedType: String = msg.optString("type")) {
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(6)) }
         var dlg: GlassDialog? = null
         val deleted = msg.optBoolean("deleted")
@@ -4838,7 +4838,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     if (error != null) toast(error) else loadMessages(silent = true)
                 }
             }
-            if (mine && msg.optString("type") == "text") action("✏️  Изменить сообщение") {
+            if (mine && storedType == "text") action("✏️  Изменить сообщение") {
                 showEditMessageDialog(msg)
             }
         }
