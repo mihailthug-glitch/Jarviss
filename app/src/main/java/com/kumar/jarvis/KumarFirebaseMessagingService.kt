@@ -91,7 +91,10 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
                 if (sound) "Сообщения Kumar со звуком" else "Сообщения Kumar без звука",
                 NotificationManager.IMPORTANCE_HIGH
             )
-            if (!sound) channel.setSound(null, null)
+            if (!sound) {
+                channel.setSound(null, null)
+                channel.enableVibration(false)
+            }
             manager.createNotificationChannel(channel)
         }
         val sender = data["sender_name"].orEmpty().ifBlank { "Новое сообщение" }
