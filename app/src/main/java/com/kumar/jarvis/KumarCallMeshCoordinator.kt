@@ -56,7 +56,7 @@ internal class KumarCallMeshCoordinator(
 
     @Synchronized
     fun onSignal(from: Int, kind: String, data: JSONObject) {
-        if (closed || from <= 0 || from == selfId) return
+        if (closed || from == 0 || from == selfId) return
         val link = links[from] ?: run {
             // A join notification can race a targeted SDP packet. Create only a known,
             // positive peer link; the server already authenticates group membership.
