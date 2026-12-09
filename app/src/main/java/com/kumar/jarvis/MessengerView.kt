@@ -2520,24 +2520,30 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 return@callRequest
             }
             val participants = mutableSetOf<Int>()
+            val joined = mutableSetOf<Int>()
             val current = call.optJSONArray("participants")
+            val currentJoined = call.optJSONArray("joined")
             for (i in 0 until (current?.length() ?: 0)) {
                 current?.optInt(i)?.takeIf { it != 0 }?.let(participants::add)
             }
-            val slots = 8 - participants.size
-            if (slots <= 0) { toast("В звонке уже максимум 8 участников."); return@callRequest }
+            for (i in 0 until (currentJoined?.length() ?: 0)) {
+                currentJoined?.optInt(i)?.takeIf { it != 0 }?.let(joined::add)
+            }
+            val slots = (8 - participants.size).coerceAtLeast(0)
             apiRequest(JSONObject().put("view", true).put("section", "members").put("conv_id", convId)) { membersData, membersError ->
                 if (membersError != null) { toast(membersError); return@apiRequest }
                 val members = membersData?.optJSONArray("members") ?: JSONArray()
-                val candidates = mutableListOf<Pair<Int, String>>()
+                val candidates = mutableListOf<Triple<Int, String, Boolean>>()
                 for (i in 0 until members.length()) {
                     val member = members.optJSONObject(i) ?: continue
                     val user = member.optJSONObject("user") ?: continue
                     val uid = user.optInt("id")
-                    if (uid == 0 || uid in participants) continue
+                    if (uid == 0 || uid in joined) continue
+                    val alreadyInvited = uid in participants
                     val name = user.optString("name").ifBlank { user.optString("nickname") }.ifBlank { "Пользователь $uid" }
                     val username = user.optString("username").trim().removePrefix("@")
-                    candidates += uid to (name + if (username.isNotBlank()) "  @$username" else "  ·  $uid")
+                    val suffix = if (alreadyInvited) "  ·  повторить приглашение" else ""
+                    candidates += Triple(uid, name + if (username.isNotBlank()) "  @$username" else "  ·  $uid" + suffix, alreadyInvited)
                 }
                 if (candidates.isEmpty()) {
                     toast("Нет новых участников. Сначала добавь человека в группу, затем пригласи его в звонок.")
@@ -2549,9 +2555,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     .setTitle("Добавить в звонок")
                     .setMultiChoiceItems(labels, null) { dialog, which, checked ->
                         val id = candidates[which].first
-                        if (checked && selected.size >= slots) {
+                        val isAlreadyInvited = candidates[which].third
+                        val newSelected = selected.count { it !in participants }
+                        if (checked && !isAlreadyInvited && newSelected >= slots) {
                             (dialog as? AlertDialog)?.listView?.setItemChecked(which, false)
-                            toast("Можно добавить ещё $slots участн. максимум.")
+                            toast("В звонке максимум 8 участников.")
                         } else if (checked) selected.add(id) else selected.remove(id)
                     }
                     .setNegativeButton("Отмена", null)
