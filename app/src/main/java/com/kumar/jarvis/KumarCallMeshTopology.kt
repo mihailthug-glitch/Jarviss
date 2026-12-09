@@ -20,9 +20,9 @@ internal object KumarCallMeshTopology {
     }
 
     fun normalizeRoster(ids: Collection<Int>, selfId: Int): List<Int> {
-        require(selfId > 0) { "Некорректный ID участника" }
+        require(selfId != 0) { "Некорректный ID участника" }
         val roster = ids.asSequence()
-            .filter { it > 0 }
+            .filter { it != 0 }
             .plus(selfId)
             .distinct()
             .sorted()
@@ -47,11 +47,11 @@ internal object KumarCallMeshTopology {
     }
 
     fun shouldCreateOffer(selfId: Int, remoteId: Int): Boolean =
-        selfId > 0 && remoteId > 0 && selfId < remoteId
+        selfId != 0 && remoteId != 0 && selfId < remoteId
 
     fun newlyJoined(previous: Collection<Int>, current: Collection<Int>): List<Int> =
-        current.asSequence().filter { it > 0 }.distinct().filterNot { it in previous }.sorted().toList()
+        current.asSequence().filter { it != 0 }.distinct().filterNot { it in previous }.sorted().toList()
 
     fun departed(previous: Collection<Int>, current: Collection<Int>): List<Int> =
-        previous.asSequence().filter { it > 0 }.distinct().filterNot { it in current }.sorted().toList()
+        previous.asSequence().filter { it != 0 }.distinct().filterNot { it in current }.sorted().toList()
 }
