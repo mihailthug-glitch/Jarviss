@@ -2543,7 +2543,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     val name = user.optString("name").ifBlank { user.optString("nickname") }.ifBlank { "Пользователь $uid" }
                     val username = user.optString("username").trim().removePrefix("@")
                     val suffix = if (alreadyInvited) "  ·  повторить приглашение" else ""
-                    candidates += Triple(uid, name + if (username.isNotBlank()) "  @$username" else "  ·  $uid" + suffix, alreadyInvited)
+                    candidates += Triple(uid, (name + if (username.isNotBlank()) "  @$username" else "  ·  $uid") + suffix, alreadyInvited)
                 }
                 if (candidates.isEmpty()) {
                     toast("Нет новых участников. Сначала добавь человека в группу, затем пригласи его в звонок.")
