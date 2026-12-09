@@ -2506,6 +2506,73 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         } catch (_: Exception) { }
     }
 
+    private fun showCallInviteDialog() {
+        val callId = activeCallId ?: run { toast("Нет активного звонка."); return }
+        val convId = activeCallConvId ?: activeConvId ?: run {
+            toast("Не удалось определить групповой чат этого звонка.")
+            return
+        }
+        callRequest(JSONObject().put("action", "state").put("call_id", callId)) { stateData, stateError ->
+            if (stateError != null) { toast(stateError); return@callRequest }
+            val call = stateData?.optJSONObject("call") ?: JSONObject()
+            if (!call.optBoolean("group")) {
+                toast("Добавлять участников можно в групповом звонке.")
+                return@callRequest
+            }
+            val participants = mutableSetOf<Int>()
+            val current = call.optJSONArray("participants")
+            for (i in 0 until (current?.length() ?: 0)) {
+                current?.optInt(i)?.takeIf { it != 0 }?.let(participants::add)
+            }
+            val slots = 8 - participants.size
+            if (slots <= 0) { toast("В звонке уже максимум 8 участников."); return@callRequest }
+            apiRequest(JSONObject().put("view", true).put("section", "members").put("conv_id", convId)) { membersData, membersError ->
+                if (membersError != null) { toast(membersError); return@apiRequest }
+                val members = membersData?.optJSONArray("members") ?: JSONArray()
+                val candidates = mutableListOf<Pair<Int, String>>()
+                for (i in 0 until members.length()) {
+                    val member = members.optJSONObject(i) ?: continue
+                    val user = member.optJSONObject("user") ?: continue
+                    val uid = user.optInt("id")
+                    if (uid == 0 || uid in participants) continue
+                    val name = user.optString("name").ifBlank { user.optString("nickname") }.ifBlank { "Пользователь $uid" }
+                    val username = user.optString("username").trim().removePrefix("@")
+                    candidates += uid to (name + if (username.isNotBlank()) "  @$username" else "  ·  $uid")
+                }
+                if (candidates.isEmpty()) {
+                    toast("Нет новых участников. Сначала добавь человека в группу, затем пригласи его в звонок.")
+                    return@apiRequest
+                }
+                val selected = linkedSetOf<Int>()
+                val labels = candidates.map { it.second }.toTypedArray()
+                AlertDialog.Builder(ctx)
+                    .setTitle("Добавить в звонок")
+                    .setMultiChoiceItems(labels, null) { dialog, which, checked ->
+                        val id = candidates[which].first
+                        if (checked && selected.size >= slots) {
+                            (dialog as? AlertDialog)?.listView?.setItemChecked(which, false)
+                            toast("Можно добавить ещё $slots участн. максимум.")
+                        } else if (checked) selected.add(id) else selected.remove(id)
+                    }
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Пригласить") { _, _ ->
+                        if (selected.isEmpty()) {
+                            toast("Сначала выбери участников.")
+                            return@setPositiveButton
+                        }
+                        callRequest(JSONObject().put("action", "invite").put("call_id", callId)
+                            .put("members", JSONArray(selected.toList()))) { result, error ->
+                            if (error != null) toast(error) else {
+                                val count = result?.optJSONArray("invited")?.length() ?: selected.size
+                                toast("Приглашение отправлено: $count")
+                            }
+                        }
+                    }
+                    .show()
+            }
+        }
+    }
+
     private fun callRequest(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
         io.execute {
             var connection: HttpURLConnection? = null
