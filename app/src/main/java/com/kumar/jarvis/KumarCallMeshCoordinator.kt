@@ -38,8 +38,8 @@ internal class KumarCallMeshCoordinator(
     @Synchronized
     fun updateRoster(roster: Collection<Int>) {
         check(!closed)
-        require(selfId > 0) { "Некорректный ID участника" }
-        val members = (roster.asSequence().filter { it > 0 }.plus(selfId).distinct().sorted().toList())
+        require(selfId != 0) { "Некорректный ID участника" }
+        val members = (roster.asSequence().filter { it != 0 }.plus(selfId).distinct().sorted().toList())
         require(members.size in 1..KumarCallMeshTopology.MAX_PARTICIPANTS) {
             "Групповой звонок поддерживает до ${KumarCallMeshTopology.MAX_PARTICIPANTS} участников"
         }
@@ -56,7 +56,7 @@ internal class KumarCallMeshCoordinator(
 
     @Synchronized
     fun onSignal(from: Int, kind: String, data: JSONObject) {
-        if (closed || from <= 0 || from == selfId) return
+        if (closed || from == 0 || from == selfId) return
         val link = links[from] ?: run {
             // A join notification can race a targeted SDP packet. Create only a known,
             // positive peer link; the server already authenticates group membership.

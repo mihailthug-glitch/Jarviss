@@ -762,13 +762,19 @@ class MainActivity : Activity() {
     }
 
     private fun consumeIncomingCallIntent(source: Intent?) {
-        if (source?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) != true) return
-        skipLockOnce = true
-        // Show over the lock screen only for an incoming call (never for normal launches).
-        setShowWhenLocked(true)
-        setTurnScreenOn(true)
-        openMessengerTab?.invoke()
-        messengerView?.handleIncomingCallPush(source)
+        if (source?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) == true) {
+            skipLockOnce = true
+            // Show over the lock screen only for an incoming call (never for normal launches).
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+            openMessengerTab?.invoke()
+            messengerView?.handleIncomingCallPush(source)
+            return
+        }
+        if (source?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_MESSAGE_PUSH, false) == true) {
+            openMessengerTab?.invoke()
+            messengerView?.handleIncomingMessagePush(source)
+        }
     }
 
     @Deprecated("Deprecated in Java")

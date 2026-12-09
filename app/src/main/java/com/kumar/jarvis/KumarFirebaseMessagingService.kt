@@ -30,6 +30,7 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
         val data = message.data
         val type = data["type"] ?: data["event"] ?: return
         if (type == "missed_call") { showMissedCall(data); return }
+        if (type == "message") { showMessage(data); return }
         if (type == "app_update") { showAppUpdate(data); return }
         if (type != "incoming_call" && type != "call_invite") return
 
@@ -76,6 +77,46 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
 
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(callId.hashCode(), notification)
+    }
+
+    private fun showMessage(data: Map<String, String>) {
+        val convId = data["conv_id"].orEmpty()
+        if (convId.isBlank()) return
+        val sound = data["sound"] != "false"
+        val channelId = if (sound) MESSAGE_SOUND_CHANNEL_ID else MESSAGE_SILENT_CHANNEL_ID
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(channelId) == null) {
+            val channel = NotificationChannel(
+                channelId,
+                if (sound) "Сообщения Kumar со звуком" else "Сообщения Kumar без звука",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            if (!sound) {
+                channel.setSound(null, null)
+                channel.enableVibration(false)
+            }
+            manager.createNotificationChannel(channel)
+        }
+        val sender = data["sender_name"].orEmpty().ifBlank { "Новое сообщение" }
+        val preview = data["preview"].orEmpty().ifBlank { "Новое сообщение" }
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_MESSAGE_PUSH, true)
+            putExtra(EXTRA_MESSAGE_CONVERSATION_ID, convId)
+        }
+        val pending = PendingIntent.getActivity(
+            this, ("message:$convId").hashCode(), openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        manager.notify(("message:$convId").hashCode(), Notification.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.sym_action_chat)
+            .setContentTitle(sender)
+            .setContentText(preview)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setGroup("kumar_messages")
+            .build())
     }
 
     /** A newer signed build exists: notify once per build, with a tap-to-download link. */
@@ -154,12 +195,16 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
         private const val KUMAR_CALL_CHANNEL_ID = "kumar_incoming_calls"
         private const val MISSED_CHANNEL_ID = "kumar_missed_calls"
         private const val UPDATE_CHANNEL_ID = "kumar_updates"
+        private const val MESSAGE_SOUND_CHANNEL_ID = "kumar_messages_sound"
+        private const val MESSAGE_SILENT_CHANNEL_ID = "kumar_messages_silent"
 
         const val EXTRA_CALL_ID = "kumar.push.call_id"
         const val EXTRA_CONVERSATION_ID = "kumar.push.conv_id"
         const val EXTRA_CALLER_NAME = "kumar.push.caller_name"
         const val EXTRA_CALL_VIDEO = "kumar.push.video"
         const val EXTRA_CALL_PUSH = "kumar.push.incoming"
+        const val EXTRA_MESSAGE_PUSH = "kumar.push.message"
+        const val EXTRA_MESSAGE_CONVERSATION_ID = "kumar.push.message_conv_id"
 
         fun storedToken(context: android.content.Context): String =
             context.getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_TOKEN, "").orEmpty()

@@ -17,7 +17,7 @@ class KumarCallMeshTopologyTest {
     }
 
     @Test fun normalizesRosterAndAlwaysIncludesCurrentUser() {
-        assertEquals(listOf(2, 4, 7), KumarCallMeshTopology.normalizeRoster(listOf(7, 2, 2, -1), 4))
+        assertEquals(listOf(-1, 2, 4, 7), KumarCallMeshTopology.normalizeRoster(listOf(7, 2, 2, -1), 4))
     }
 
     @Test fun enforcesGroupCallParticipantLimit() {
@@ -27,6 +27,12 @@ class KumarCallMeshTopologyTest {
             KumarCallMeshTopology.normalizeRoster((1..9).toList(), 1)
             throw AssertionError("Ожидалось ограничение в 8 участников")
         } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test fun supportsNegativeJarvissAccountIdsInMeshPairs() {
+        assertTrue(KumarCallMeshTopology.shouldCreateOffer(-20, -10))
+        assertFalse(KumarCallMeshTopology.shouldCreateOffer(-10, -20))
+        assertEquals(listOf("-20:-10"), KumarCallMeshTopology.pairs(listOf(-20, -10), -20).map { it.key })
     }
 
     @Test fun computesRosterChangesWithoutDuplicateEvents() {

@@ -295,7 +295,7 @@ class KumarCallService : Service() {
         selfId: Int,
         roster: List<Int>
     ) {
-        require(selfId > 0) { "Некорректный ID текущего участника" }
+        require(selfId != 0) { "Некорректный ID текущего участника" }
         closeGroupMesh()
         callSession?.close()
         callSession = null
@@ -303,7 +303,7 @@ class KumarCallService : Service() {
         meshSelfId = selfId
         val rosterEventsReceivedBeforeMedia = meshRoster.toList()
         meshRoster.clear()
-        meshRoster.addAll(roster.filter { it > 0 })
+        meshRoster.addAll(roster.filter { it != 0 })
         meshRoster.addAll(rosterEventsReceivedBeforeMedia)
         meshRoster.add(selfId)
         val media = KumarCallSharedMedia(applicationContext)
@@ -356,7 +356,7 @@ class KumarCallService : Service() {
     private fun updateGroupRoster(roster: List<Int>) {
         val selfId = meshSelfId ?: return
         meshRoster.clear()
-        meshRoster.addAll(roster.filter { it > 0 })
+        meshRoster.addAll(roster.filter { it != 0 })
         meshRoster.add(selfId)
         val departed = (meshRemoteVideos.keys + meshPeerStates.keys).filterNot { it in meshRoster }.distinct()
         departed.forEach { uid ->
@@ -622,7 +622,7 @@ class KumarCallService : Service() {
             "call_joined" -> {
                 if (event.optString("call_id") == activeCallId) {
                     val uid = event.optInt("uid")
-                    if (uid > 0) {
+                    if (uid != 0) {
                         meshRoster.add(uid)
                         meshSelfId?.let { meshCoordinator?.updateRoster(meshRoster) }
                     }
@@ -637,7 +637,7 @@ class KumarCallService : Service() {
                     val kind = event.optString("kind")
                     val data = event.optJSONObject("data") ?: JSONObject()
                     val from = event.optInt("from")
-                    if (meshCoordinator != null && from > 0) {
+                    if (meshCoordinator != null && from != 0) {
                         meshCoordinator?.onSignal(from, kind, data)
                     } else {
                         handleRemoteSignal(kind, data)
@@ -646,7 +646,7 @@ class KumarCallService : Service() {
             }
             "call_left" -> {
                 val uid = event.optInt("uid")
-                if (uid > 0) {
+                if (uid != 0) {
                     meshRoster.remove(uid)
                     meshRemoteVideos.remove(uid)
                     meshPeerStates.remove(uid)
@@ -731,7 +731,7 @@ class KumarCallService : Service() {
                 if (status in 200..299 && result.optBoolean("ok") && call != null) {
                     val joined = call.optJSONArray("joined")
                     val joinedIds = (0 until (joined?.length() ?: 0))
-                        .mapNotNull { index -> joined?.optInt(index)?.takeIf { it > 0 } }
+                        .mapNotNull { index -> joined?.optInt(index)?.takeIf { it != 0 } }
                     handler.post {
                         if (activeCallId == id) {
                             if (meshCoordinator != null) updateGroupRoster(joinedIds)
