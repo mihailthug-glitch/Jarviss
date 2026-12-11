@@ -1,6 +1,8 @@
 package com.kumar.jarvis
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -91,7 +93,24 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
             row.addView(label(ornaments[slot - 1], 27f, Color.WHITE), LinearLayout.LayoutParams(dp(42), dp(44)))
             val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             info.addView(label("Место $slot · ${names[slot - 1]}", 13f, Color.WHITE, true))
-            info.addView(label(if (owner == null) "Свободно" else "Поставил: ${owner.optString("name", "Пользователь")}", 12f, Color.LTGRAY))
+            val ownerRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            if (owner == null) {
+                ownerRow.addView(label("Свободно", 12f, Color.LTGRAY))
+            } else {
+                val photo = owner.optJSONObject("avatar_photo")
+                val encoded = photo?.optString("data").orEmpty()
+                val avatar = android.widget.ImageView(ctx).apply {
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(90, 45, 60)) }
+                    clipToOutline = true
+                    if (encoded.isNotBlank()) try {
+                        val bytes = Base64.decode(encoded.substringAfter("base64,", encoded), Base64.DEFAULT)
+                        setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+                    } catch (_: Exception) { }
+                }
+                ownerRow.addView(avatar, LinearLayout.LayoutParams(dp(26), dp(26)).apply { rightMargin = dp(7) })
+                ownerRow.addView(label("Поставил: ${owner.optString("name", "Пользователь")}", 12f, Color.LTGRAY))
+            }
+            info.addView(ownerRow)
             row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
             val button = TextView(ctx).apply {
                 text = when { owner != null -> "Занято"; mySlot > 0 -> "Уже есть"; else -> "Повесить" }
