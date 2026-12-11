@@ -121,10 +121,17 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
 
     private fun showAppUpdate(data: Map<String, String>) {
         val build = data["build"]?.toIntOrNull() ?: return
-        if (build <= Updater.currentBuild(this)) return
+        val campaignId = data["campaign_id"].orEmpty()
+        if (build <= Updater.currentBuild(this) && campaignId.isBlank()) return
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        if (prefs.getInt("update_notified", 0) >= build) return
-        prefs.edit().putInt("update_notified", build).apply()
+        if (campaignId.isNotBlank()) {
+            val campaignKey = "update_campaign_" + campaignId
+            if (prefs.getBoolean(campaignKey, false)) return
+            prefs.edit().putBoolean(campaignKey, true).apply()
+        } else {
+            if (prefs.getInt("update_notified", 0) >= build) return
+            prefs.edit().putInt("update_notified", build).apply()
+        }
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(UPDATE_CHANNEL_ID) == null) {
             manager.createNotificationChannel(NotificationChannel(UPDATE_CHANNEL_ID, "Обновления Kumar", NotificationManager.IMPORTANCE_DEFAULT))
@@ -136,8 +143,8 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         manager.notify(7001, Notification.Builder(this, UPDATE_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("Вышла новая версия Kumar")
-            .setContentText("Сборка $build. Нажми, чтобы скачать и установить.")
+            .setContentTitle(data["notification_title"].orEmpty().ifBlank { "Вышла новая версия Kumar" })
+            .setContentText(data["notification_body"].orEmpty().ifBlank { "Сборка $build. Нажми, чтобы скачать и установить." })
             .setAutoCancel(true)
             .setContentIntent(pending)
             .build())
