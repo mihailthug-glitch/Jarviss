@@ -503,6 +503,10 @@ class MainActivity : Activity() {
         content.addView(profile, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val market = KumarMarketView(this)
         content.addView(market, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val christmasTree = ChristmasTreeView(this)
+        content.addView(christmasTree, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val snowOverlay = ChristmasSnowView(this)
+        content.addView(snowOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val bar = LinearLayout(this).apply { setPadding(dp(10), dp(6), dp(10), dp(8)) }
         fun tab(icon: Int, name: String) = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(7), 0, dp(7))
@@ -514,16 +518,18 @@ class MainActivity : Activity() {
         // Keep the bottom navigation identical to the original icon + label layout.
         // The account avatar belongs in the Messenger screen header next to "Чаты".
         val tabMsg = tab(R.drawable.ic_chat, "Messenger")
+        val tabTree = tab(R.drawable.ic_christmas_tree, "Ёлочка").apply { getChildAt(0).setTag("christmas") }
         val tabWallet = tab(R.drawable.ic_wallet, "Market")
         val tabProfile = tab(R.drawable.ic_person, "Профиль")
-        bar.addView(tabAi, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
-        bar.addView(tabMsg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
-        bar.addView(tabWallet, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        bar.addView(tabAi, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
+        bar.addView(tabMsg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
+        bar.addView(tabTree, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
+        bar.addView(tabWallet, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
         bar.addView(tabProfile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         frame.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         frame.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        var current = when (p.getString("nav_tab", "ai")) { "msg" -> 1; "market" -> 2; "profile" -> 3; else -> 0 }
+        var current = when (p.getString("nav_tab", "ai")) { "msg" -> 1; "tree" -> 2; "market" -> 3; "profile" -> 4; else -> 0 }
         fun paint() {
             val mp = messenger.palette()
             val themed = current != 0
@@ -532,7 +538,7 @@ class MainActivity : Activity() {
             // Translucent wine bar; the active tab is tinted with the accent, not filled with it.
             bar.setBackgroundColor(if (themed) mp.glass else Color.argb(238, 33, 16, 23))
             window.navigationBarColor = if (themed) mp.panel else Color.rgb(33, 16, 23)
-            for ((i, t) in listOf(tabAi, tabMsg, tabWallet, tabProfile).withIndex()) {
+            for ((i, t) in listOf(tabAi, tabMsg, tabTree, tabWallet, tabProfile).withIndex()) {
                 val on = i == current
                 val tint = if (on) accent else dim
                 t.background = GradientDrawable().apply {
@@ -544,10 +550,10 @@ class MainActivity : Activity() {
             }
         }
         fun select(idx: Int, animate: Boolean) {
-            val pages = listOf<View>(scroll, messenger, market, profile)
+            val pages = listOf<View>(scroll, messenger, christmasTree, market, profile)
             val forward = idx > current
             current = idx
-            p.edit().putString("nav_tab", listOf("ai", "msg", "market", "profile")[idx]).apply()
+            p.edit().putString("nav_tab", listOf("ai", "msg", "tree", "market", "profile")[idx]).apply()
             for ((i, page) in pages.withIndex()) {
                 page.animate().cancel()
                 page.alpha = 1f; page.translationX = 0f
@@ -560,21 +566,22 @@ class MainActivity : Activity() {
             }
             paint()
             messenger.setScreenVisible(idx == 1)
-            if (idx == 2) market.onSelected()
-            if (idx == 3) messenger.loadProfile()
+            if (idx == 2) christmasTree.refresh()
+            if (idx == 3) market.onSelected()
+            if (idx == 4) messenger.loadProfile()
             window.statusBarColor = if (idx == 0) bg else messenger.palette().bg
         }
-        messenger.onOpenProfile = { if (current != 3) select(3, true) }
-        messenger.onOpenMarket = { if (current != 2) select(2, true) }
+        messenger.onOpenProfile = { if (current != 4) select(4, true) }
+        messenger.onOpenMarket = { if (current != 3) select(3, true) }
         messenger.ensureOwnProfile()
-        market.onOpenProfile = { if (current != 3) select(3, true) }
+        market.onOpenProfile = { if (current != 4) select(4, true) }
         market.onItemsChanged = { messenger.refreshProfileAppearance() }
         openMessengerTab = { if (current != 1) select(1, false) }
         backHandler = {
             if (current == 1) {
                 if (messenger.handleBackPressed()) true
                 else { select(0, true); true }
-            } else if (current == 2 || current == 3) {
+            } else if (current == 2 || current == 3 || current == 4) {
                 select(0, true)
                 true
             } else if (currentPanel != "home") {
@@ -585,8 +592,9 @@ class MainActivity : Activity() {
         messenger.onPalette = { paint(); if (current != 0) window.statusBarColor = it.bg }
         tabAi.setOnClickListener { if (current != 0) select(0, true) }
         tabMsg.setOnClickListener { if (current != 1) select(1, true) }
-        tabProfile.setOnClickListener { if (current != 3) select(3, true) }
-        tabWallet.setOnClickListener { if (current != 2) select(2, true) }
+        tabTree.setOnClickListener { if (current != 2) select(2, true) }
+        tabProfile.setOnClickListener { if (current != 4) select(4, true) }
+        tabWallet.setOnClickListener { if (current != 3) select(3, true) }
         setContentView(frame)
         select(current, false)
         consumeIncomingCallIntent(intent)
