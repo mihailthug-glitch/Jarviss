@@ -3293,8 +3293,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 contentDescription = "Новогодняя шапочка"
                 elevation = dp(3).toFloat()
             }
-            val hatWidth = dp((sizeDp * 0.64f).coerceIn(19f, 72f).toInt())
-            val hatHeight = dp((sizeDp * 0.43f).coerceIn(13f, 48f).toInt())
+            val hatWidth = dp((sizeDp * 0.64f).coerceIn(10f, 72f).toInt())
+            val hatHeight = dp((sizeDp * 0.43f).coerceIn(7f, 48f).toInt())
             root.addView(
                 santaHat,
                 FrameLayout.LayoutParams(hatWidth, hatHeight, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
