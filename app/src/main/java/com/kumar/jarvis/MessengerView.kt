@@ -1578,10 +1578,37 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun showAdminPanel(token: String) {
         dialog().setTitle("KUMAR ADMIN")
-            .setItems(arrayOf("Управление Kumar CHAT")) { _, which ->
-                if (which == 0) showKumarChatManagement(token)
+            .setItems(arrayOf("Управление Kumar CHAT", "🎄 Новогоднее push-уведомление")) { _, which ->
+                when (which) {
+                    0 -> showKumarChatManagement(token)
+                    1 -> confirmChristmasPushAnnouncement(token)
+                }
             }
             .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun confirmChristmasPushAnnouncement(token: String) {
+        val title = "Новогоднее обновление"
+        val body = "Рекомендуем обновиться до последней версии"
+        dialog().setTitle("Отправить всем пользователям?")
+            .setMessage("$title\\n$body\\n\\nУведомление будет отправлено на устройства с зарегистрированным FCM-токеном.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Отправить push") { _, _ ->
+                apiRequest(JSONObject()
+                    .put("action", "admin_send_push_announcement")
+                    .put("admin_token", token)) { data, error ->
+                    if (error != null) {
+                        if (error.contains("сессия", true) || error.contains("админ", true)) {
+                            MessengerPrefs.p(ctx).edit().remove("admin_token").apply()
+                        }
+                        toast(error)
+                    } else {
+                        val sent = data?.optInt("sent", 0) ?: 0
+                        val devices = data?.optInt("devices", 0) ?: 0
+                        toast("Push отправлен: $sent из $devices устройств.")
+                    }
+                }
+            }.show()
     }
 
     private fun showKumarChatManagement(token: String) {
