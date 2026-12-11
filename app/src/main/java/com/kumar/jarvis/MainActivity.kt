@@ -932,7 +932,11 @@ class MainActivity : Activity() {
             val result = if (register) Auth.register(this, username, password) else Auth.login(this, username, password)
             runOnUiThread {
                 log((if (result.ok) "✅ " else "❌ ") + result.message)
-                if (result.ok) passField.setText("")
+                if (result.ok) {
+                    passField.setText("")
+                    // Login happens after onResume on this screen, so register FCM immediately.
+                    KumarPushRegistration.sync(this@MainActivity)
+                }
                 accountState.text = accountText()
             }
         }.start()
