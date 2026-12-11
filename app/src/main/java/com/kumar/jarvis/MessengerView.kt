@@ -1128,17 +1128,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         chatsHeading.addView(tv("Чаты", 24f, pal.text, true).apply {
             setOnClickListener { handleChatsTitleTap() }
         })
-        val festiveTree = tv("🎄", 19f, pal.text, true).apply {
+        val festiveTree = ChristmasTreeIconView(ctx).apply {
             contentDescription = "Новогодняя ёлочка"
-            setPadding(dp(7), 0, 0, 0)
             setOnClickListener { handleChatsTitleTap() }
         }
-        val garlandPulse = ObjectAnimator.ofFloat(festiveTree, View.ALPHA, 0.45f, 1f).apply {
-            duration = 850L; repeatMode = ObjectAnimator.REVERSE; repeatCount = ObjectAnimator.INFINITE
-        }
-        festiveTree.tag = garlandPulse
-        garlandPulse.start()
-        chatsHeading.addView(festiveTree)
+        chatsHeading.addView(festiveTree, LinearLayout.LayoutParams(dp(25), dp(29)).apply {
+            leftMargin = dp(7)
+        })
         top.addView(chatsHeading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         top.addView(flatIcon(R.drawable.ic_search, "Поиск чатов") { toggleSearch() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         top.addView(flatIcon(R.drawable.ic_plus, "Новый чат") { showNewChat() }, LinearLayout.LayoutParams(dp(44), dp(44)))
@@ -3293,18 +3289,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         root.addView(child, FrameLayout.LayoutParams(-1, -1))
         if (!group) {
-            val santaHat = TextView(ctx).apply {
-                text = "🎅"
-                gravity = Gravity.CENTER
-                includeFontPadding = false
-                textSize = (sizeDp * 0.34f).coerceIn(9f, 19f)
-                elevation = dp(4).toFloat()
+            val santaHat = SantaHatView(ctx).apply {
                 contentDescription = "Новогодняя шапочка"
+                elevation = dp(3).toFloat()
             }
+            val hatWidth = dp((sizeDp * 0.64f).coerceIn(19f, 72f).toInt())
+            val hatHeight = dp((sizeDp * 0.43f).coerceIn(13f, 48f).toInt())
             root.addView(
                 santaHat,
-                FrameLayout.LayoutParams(dp((sizeDp * 0.43f).coerceIn(14f, 25f).toInt()),
-                    dp((sizeDp * 0.43f).coerceIn(14f, 25f).toInt()), Gravity.TOP or Gravity.END)
+                FrameLayout.LayoutParams(hatWidth, hatHeight, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                    topMargin = dp(1)
+                }
             )
         }
         if (frame != 0 && frameValue.equals("neon", true)) {
