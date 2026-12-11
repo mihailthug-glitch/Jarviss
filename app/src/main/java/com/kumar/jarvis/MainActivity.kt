@@ -235,6 +235,7 @@ class MainActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        KumarFirebaseMessagingService.ensureUpdateChannel(this)
         super.onCreate(savedInstanceState)
         applySecureScreen()
         window.statusBarColor = bg; window.navigationBarColor = bg
