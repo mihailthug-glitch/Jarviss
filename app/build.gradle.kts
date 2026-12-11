@@ -18,10 +18,10 @@ android {
         minSdk = 26
         targetSdk = 34
         val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-        // Use a shared high-water-mark across independent GitHub workflows so signed test APKs
-        // can update existing installs instead of being rejected as version downgrades.
+        // Keep versionCode increasing so this release updates existing installations.
         versionCode = 1000 + (runNumber ?: 1)
-        versionName = if (runNumber != null) "build-$runNumber" else "dev"
+        // Public app version stays semantic; CI build number remains available in the release tag.
+        versionName = "1.0"
     }
     signingConfigs {
         if (hasReleaseSigning) {
