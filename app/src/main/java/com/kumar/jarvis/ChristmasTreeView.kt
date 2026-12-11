@@ -25,7 +25,7 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
     private val ornaments = arrayOf("🔴", "🔵", "🟡", "🟢", "🟣", "⭐", "🎀", "🔔", "❄️", "🎁")
     private val names = arrayOf("Красный шар", "Синий шар", "Золотой шар", "Зелёный шар", "Фиолетовый шар", "Звезда", "Бант", "Колокольчик", "Снежинка", "Подарок")
     private var mySlot = 0
-    private var loaded = false
+    private lateinit var treeGraphic: TextView
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun panel() = GradientDrawable().apply { setColor(Color.argb(225, 39, 18, 27)); cornerRadius = dp(18).toFloat(); setStroke(dp(1), Color.argb(100, 225, 29, 72)) }
     private fun label(text: String, size: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
@@ -37,10 +37,10 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
         addView(scroll, LayoutParams(-1, -1))
         root.addView(label("🎄 Наша новогодняя ёлочка", 23f, Color.WHITE, true))
         root.addView(label("10 мест. Каждый аккаунт может повесить одну игрушку.", 13f, Color.LTGRAY).apply { setPadding(0, dp(7), 0, dp(12)) })
-        val tree = label("             ⭐\n            🌲\n           🌲🌲\n          🌲🌲🌲\n         🌲🌲🌲🌲\n        🌲🌲🌲🌲🌲\n             🪵", 25f, Color.WHITE, true).apply {
+        treeGraphic = label("             ⭐\n            🌲\n           🌲🌲\n          🌲🌲🌲\n         🌲🌲🌲🌲\n        🌲🌲🌲🌲🌲\n             🪵", 25f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(14)); background = panel()
         }
-        root.addView(tree, LinearLayout.LayoutParams(-1, dp(220)).apply { bottomMargin = dp(12) })
+        root.addView(treeGraphic, LinearLayout.LayoutParams(-1, dp(220)).apply { bottomMargin = dp(12) })
         status.text = "Загружаю общую ёлочку…"
         status.setTextColor(Color.LTGRAY)
         root.addView(status)
@@ -83,6 +83,16 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
         val bySlot = mutableMapOf<Int, JSONObject>()
         for (i in 0 until list.length()) list.optJSONObject(i)?.let { bySlot[it.optInt("slot")] = it }
         status.text = if (mySlot > 0) "Ты уже украсил ёлочку! Твоя игрушка: место №$mySlot." else "Выбери свободное место и повесь свою игрушку."
+        val o = (1..10).map { slot -> if (bySlot.containsKey(slot)) ornaments[slot - 1] else " " }
+        treeGraphic.text = listOf(
+            "             ⭐",
+            "            🌲",
+            "           🌲${o[0]}${o[1]}🌲",
+            "          ${o[2]}🌲${o[3]}🌲",
+            "         🌲${o[4]}🌲${o[5]}🌲${o[6]}",
+            "        ${o[7]}🌲${o[8]}🌲${o[9]}🌲",
+            "             🪵"
+        ).joinToString("\\n")
         slotsHost.removeAllViews()
         for (slot in 1..10) {
             val owner = bySlot[slot]
