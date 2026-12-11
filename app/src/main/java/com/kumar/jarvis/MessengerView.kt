@@ -1124,9 +1124,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         ownAvatarHost = accountAvatar
         top.addView(accountAvatar, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(10) })
         renderOwnAvatar(accountAvatar, 36)
-        top.addView(tv("Чаты", 24f, pal.text, true).apply {
+        val chatsHeading = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+        chatsHeading.addView(tv("Чаты", 24f, pal.text, true).apply {
             setOnClickListener { handleChatsTitleTap() }
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        })
+        val festiveTree = tv("🎄", 19f, pal.text, true).apply {
+            contentDescription = "Новогодняя ёлочка"
+            setPadding(dp(7), 0, 0, 0)
+            setOnClickListener { handleChatsTitleTap() }
+        }
+        val garlandPulse = ObjectAnimator.ofFloat(festiveTree, View.ALPHA, 0.45f, 1f).apply {
+            duration = 850L; repeatMode = ObjectAnimator.REVERSE; repeatCount = ObjectAnimator.INFINITE
+        }
+        festiveTree.tag = garlandPulse
+        garlandPulse.start()
+        chatsHeading.addView(festiveTree)
+        top.addView(chatsHeading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         top.addView(flatIcon(R.drawable.ic_search, "Поиск чатов") { toggleSearch() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         top.addView(flatIcon(R.drawable.ic_plus, "Новый чат") { showNewChat() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         col.addView(top)
