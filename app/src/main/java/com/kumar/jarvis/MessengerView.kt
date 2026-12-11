@@ -3292,6 +3292,21 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
         }
         root.addView(child, FrameLayout.LayoutParams(-1, -1))
+        if (!group) {
+            val santaHat = TextView(ctx).apply {
+                text = "🎅"
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                textSize = (sizeDp * 0.34f).coerceIn(9f, 19f)
+                elevation = dp(4).toFloat()
+                contentDescription = "Новогодняя шапочка"
+            }
+            root.addView(
+                santaHat,
+                FrameLayout.LayoutParams(dp((sizeDp * 0.43f).coerceIn(14f, 25f).toInt()),
+                    dp((sizeDp * 0.43f).coerceIn(14f, 25f).toInt()), Gravity.TOP or Gravity.END)
+            )
+        }
         if (frame != 0 && frameValue.equals("neon", true)) {
             val glow = View(ctx).apply {
                 background = GradientDrawable().apply {
