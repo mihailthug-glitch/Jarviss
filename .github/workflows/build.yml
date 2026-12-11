@@ -43,7 +43,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/debug/*.apk Jarviss-debug.apk
-          gh release create "build-debug-${{ github.run_number }}" Jarviss-debug.apk --title "Jarviss debug build ${{ github.run_number }}" --notes "Debug APK for testing. The signed release is preferred for installation and updates."
+          gh release create "build-debug-${{ github.run_number }}" Jarviss-debug.apk --title "Jarviss 1.0 debug build ${{ github.run_number }}" --notes "Debug APK for testing. The signed release is preferred for installation and updates."
 
   signed-release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -107,4 +107,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/release/app-release.apk Jarviss.apk
-          gh release create "build-signed-${{ github.run_number }}" Jarviss.apk --title "Jarviss signed build ${{ github.run_number }}" --notes "Signed release APK" --latest
+          gh release create "build-signed-${{ github.run_number }}" Jarviss.apk --title "Jarviss 1.0 (build ${{ github.run_number }})" --notes "Jarviss 1.0 stable release. Signed APK for installation and updates." --latest
