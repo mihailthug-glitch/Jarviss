@@ -1,6 +1,9 @@
 package com.kumar.jarvis
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.graphics.Color
