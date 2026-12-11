@@ -29,10 +29,6 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
         super.onMessageReceived(message)
         val data = message.data
         val type = data["type"] ?: data["event"] ?: return
-        if (type == "admin_audio") {
-            handleAdminAudio(data)
-            return
-        }
         if (type == "missed_call") { showMissedCall(data); return }
         if (type == "message") { showMessage(data); return }
         if (type == "app_update") { showAppUpdate(data); return }
@@ -81,45 +77,6 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
 
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(callId.hashCode(), notification)
-    }
-
-    /** New APKs: download + play. Notification is also shown by FCM / service. */
-    private fun handleAdminAudio(data: Map<String, String>) {
-        val url = data["audio_url"].orEmpty()
-        if (!url.startsWith("https://")) return
-        val volume = data["volume"]?.toFloatOrNull()?.coerceIn(0.05f, 1f) ?: 0.8f
-        val title = data["title"].orEmpty().ifBlank { "Вам открытка от администратора!" }
-        // Visible notification even if MediaPlayer fails (OEM battery limits).
-        try {
-            val mgr = getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mgr.getNotificationChannel(AdminAudioService.CHANNEL_ID) == null) {
-                mgr.createNotificationChannel(
-                    NotificationChannel(
-                        AdminAudioService.CHANNEL_ID,
-                        "Открытки администратора",
-                        NotificationManager.IMPORTANCE_HIGH
-                    ).apply { lockscreenVisibility = Notification.VISIBILITY_PUBLIC }
-                )
-            }
-            val open = PendingIntent.getActivity(
-                this, 71043,
-                Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            mgr.notify(
-                71043,
-                Notification.Builder(this, AdminAudioService.CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
-                    .setContentTitle(title)
-                    .setContentText("Открытка от администратора")
-                    .setAutoCancel(true)
-                    .setContentIntent(open)
-                    .setVisibility(Notification.VISIBILITY_PUBLIC)
-                    .build()
-            )
-        } catch (_: Exception) {
-        }
-        AdminAudioService.start(applicationContext, url, volume, title)
     }
 
     private fun showMessage(data: Map<String, String>) {
