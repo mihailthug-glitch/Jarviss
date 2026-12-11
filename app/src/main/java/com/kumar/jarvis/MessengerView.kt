@@ -1591,7 +1591,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val title = "Новогоднее обновление"
         val body = "Рекомендуем обновиться до последней версии"
         dialog().setTitle("Отправить всем пользователям?")
-            .setMessage("$title\\n$body\\n\\nУведомление будет отправлено на устройства с зарегистрированным FCM-токеном.")
+            .setMessage("$title\n$body\n\nУведомление будет отправлено на устройства с зарегистрированным FCM-токеном.")
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Отправить push") { _, _ ->
                 apiRequest(JSONObject()
