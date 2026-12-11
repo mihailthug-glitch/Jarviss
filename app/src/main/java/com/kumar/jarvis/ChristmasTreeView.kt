@@ -109,7 +109,7 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
     private val ornaments = arrayOf("🔴", "🔵", "🟡", "🟢", "🟣", "⭐", "🎀", "🔔", "❄️", "🎁")
     private val names = arrayOf("Красный шар", "Синий шар", "Золотой шар", "Зелёный шар", "Фиолетовый шар", "Звезда", "Бант", "Колокольчик", "Снежинка", "Подарок")
     private var mySlot = 0
-    private lateinit var treeGraphic: TextView
+    private lateinit var treeGraphic: TreeGraphicView
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun panel() = GradientDrawable().apply { setColor(Color.argb(225, 39, 18, 27)); cornerRadius = dp(18).toFloat(); setStroke(dp(1), Color.argb(100, 225, 29, 72)) }
     private fun label(text: String, size: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
