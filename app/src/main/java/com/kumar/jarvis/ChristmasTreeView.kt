@@ -1,6 +1,9 @@
 package com.kumar.jarvis
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.graphics.Color
@@ -17,6 +20,90 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+
+/** Symmetrical vector tree. Ornaments occupy fixed, evenly spaced positions. */
+private class TreeGraphicView(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val colors = listOf(
+        Color.rgb(235, 65, 85), Color.rgb(70, 165, 245), Color.rgb(255, 205, 75),
+        Color.rgb(80, 205, 130), Color.rgb(185, 115, 235), Color.rgb(255, 235, 150),
+        Color.rgb(255, 115, 175), Color.rgb(255, 185, 70), Color.rgb(150, 225, 255),
+        Color.rgb(240, 100, 100)
+    )
+    private val positions = listOf(
+        0.36f to 0.34f, 0.64f to 0.34f,
+        0.28f to 0.48f, 0.50f to 0.48f, 0.72f to 0.48f,
+        0.22f to 0.63f, 0.40f to 0.63f, 0.60f to 0.63f, 0.78f to 0.63f,
+        0.50f to 0.77f
+    )
+    private var occupied = emptySet<Int>()
+    fun setOrnaments(slots: Map<Int, JSONObject>) {
+        occupied = slots.keys
+        invalidate()
+    }
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val scale = resources.displayMetrics.density
+        val top = dp(18f)
+        val treeWidth = minOf(width * 0.68f, dp(220f))
+        val treeHeight = minOf(height * 0.78f, dp(190f))
+        val left = cx - treeWidth / 2f
+        val bottom = top + treeHeight
+        paint.style = Paint.Style.FILL
+        paint.color = Color.rgb(245, 198, 76)
+        val star = Path().apply {
+            moveTo(cx, top); lineTo(cx + dp(5f), top + dp(11f)); lineTo(cx + dp(17f), top + dp(12f))
+            lineTo(cx + dp(8f), top + dp(19f)); lineTo(cx + dp(11f), top + dp(30f))
+            lineTo(cx, top + dp(23f)); lineTo(cx - dp(11f), top + dp(30f))
+            lineTo(cx - dp(8f), top + dp(19f)); lineTo(cx - dp(17f), top + dp(12f))
+            lineTo(cx - dp(5f), top + dp(11f)); close()
+        }
+        canvas.drawPath(star, paint)
+
+        paint.color = Color.rgb(24, 125, 72)
+        val tiers = listOf(
+            floatArrayOf(0.50f, 0.12f, 0.30f, 0.43f, 0.70f),
+            floatArrayOf(0.50f, 0.29f, 0.15f, 0.64f, 0.85f),
+            floatArrayOf(0.50f, 0.47f, 0.02f, 0.86f, 0.98f)
+        )
+        tiers.forEach { t ->
+            val p = Path().apply {
+                moveTo(left + treeWidth * t[0], top + treeHeight * t[1])
+                lineTo(left + treeWidth * t[2], top + treeHeight * t[3])
+                lineTo(left + treeWidth * t[4], top + treeHeight * t[3])
+                close()
+            }
+            canvas.drawPath(p, paint)
+        }
+        paint.color = Color.rgb(115, 70, 43)
+        canvas.drawRoundRect(cx - dp(8f), bottom - dp(1f), cx + dp(8f), bottom + dp(23f), dp(2f), dp(2f), paint)
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dp(2f)
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.color = Color.rgb(250, 210, 105)
+        val garland = Path().apply {
+            moveTo(cx - treeWidth * 0.27f, top + treeHeight * 0.42f)
+            cubicTo(cx - treeWidth * 0.12f, top + treeHeight * 0.49f, cx + treeWidth * 0.12f, top + treeHeight * 0.49f, cx + treeWidth * 0.27f, top + treeHeight * 0.56f)
+            cubicTo(cx + treeWidth * 0.13f, top + treeHeight * 0.65f, cx - treeWidth * 0.13f, top + treeHeight * 0.65f, cx - treeWidth * 0.43f, top + treeHeight * 0.75f)
+        }
+        canvas.drawPath(garland, paint)
+        paint.style = Paint.Style.FILL
+        positions.forEachIndexed { index, pair ->
+            val x = left + treeWidth * pair.first
+            val y = top + treeHeight * pair.second
+            paint.color = if (index + 1 in occupied) colors[index] else Color.argb(110, 255, 230, 160)
+            canvas.drawCircle(x, y, dp(if (index + 1 in occupied) 5f else 2.2f), paint)
+            if (index + 1 in occupied) {
+                paint.color = Color.WHITE
+                canvas.drawCircle(x - dp(1.3f), y - dp(1.5f), dp(1.2f), paint)
+            }
+        }
+    }
+    private fun dp(value: Float) = value * resources.displayMetrics.density
+}
+
 /** Shared ten-slot community Christmas tree, persisted by Kumar's backend. */
 class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
     private val root = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(24)) }
@@ -25,7 +112,7 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
     private val ornaments = arrayOf("🔴", "🔵", "🟡", "🟢", "🟣", "⭐", "🎀", "🔔", "❄️", "🎁")
     private val names = arrayOf("Красный шар", "Синий шар", "Золотой шар", "Зелёный шар", "Фиолетовый шар", "Звезда", "Бант", "Колокольчик", "Снежинка", "Подарок")
     private var mySlot = 0
-    private lateinit var treeGraphic: TextView
+    private lateinit var treeGraphic: TreeGraphicView
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun panel() = GradientDrawable().apply { setColor(Color.argb(225, 39, 18, 27)); cornerRadius = dp(18).toFloat(); setStroke(dp(1), Color.argb(100, 225, 29, 72)) }
     private fun label(text: String, size: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
@@ -37,10 +124,11 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
         addView(scroll, LayoutParams(-1, -1))
         root.addView(label("🎄 Наша новогодняя ёлочка", 23f, Color.WHITE, true))
         root.addView(label("10 мест. Каждый аккаунт может повесить одну игрушку.", 13f, Color.LTGRAY).apply { setPadding(0, dp(7), 0, dp(12)) })
-        treeGraphic = label("             ⭐\n            🌲\n           🌲🌲\n          🌲🌲🌲\n         🌲🌲🌲🌲\n        🌲🌲🌲🌲🌲\n             🪵", 25f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(14)); background = panel()
+        treeGraphic = TreeGraphicView(ctx).apply {
+            background = panel()
+            contentDescription = "Ровная новогодняя ёлка с гирляндой и десятью местами для игрушек"
         }
-        root.addView(treeGraphic, LinearLayout.LayoutParams(-1, dp(220)).apply { bottomMargin = dp(12) })
+        root.addView(treeGraphic, LinearLayout.LayoutParams(-1, dp(250)).apply { bottomMargin = dp(12) })
         status.text = "Загружаю общую ёлочку…"
         status.setTextColor(Color.LTGRAY)
         root.addView(status)
@@ -83,15 +171,7 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
         for (i in 0 until list.length()) list.optJSONObject(i)?.let { bySlot[it.optInt("slot")] = it }
         status.text = if (mySlot > 0) "Ты уже украсил ёлочку! Твоя игрушка: место №$mySlot." else "Выбери свободное место и повесь свою игрушку."
         val o = (1..10).map { slot -> if (bySlot.containsKey(slot)) ornaments[slot - 1] else " " }
-        treeGraphic.text = listOf(
-            "             ⭐",
-            "            🌲",
-            "           🌲${o[0]}${o[1]}🌲",
-            "          ${o[2]}🌲${o[3]}🌲",
-            "         🌲${o[4]}🌲${o[5]}🌲${o[6]}",
-            "        ${o[7]}🌲${o[8]}🌲${o[9]}🌲",
-            "             🪵"
-        ).joinToString("\n")
+        (treeGraphic as TreeGraphicView).setOrnaments(bySlot)
         slotsHost.removeAllViews()
         for (slot in 1..10) {
             val owner = bySlot[slot]

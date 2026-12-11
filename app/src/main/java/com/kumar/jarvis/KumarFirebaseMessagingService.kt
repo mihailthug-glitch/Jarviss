@@ -213,5 +213,17 @@ class KumarFirebaseMessagingService : FirebaseMessagingService() {
 
         fun storedToken(context: android.content.Context): String =
             context.getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_TOKEN, "").orEmpty()
+
+        /** Create the channel before the app goes to background, so FCM can display system notifications. */
+        fun ensureUpdateChannel(context: android.content.Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = context.getSystemService(NotificationManager::class.java)
+                if (manager.getNotificationChannel(UPDATE_CHANNEL_ID) == null) {
+                    manager.createNotificationChannel(
+                        NotificationChannel(UPDATE_CHANNEL_ID, "Обновления Kumar", NotificationManager.IMPORTANCE_DEFAULT)
+                    )
+                }
+            }
+        }
     }
 }
