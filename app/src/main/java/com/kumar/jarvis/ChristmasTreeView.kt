@@ -92,7 +92,7 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
             "         🌲${o[4]}🌲${o[5]}🌲${o[6]}",
             "        ${o[7]}🌲${o[8]}🌲${o[9]}🌲",
             "             🪵"
-        ).joinToString("\\n")
+        ).joinToString("\n")
         slotsHost.removeAllViews()
         for (slot in 1..10) {
             val owner = bySlot[slot]
