@@ -79,7 +79,6 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
     private fun render(list: JSONArray) {
-        loaded = true
         val bySlot = mutableMapOf<Int, JSONObject>()
         for (i in 0 until list.length()) list.optJSONObject(i)?.let { bySlot[it.optInt("slot")] = it }
         status.text = if (mySlot > 0) "Ты уже украсил ёлочку! Твоя игрушка: место №$mySlot." else "Выбери свободное место и повесь свою игрушку."
