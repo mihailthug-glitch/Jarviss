@@ -518,7 +518,7 @@ class MainActivity : Activity() {
         // Keep the bottom navigation identical to the original icon + label layout.
         // The account avatar belongs in the Messenger screen header next to "Чаты".
         val tabMsg = tab(R.drawable.ic_chat, "Messenger")
-        val tabTree = tab(R.drawable.ic_ai, "Ёлочка").apply { getChildAt(0).setTag("christmas") }
+        val tabTree = tab(R.drawable.ic_christmas_tree, "Ёлочка").apply { getChildAt(0).setTag("christmas") }
         val tabWallet = tab(R.drawable.ic_wallet, "Market")
         val tabProfile = tab(R.drawable.ic_person, "Профиль")
         bar.addView(tabAi, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
