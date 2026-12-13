@@ -247,11 +247,14 @@ class KumarMusicRoomView(
     }
 
     private fun loadLibrary() {
-        apiCached(JSONObject().put("action", "library")) { data, error ->
-            if (error != null) { status.text = error; return@apiCached }
-            tracks = data?.optJSONArray("tracks") ?: JSONArray()
-            renderLibrary()
-        }
+        apiCached(JSONObject().put("action", "library"), callback = { data, error ->
+            if (error != null) {
+                status.text = error
+            } else {
+                tracks = data?.optJSONArray("tracks") ?: JSONArray()
+                renderLibrary()
+            }
+        })
     }
 
     /** Paint the saved track catalogue immediately, then refresh it from the server. */
