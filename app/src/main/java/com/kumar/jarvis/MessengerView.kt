@@ -3643,7 +3643,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val messageId = event.optString("msg_id")
                 if (cid == activeConvId && messageId.isNotBlank()) playSnowmanHit(messageId)
             }
-            "invalidate", "read", "typing", "conversation" -> {
+            "invalidate", "read", "delivery", "typing", "conversation" -> {
                 val cid = event.optString("conv_id")
                 if (activeConvId != null && (cid.isBlank() || cid == activeConvId)) loadMessages(silent = true)
                 else loadConversations()
