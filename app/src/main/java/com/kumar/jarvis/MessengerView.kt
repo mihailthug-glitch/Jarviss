@@ -162,6 +162,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val snowmanViews = mutableMapOf<String, TextView>()
     private val snowmanIdleAnimations = mutableMapOf<String, ObjectAnimator>()
     private var listRefreshStartedAt = 0L
+    private var refreshIndicator: LinearLayout? = null
+    private var refreshIcon: TextView? = null
+    private var refreshLabel: TextView? = null
+    private var refreshRotation: ObjectAnimator? = null
+    private var refreshingChats = false
+    private var pullDistance = 0f
+    private val historyBackfills = mutableSetOf<String>()
     private val callActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == KumarCallService.ACTION_HANGUP_EVENT && activeCallId != null) {
@@ -1236,6 +1243,25 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         col.addView(HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
 
+        val refreshBar = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER
+            orientation = LinearLayout.HORIZONTAL
+            alpha = 0f
+            visibility = View.GONE
+            background = round(pal.glass, 14, pal.hair)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        val refreshGlyph = tv("⟳", 19f, pal.accent, true)
+        val refreshText = tv("Потяни вниз для обновления", 11f, pal.muted)
+        refreshBar.addView(refreshGlyph, LinearLayout.LayoutParams(dp(28), dp(28)))
+        refreshBar.addView(refreshText)
+        refreshIndicator = refreshBar
+        refreshIcon = refreshGlyph
+        refreshLabel = refreshText
+        col.addView(refreshBar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0
+        ).apply { leftMargin = dp(14); rightMargin = dp(14) })
+
         val host = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(8), dp(14), dp(20))
@@ -1248,29 +1274,99 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 when (event.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         downY = event.y
-                        trackingPull = scrollY == 0
+                        pullDistance = 0f
+                        trackingPull = scrollY == 0 && !refreshingChats
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
-                        if (trackingPull && scrollY == 0 && event.y - downY > dp(92)) {
-                            trackingPull = false
-                            val now = android.os.SystemClock.elapsedRealtime()
-                            if (now - listRefreshStartedAt > 1200L) {
-                                listRefreshStartedAt = now
-                                toast("Обновляю чаты…")
-                                loadConversations()
-                            }
+                        if (trackingPull && scrollY == 0 && !refreshingChats) {
+                            pullDistance = (event.y - downY).coerceAtLeast(0f)
+                            if (pullDistance > dp(5)) updatePullIndicator(pullDistance)
                         }
                     }
-                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> trackingPull = false
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (trackingPull && pullDistance >= dp(76) && !refreshingChats) {
+                            startListRefresh()
+                        } else if (!refreshingChats) {
+                            hidePullIndicator()
+                        }
+                        trackingPull = false
+                        pullDistance = 0f
+                    }
+                    android.view.MotionEvent.ACTION_CANCEL -> {
+                        trackingPull = false
+                        pullDistance = 0f
+                        if (!refreshingChats) hidePullIndicator()
+                    }
                 }
                 return super.onTouchEvent(event)
             }
         }.apply {
             isFillViewport = true
+            clipToPadding = false
             addView(host)
         }
         col.addView(chatListScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         renderList()
+    }
+
+    private fun updatePullIndicator(distance: Float) {
+        val bar = refreshIndicator ?: return
+        val params = bar.layoutParams as? LinearLayout.LayoutParams ?: return
+        val height = (distance * 0.38f).toInt().coerceIn(0, dp(42))
+        if (bar.visibility != View.VISIBLE) {
+            bar.visibility = View.VISIBLE
+            bar.alpha = 0f
+            bar.animate().alpha(1f).setDuration(120L).start()
+        }
+        if (params.height != height) {
+            params.height = height
+            bar.layoutParams = params
+        }
+        refreshIcon?.rotation = distance * 2.2f
+        refreshLabel?.text = if (distance >= dp(76)) "Отпусти, чтобы обновить" else "Потяни вниз для обновления"
+    }
+
+    private fun startListRefresh() {
+        if (refreshingChats) return
+        refreshingChats = true
+        listRefreshStartedAt = android.os.SystemClock.elapsedRealtime()
+        val bar = refreshIndicator ?: return
+        val params = bar.layoutParams as? LinearLayout.LayoutParams
+        if (bar.visibility != View.VISIBLE) bar.visibility = View.VISIBLE
+        params?.let { it.height = dp(42); bar.layoutParams = it }
+        refreshLabel?.text = "Обновляю чаты…"
+        refreshIcon?.rotation = 0f
+        refreshRotation?.cancel()
+        refreshRotation = refreshIcon?.let {
+            ObjectAnimator.ofFloat(it, "rotation", 0f, 360f).apply {
+                duration = 720L
+                repeatCount = ObjectAnimator.INFINITE
+                start()
+            }
+        }
+        loadConversations {
+            refreshingChats = false
+            refreshRotation?.cancel()
+            refreshRotation = null
+            refreshLabel?.text = if (serverOk == true) "Чаты обновлены" else "Нет соединения"
+            refreshIcon?.rotation = 0f
+            handler.postDelayed({ hidePullIndicator() }, 650L)
+        }
+    }
+
+    private fun hidePullIndicator() {
+        val bar = refreshIndicator ?: return
+        if (refreshingChats) return
+        refreshRotation?.cancel()
+        refreshRotation = null
+        bar.animate().alpha(0f).setDuration(150L).withEndAction {
+            if (refreshingChats) return@withEndAction
+            val params = bar.layoutParams as? LinearLayout.LayoutParams
+            params?.let { it.height = 0; bar.layoutParams = it }
+            bar.visibility = View.GONE
+            refreshLabel?.text = "Потяни вниз для обновления"
+            refreshIcon?.rotation = 0f
+        }.start()
     }
 
     private fun renderList() {
@@ -1882,11 +1978,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         introGreetingGeneration++
         activeConversation = conv
         activeConvId = conv.optString("id")
-        messages = JSONArray()
         lastMarkedReadId = ""
+        // Paint the locally stored conversation before any network request starts.
+        messages = MessengerLocalCache.load(ctx, MessengerLocalCache.accountKey(ctx), activeConvId.orEmpty())
         build()
+        renderMessages()
         loadPeerKey()
-        loadMessages(silent = false)
+        loadMessages(silent = true)
         loadPeerGreeting(conv)
         Glass.appear(this, 16)
     }
@@ -2527,6 +2625,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             messages = JSONArray().apply {
                 byId.values.sortedBy { it.optDouble("created") }.forEach { put(it) }
             }
+            MessengerLocalCache.merge(ctx, MessengerLocalCache.accountKey(ctx), cid, next)
             renderMessages()
             scrollToMessage(messageId)
         }
@@ -2753,7 +2852,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         handler.postDelayed(task, 450)
     }
 
-    private fun loadConversations() {
+    private fun loadConversations(onComplete: (() -> Unit)? = null) {
         ensureKeyPublished()
         apiRequest(JSONObject().put("view", true).put("section", "list")
             .put("archived", filter == "archived")
@@ -2762,6 +2861,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 serverState = "⚠ " + error
                 serverOk = false
                 renderList()
+                onComplete?.invoke()
                 return@apiRequest
             }
             conversations = data?.optJSONArray("conversations") ?: JSONArray()
@@ -2772,7 +2872,56 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     ?.let { activeConversation = it; updateHeaderStatus() }
             }
             renderList()
+            onComplete?.invoke()
         }
+    }
+
+    private fun mergeMessageArrays(first: JSONArray, second: JSONArray): JSONArray {
+        val byId = linkedMapOf<String, JSONObject>()
+        for (source in listOf(first, second)) {
+            for (i in 0 until source.length()) {
+                source.optJSONObject(i)?.let { item ->
+                    val id = item.optString("id")
+                    if (id.isNotBlank()) byId[id] = item
+                }
+            }
+        }
+        return JSONArray().apply {
+            byId.values.sortedBy { it.optDouble("created", 0.0) }.forEach { put(it) }
+        }
+    }
+
+    private fun backfillConversationHistory(cid: String, beforeId: String) {
+        if (beforeId.isBlank() || !historyBackfills.add(cid)) return
+        val accountKey = MessengerLocalCache.accountKey(ctx)
+        fun fetchPage(cursor: String) {
+            apiRequest(JSONObject().put("view", true).put("section", "messages")
+                .put("conv_id", cid).put("before_id", cursor).put("limit", 100)) { data, error ->
+                if (error != null) {
+                    historyBackfills.remove(cid)
+                    return@apiRequest
+                }
+                val page = data?.optJSONArray("messages") ?: JSONArray()
+                if (page.length() == 0) {
+                    MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
+                    historyBackfills.remove(cid)
+                    if (cid == activeConvId) renderMessages()
+                    return@apiRequest
+                }
+                MessengerLocalCache.merge(ctx, accountKey, cid, page)
+                if (cid == activeConvId) messages = mergeMessageArrays(page, messages)
+                val hasMore = data?.optBoolean("has_more") == true
+                val nextCursor = page.optJSONObject(0)?.optString("id").orEmpty()
+                if (hasMore && nextCursor.isNotBlank() && nextCursor != cursor) {
+                    handler.postDelayed({ fetchPage(nextCursor) }, 140L)
+                } else {
+                    MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
+                    historyBackfills.remove(cid)
+                    if (cid == activeConvId) renderMessages()
+                }
+            }
+        }
+        fetchPage(beforeId)
     }
 
     private fun loadMessages(silent: Boolean, incremental: Boolean = false, onLoaded: (() -> Unit)? = null) {
@@ -2794,19 +2943,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 typingClear?.let { handler.removeCallbacks(it) }
                 typingClear = Runnable { peerTyping = false; updateHeaderStatus() }.also { handler.postDelayed(it, 5000) }
             }
-            val merged = if (incremental && currentLastId.isNotBlank()) {
-                val byId = linkedMapOf<String, JSONObject>()
-                for (i in 0 until messages.length()) {
-                    messages.optJSONObject(i)?.let { byId[it.optString("id")] = it }
-                }
-                for (i in 0 until next.length()) {
-                    next.optJSONObject(i)?.let { byId[it.optString("id")] = it }
-                }
-                JSONArray().apply { byId.values.toList().takeLast(60).forEach { put(it) } }
-            } else next
+            val merged = mergeMessageArrays(messages, next)
             val changed = merged.toString() != messages.toString()
             messages = merged
+            MessengerLocalCache.merge(ctx, MessengerLocalCache.accountKey(ctx), cid, next)
             if (changed || !silent) renderMessages()
+            if (!incremental) {
+                val hasMore = data?.optBoolean("has_more") == true
+                val firstServerId = next.optJSONObject(0)?.optString("id").orEmpty()
+                if (hasMore && !MessengerLocalCache.isHistoryComplete(ctx, MessengerLocalCache.accountKey(ctx), cid)) {
+                    backfillConversationHistory(cid, firstServerId)
+                } else if (!hasMore) {
+                    MessengerLocalCache.markHistoryComplete(ctx, MessengerLocalCache.accountKey(ctx), cid)
+                }
+            }
             val newLast = messages.optJSONObject(messages.length() - 1)?.optString("id").orEmpty()
             if (newLast.isNotBlank() && newLast != lastMarkedReadId) {
                 lastMarkedReadId = newLast
@@ -5386,8 +5536,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         messages.optJSONObject(i)?.let { byId[it.optString("id")] = it }
                     }
                     byId[sent.optString("id")] = sent
-                    val ordered = byId.values.sortedBy { it.optDouble("created", 0.0) }.takeLast(60)
+                    val ordered = byId.values.sortedBy { it.optDouble("created", 0.0) }
                     messages = JSONArray().apply { ordered.forEach { put(it) } }
+                    sent?.let { MessengerLocalCache.merge(ctx, MessengerLocalCache.accountKey(ctx), cid, JSONArray().put(it)) }
                     renderMessages()
                 } else if (data?.optBoolean("snowman_triggered") != true) {
                     loadMessages(silent = true)
