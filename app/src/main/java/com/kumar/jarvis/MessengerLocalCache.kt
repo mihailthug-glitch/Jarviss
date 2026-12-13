@@ -116,6 +116,19 @@ object MessengerLocalCache {
         }
     }
 
+    /** Most recent locally cached message ID, used for lightweight background sync. */
+    fun latestMessageId(context: Context, accountKey: String, convId: String): String {
+        synchronized(lock) {
+            db(context).readableDatabase.query(
+                "messages", arrayOf("message_id"),
+                "account_key=? AND conv_id=?", arrayOf(accountKey, convId),
+                null, null, "created DESC, rowid DESC", "1"
+            ).use { cursor ->
+                return if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else ""
+            }
+        }
+    }
+
     fun isHistoryComplete(context: Context, accountKey: String, convId: String): Boolean {
         synchronized(lock) {
             db(context).readableDatabase.query(
