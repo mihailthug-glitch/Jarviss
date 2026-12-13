@@ -2085,6 +2085,56 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }.show()
     }
 
+    private fun showGroupMemberActions(
+        convId: String,
+        userId: Long,
+        userName: String,
+        memberRole: String,
+        myRole: String,
+        onChanged: () -> Unit
+    ) {
+        if (myRole != "owner" && myRole != "admin") {
+            toast("У тебя нет прав управления группой.")
+            return
+        }
+        if (memberRole == "owner" || userId == 0L) return
+        val actions = mutableListOf<Pair<String, String>>()
+        if (myRole == "owner") {
+            if (memberRole == "admin") actions += "Снять права администратора" to "demote"
+            else actions += "Назначить администратором" to "promote"
+        }
+        if (myRole == "owner" || memberRole == "member") {
+            actions += "Удалить из группы" to "remove"
+        }
+        if (actions.isEmpty()) return
+        dialog().setTitle(userName).setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+            val selected = actions[which]
+            fun execute() {
+                apiRequest(JSONObject().put("action", "manage_member")
+                    .put("conv_id", convId).put("target_id", userId)
+                    .put("operation", selected.second)) { _, error ->
+                    if (error != null) {
+                        toast(error)
+                    } else {
+                        toast(when (selected.second) {
+                            "promote" -> "Пользователь назначен администратором."
+                            "demote" -> "Права администратора сняты."
+                            else -> "Участник удалён из группы."
+                        })
+                        loadConversations()
+                        onChanged()
+                    }
+                }
+            }
+            if (selected.second == "remove") {
+                dialog().setTitle("Удалить участника?")
+                    .setMessage("$userName больше не сможет читать и отправлять сообщения в этой группе.")
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Удалить") { _, _ -> execute() }.show()
+            } else execute()
+        }.show()
+    }
+
     private fun showConversationInfo() {
         val conv = activeConversation ?: return
         val peer = conv.optJSONObject("peer")
@@ -2157,6 +2207,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val membersHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), 0, dp(4), 0) }
             card.addView(membersHost, LinearLayout.LayoutParams(-1, -2))
             var memberEntries = emptyList<JSONObject>()
+            var memberMyRole = "member"
             var memberLoadError: String? = null
             fun renderMembers() {
                 membersHost.removeAllViews()
@@ -2192,7 +2243,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     val labels = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(11), 0, 0, 0) }
                     labels.addView(tv(name, 13.5f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
                     labels.addView(tv(listOf(username, role).filter { it.isNotBlank() }.joinToString(" · "), 10.5f, pal.muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
-                    row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(tv("›", 22f, pal.muted), LinearLayout.LayoutParams(dp(20), dp(32)))
+                    row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+                    row.addView(tv("›", 22f, pal.muted), LinearLayout.LayoutParams(dp(20), dp(32)))
+                    if (memberMyRole == "owner" || memberMyRole == "admin") {
+                        row.addView(tv("⋮", 22f, pal.accent, true).apply {
+                            gravity = Gravity.CENTER
+                            setPadding(dp(10), dp(2), dp(4), dp(2))
+                            contentDescription = "Управление участником " + name
+                            setOnClickListener {
+                                showGroupMemberActions(convId, userId, name, entry.optString("role"), memberMyRole) {
+                                    loadMembers()
+                                }
+                            }
+                        }, LinearLayout.LayoutParams(-2, dp(36)))
+                    }
                     membersHost.addView(row, LinearLayout.LayoutParams(-1, -2))
                 }
             }
@@ -2207,6 +2271,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 membersHost.addView(tv("Загружаю участников…", 12f, pal.muted).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(18), dp(12), dp(18)) })
                 apiRequest(JSONObject().put("view", true).put("section", "members").put("conv_id", convId)) { data, error ->
                     memberLoadError = error
+                    memberMyRole = data?.optString("my_role", "member") ?: "member"
                     memberEntries = if (error == null) { val array = data?.optJSONArray("members") ?: JSONArray(); (0 until array.length()).mapNotNull { array.optJSONObject(it) } } else emptyList()
                     renderMembers()
                 }
