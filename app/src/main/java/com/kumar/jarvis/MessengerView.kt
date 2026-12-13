@@ -1236,12 +1236,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(dp(14), dp(8), dp(14), dp(20))
         }
         listHost = host
-        val chatListScroll = ScrollView(ctx).apply {
-            isFillViewport = true
-            addView(host)
-            var downY = 0f
-            var trackingPull = false
-            setOnTouchListener { _, event ->
+        val chatListScroll = object : ScrollView(ctx) {
+            private var downY = 0f
+            private var trackingPull = false
+            override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
                 when (event.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         downY = event.y
@@ -1260,8 +1258,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     }
                     android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> trackingPull = false
                 }
-                false
+                return super.onTouchEvent(event)
             }
+        }.apply {
+            isFillViewport = true
+            addView(host)
         }
         col.addView(chatListScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         renderList()
@@ -4094,6 +4095,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 }
             }.setNegativeButton("ОТМЕНА", null).show()
     }
+
+    fun onProfileImagePickCancelled() { pendingAdminAvatarPick = false }
 
     fun onProfileImagePicked(uri: Uri?) {
         if (uri == null) { pendingAdminAvatarPick = false; return }
