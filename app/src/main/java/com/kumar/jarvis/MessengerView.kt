@@ -176,6 +176,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var lastMessageRenderSignature = ""
     private var lastMessageRenderConversation = ""
     private val imageDecodeInFlight = mutableSetOf<String>()
+    private val imageDecodeTargets = mutableMapOf<String, MutableList<ImageView>>()
     private val callActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == KumarCallService.ACTION_HANGUP_EVENT && activeCallId != null) {
@@ -560,7 +561,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         val cached = conversations
         if (cached.length() > 0) findConversation(cached)
-        else apiRequestCached(JSONObject().put("view", true).put("section", "list")) { listData, error ->
+        else apiRequest(JSONObject().put("view", true).put("section", "list")) { listData, error ->
             if (error != null) renderSharedMedia(host, emptyList(), "Не удалось загрузить список диалогов: $error")
             else {
                 val list = listData?.optJSONArray("conversations") ?: JSONArray()
@@ -698,7 +699,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         overlay.bringToFront()
         Glass.appear(overlay, 24)
-        apiRequestCached(JSONObject().put("view", true).put("section", "profile").put("user_id", userId)) { data, error ->
+        apiRequest(JSONObject().put("view", true).put("section", "profile").put("user_id", userId)) { data, error ->
             if (peerProfileOverlay !== overlay) return@apiRequest
             column.removeAllViews()
             column.addView(header)
@@ -2577,11 +2578,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         })
         dlg.show()
         apiRequestCached(JSONObject().put("view", true).put("section", "pinned").put("conv_id", cid)) { data, error ->
-            if (cid != activeConvId || !dlg.isShowing) return@apiRequest
+            if (cid != activeConvId || !dlg.isShowing) return@apiRequestCached
             list.removeAllViews()
             if (error != null) {
                 list.addView(tv(error, 12f, pal.warn).apply { setPadding(dp(12), dp(18), dp(12), dp(18)) })
-                return@apiRequest
+                return@apiRequestCached
             }
             val items = data?.optJSONArray("messages") ?: JSONArray()
             if (items.length() == 0) {
@@ -2589,7 +2590,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     gravity = Gravity.CENTER
                     setPadding(dp(12), dp(28), dp(12), dp(28))
                 })
-                return@apiRequest
+                return@apiRequestCached
             }
             list.addView(tv("Всего закреплено: " + items.length(), 10.5f, pal.muted).apply {
                 setPadding(dp(5), dp(2), dp(5), dp(9))
@@ -2833,7 +2834,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     /** Стикеры доступны только из реально приобретённых наборов Kumar Market. */
     private fun showMarketStickerPicker() {
         if (activeConvId.isNullOrBlank()) return
-        apiRequestCached(JSONObject().put("view", true).put("section", "profile")) { data, error ->
+        apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
             if (error != null) { toast(error); return@apiRequest }
             val packs = data?.optJSONObject("user")?.optJSONObject("market")?.optJSONArray("stickers")
             val stickers = mutableListOf<String>()
@@ -3073,7 +3074,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         serverState = "Проверяю авторизацию и Messenger API…"
         serverOk = null
         renderList()
-        apiRequestCached(JSONObject().put("view", true).put("section", "list")) { data, error ->
+        apiRequest(JSONObject().put("view", true).put("section", "list")) { data, error ->
             if (error != null) {
                 serverState = "⚠ " + error
                 serverOk = false
@@ -3260,7 +3261,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (convId.isBlank()) return
         intent.removeExtra(KumarFirebaseMessagingService.EXTRA_MESSAGE_PUSH)
         handler.post {
-            apiRequestCached(JSONObject().put("view", true).put("section", "conv").put("conv_id", convId)) { data, error ->
+            apiRequest(JSONObject().put("view", true).put("section", "conv").put("conv_id", convId)) { data, error ->
                 if (error != null) { toast(error); return@apiRequest }
                 val conv = data?.optJSONObject("conversation") ?: return@apiRequest
                 openConversation(conv)
@@ -3486,7 +3487,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 currentJoined?.optInt(i)?.takeIf { it != 0 }?.let(joined::add)
             }
             val slots = (8 - participants.size).coerceAtLeast(0)
-            apiRequestCached(JSONObject().put("view", true).put("section", "members").put("conv_id", convId)) { membersData, membersError ->
+            apiRequest(JSONObject().put("view", true).put("section", "members").put("conv_id", convId)) { membersData, membersError ->
                 if (membersError != null) { toast(membersError); return@apiRequest }
                 val members = membersData?.optJSONArray("members") ?: JSONArray()
                 val candidates = mutableListOf<Triple<Int, String, Boolean>>()
@@ -4804,7 +4805,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         profileRoot?.setBackgroundColor(pal.bg)
         if (!profileLoaded) profileMessage("Загружаю профиль Kumar…", false)
         val generation = ++profileGeneration
-        apiRequestCached(JSONObject().put("view", true).put("section", "profile")) { data, error ->
+        apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
             if (generation != profileGeneration) return@apiRequest
             if (error != null) {
                 if (profileLoaded) toast(error) else profileMessage(error, true)
@@ -5091,7 +5092,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (peerId == 0L) return
         val conversationId = conv.optString("id")
         val generation = ++introGreetingGeneration
-        apiRequestCached(JSONObject().put("view", true).put("section", "profile").put("user_id", peerId)) { data, error ->
+        apiRequest(JSONObject().put("view", true).put("section", "profile").put("user_id", peerId)) { data, error ->
             if (error != null || generation != introGreetingGeneration || activeConvId != conversationId) return@apiRequest
             val music = data?.optJSONObject("user")?.optJSONObject("intro_music") ?: return@apiRequest
             if (!music.optBoolean("enabled", true)) return@apiRequest
@@ -5304,7 +5305,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     }
                 } else {
                     val encoded = media.optString("data")
-                    val shouldDecode = synchronized(imageDecodeInFlight) { imageDecodeInFlight.add(id) }
+                    val shouldDecode = synchronized(imageDecodeInFlight) {
+                        imageDecodeTargets.getOrPut(id) { mutableListOf() }.add(image)
+                        imageDecodeInFlight.add(id)
+                    }
+                    if (shouldDecode && encoded.isBlank()) synchronized(imageDecodeInFlight) {
+                        imageDecodeInFlight.remove(id)
+                        imageDecodeTargets.remove(id)
+                    }
                     if (shouldDecode && encoded.isNotBlank()) io.execute {
                         val decoded = try {
                             val bytes = Base64.decode(encoded, Base64.DEFAULT)
@@ -5314,15 +5322,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             while (bounds.outWidth / sample > 1100 || bounds.outHeight / sample > 1400) sample *= 2
                             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
                         } catch (_: Exception) { null }
-                        synchronized(imageDecodeInFlight) { imageDecodeInFlight.remove(id) }
+                        val targets = synchronized(imageDecodeInFlight) {
+                            imageDecodeInFlight.remove(id)
+                            imageDecodeTargets.remove(id)?.toList().orEmpty()
+                        }
                         if (decoded != null) bitmapCache.put(id, decoded)
                         handler.post {
-                            if (decoded != null) {
-                                image.setImageBitmap(decoded)
-                                image.layoutParams = image.layoutParams.apply {
-                                    height = (width.toFloat() * decoded.height / decoded.width.coerceAtLeast(1)).toInt().coerceIn(dp(100), dp(420))
-                                }
-                            } else image.contentDescription = "Не удалось загрузить фото"
+                            for (target in targets) {
+                                if (decoded != null) {
+                                    target.setImageBitmap(decoded)
+                                    target.layoutParams = target.layoutParams.apply {
+                                        height = (width.toFloat() * decoded.height / decoded.width.coerceAtLeast(1)).toInt().coerceIn(dp(100), dp(420))
+                                    }
+                                } else target.contentDescription = "Не удалось загрузить фото"
+                            }
                         }
                     }
                 }
