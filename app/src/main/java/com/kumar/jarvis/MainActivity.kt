@@ -275,8 +275,9 @@ class MainActivity : Activity() {
             val u = updateInfo ?: return@button
             downloadAndInstall(u) { openUpdate(u) }
         }, 10)
-        add(updateBox, button("ПОЗЖЕ") {
-            updateBox.visibility = View.GONE // hidden until the next launch; the banner returns while the app is outdated
+        add(updateBox, button("НАПОМНИТЬ ПОЗЖЕ") {
+            updateInfo?.let { info -> getSharedPreferences("kumar_update_prompt", MODE_PRIVATE).edit().putInt("deferred_build", info.build).apply() }
+            updateBox.visibility = View.GONE
         }, 6)
         add(root, updateBox, 12)
         fun showUpdate(info: Updater.Info?, force: Boolean) {
@@ -290,6 +291,11 @@ class MainActivity : Activity() {
         fun promptUpdate(info: Updater.Info) {
             if (isFinishing || isDestroyed) return
             if (intent?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) == true) return // never cover an incoming call
+            val updatePrefs = getSharedPreferences("kumar_update_prompt", MODE_PRIVATE)
+            val deferredBuild = updatePrefs.getInt("deferred_build", 0)
+            if (deferredBuild > 0 && Updater.currentBuild(this) >= deferredBuild) {
+                updatePrefs.edit().remove("deferred_build").apply()
+            }
             if (promptedBuild >= info.build) return
             promptedBuild = info.build
             val notes = info.notes.lines().map { it.trim() }
@@ -300,8 +306,13 @@ class MainActivity : Activity() {
                 .setMessage("Сборка ${info.build}, у тебя ${Updater.currentBuild(this)}." +
                     (if (notes.isNotBlank()) "\n\n$notes" else "") +
                     "\n\nПриложение скачает обновление и предложит установить его поверх.")
-                .setPositiveButton("Скачать и установить") { _, _ -> downloadAndInstall(info) { openUpdate(info) } }
-                .setNegativeButton("Позже", null)
+                .setPositiveButton("Скачать и установить") { _, _ ->
+                    updatePrefs.edit().remove("deferred_build").apply()
+                    downloadAndInstall(info) { openUpdate(info) }
+                }
+                .setNegativeButton("Напомнить позже") { _, _ ->
+                    updatePrefs.edit().putInt("deferred_build", info.build).apply()
+                }
                 .show()
         }
         Updater.check(this, true) { info, _ ->
