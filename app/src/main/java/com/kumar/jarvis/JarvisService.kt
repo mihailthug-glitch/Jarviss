@@ -476,7 +476,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (wakeWordAvailable()) main.postDelayed({ listen() }, 350L)
     }
 
-    private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", true)
+    private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", false)
 
     /** Модель Sherpa загружается один раз при первом запуске; ожидание всегда локальное. */
     private fun wakeWordAvailable(): Boolean = alwaysListen() && !wakeEngineFailed
@@ -728,8 +728,15 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            // Remove the floating microphone immediately when the user stops Kumar.
+            // A manual stop is persistent: do not silently relaunch wake-word listening.
+            Brain.prefs(this).edit().putBoolean("always_listen", false).apply()
             Bubble.hide()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // Android may recreate a sticky service with a null intent. Respect the user's
+        // opt-in choice instead of restarting the microphone after a manual session.
+        if (intent == null && !alwaysListen()) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -755,7 +762,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             AssistantCard.thinking(this)
             Bubble.setState(Bubble.State.THINKING)
             process(typed, typed = true)
-            return START_STICKY
+            return if (alwaysListen()) START_STICKY else START_NOT_STICKY
         }
         if (intent?.action == ACTION_LISTEN) {
             if (!running && !startKumar()) return START_NOT_STICKY
@@ -766,10 +773,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             AssistantCard.listening(this)
             Bubble.setState(Bubble.State.LISTENING)
             main.post { if (!busy && !speaking) listen() }
-            return START_STICKY
+            return if (alwaysListen()) START_STICKY else START_NOT_STICKY
         }
-        if (running) return START_STICKY
-        return if (startKumar()) START_STICKY else START_NOT_STICKY
+        if (running) return if (alwaysListen()) START_STICKY else START_NOT_STICKY
+        return if (startKumar()) {
+            if (alwaysListen()) START_STICKY else START_NOT_STICKY
+        } else START_NOT_STICKY
     }
 
     /** Запускает сервис в фореграунде. false — нет доступа к микрофону. */
