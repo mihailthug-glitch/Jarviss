@@ -620,14 +620,15 @@ class MainActivity : Activity() {
         val tabWallet = tab(R.drawable.ic_wallet, "Market")
         val tabProfile = tab(R.drawable.ic_person, "Профиль")
         bar.addView(tabAi, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        bar.addView(tabMsg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
         bar.addView(tabTree, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
+        bar.addView(tabMsg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
         bar.addView(tabWallet, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
         bar.addView(tabProfile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         frame.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         frame.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        var current = when (p.getString("nav_tab", "ai")) { "msg" -> 1; "tree" -> 2; "market" -> 3; "profile" -> 4; else -> 0 }
+        // Kumar always opens on Messenger, regardless of the tab used in the previous session.
+        var current = 1
         fun paint() {
             val mp = messenger.palette()
             val themed = current != 0
@@ -636,8 +637,9 @@ class MainActivity : Activity() {
             // Translucent wine bar; the active tab is tinted with the accent, not filled with it.
             bar.setBackgroundColor(if (themed) mp.glass else KumarTheme.alpha(KumarTheme.surface, 238))
             window.navigationBarColor = if (themed) mp.panel else KumarTheme.surface
-            for ((i, t) in listOf(tabAi, tabMsg, tabTree, tabWallet, tabProfile).withIndex()) {
-                val on = i == current
+            val navItems = listOf(tabAi to 0, tabTree to 2, tabMsg to 1, tabWallet to 3, tabProfile to 4)
+            for ((t, pageIndex) in navItems) {
+                val on = pageIndex == current
                 val tint = if (on) accent else dim
                 t.background = GradientDrawable().apply {
                     cornerRadius = dp(16).toFloat()
