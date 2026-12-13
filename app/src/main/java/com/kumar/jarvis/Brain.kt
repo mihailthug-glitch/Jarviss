@@ -15,13 +15,14 @@ object Brain {
         } else if (savedUrl == null) {
             edit().putString("url", DEFAULT_SERVER_URL).apply()
         }
-        // Один раз переводим на активацию голосом: кнопка на экране теперь только по настройке.
-        if (!getBoolean("activation_voice_default_v1", false)) {
-            edit().putBoolean("always_listen", true)
-                .putBoolean("bubble_enabled", false)
-                .putBoolean("activation_voice_default_v1", true)
+        // Kumar AI is opt-in: after this migration it stays off until the user enables it.
+        if (!getBoolean("manual_ai_default_off_v1", false)) {
+            edit().putBoolean("always_listen", false)
+                .putBoolean("manual_ai_default_off_v1", true)
                 .apply()
         }
+        // Keep the floating microphone disabled unless the user explicitly enables it.
+        if (!contains("bubble_enabled")) edit().putBoolean("bubble_enabled", false).apply()
     }
 
     fun ask(ctx: Context, text: String, screen: String, step: Int, history: String, memory: String = "", retry: Boolean = true, screenImage: ByteArray? = null): JSONObject {
