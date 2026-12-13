@@ -46,13 +46,28 @@ object MessengerDataCache {
     }
 
     /** Only ordinary read views are eligible. Never cache message pages or key material here. */
+    private fun digest(value: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
     fun keyFor(body: JSONObject): String? {
         if (!body.optBoolean("view")) return null
         val section = body.optString("section")
         if (section !in setOf("list", "profile", "members", "pinned", "conv", "relation", "users", "search")) return null
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(body.toString().toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return digest("messenger|" + body.toString())
+    }
+
+    /** Whitelist only immutable/read-only Market and wallet-history operations. */
+    fun keyForAction(path: String, body: JSONObject): String? {
+        val action = body.optString("action")
+        val allowed = when (path) {
+            "/jarviss/market" -> action in setOf("catalog", "inventory")
+            "/jarviss/wallet" -> action == "history"
+            else -> false
+        }
+        if (!allowed) return null
+        return digest(path + "|" + body.toString())
     }
 
     fun get(context: Context, accountKey: String, cacheKey: String): JSONObject? {
