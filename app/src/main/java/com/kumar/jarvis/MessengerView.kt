@@ -1359,7 +1359,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setOnClickListener { openConversation(conv) }
             setOnLongClickListener { showConvMenu(conv); true }
         }
-        val avatar = marketAvatarView(peer, if (type == "group") "👥" else name.trim().take(1).ifBlank { "K" }.uppercase(), 54, type == "group")
+        val avatar = conversationAvatarView(conv, if (type == "group" || type == "global") "K" else name.trim().take(1).ifBlank { "K" }.uppercase(), 54, type == "group" || type == "global")
         row.addView(avatar, LinearLayout.LayoutParams(dp(54), dp(54)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(11), 0, dp(8), 0) }
         val titleLine = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -1890,9 +1890,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             gravity = Gravity.CENTER_VERTICAL
             setOnClickListener { if (isDm()) showUserProfile(peerId()) else showConversationInfo() }
         }
-        who.addView(marketAvatarView(conv.optJSONObject("peer"),
-            if (conv.optString("type") == "group") "#" else name.trim().take(1).ifBlank { "K" }.uppercase(),
-            38, conv.optString("type") == "group"), LinearLayout.LayoutParams(dp(38), dp(38)))
+        who.addView(conversationAvatarView(conv,
+            if (conv.optString("type") == "group" || conv.optString("type") == "global") "K" else name.trim().take(1).ifBlank { "K" }.uppercase(),
+            38, conv.optString("type") == "group" || conv.optString("type") == "global"), LinearLayout.LayoutParams(dp(38), dp(38)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(6), 0) }
         info.addView(tv(name + marketBadge(conv.optJSONObject("peer")).let { if (it.isNotBlank()) " $it" else "" }, 16f, marketNameColor(conv.optJSONObject("peer")), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         headerSubtitle = tv("", 11f, pal.muted).also { info.addView(it) }
@@ -2067,7 +2067,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(0, dp(8), 0, dp(8))
         }
-        card.addView(marketAvatarView(peer, title.trim().take(1).uppercase().ifBlank { "K" }, 88, type == "group" || type == "global"),
+        card.addView(conversationAvatarView(conv, title.trim().take(1).uppercase().ifBlank { "K" }, 88, type == "group" || type == "global"),
             LinearLayout.LayoutParams(dp(88), dp(88)))
         card.addView(tv(title, 19f, pal.text, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(4)) })
         card.addView(tv(kind, 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER })
@@ -2076,6 +2076,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(0, dp(10), 0, 0)
             setTextIsSelectable(true)
         })
+        conv.optString("description").takeIf { it.isNotBlank() }?.let { description ->
+            card.addView(tv(description, 13f, pal.text).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(10), dp(12), 0)
+                setTextIsSelectable(true)
+            })
+        }
         dialog().bottom().setView(card).setPositiveButton("Закрыть", null).show()
     }
 
@@ -3558,6 +3565,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             animateMarketPulse(glow, 620L)
         }
         return root
+    }
+
+    private fun conversationAvatarView(conv: JSONObject, fallback: String, sizeDp: Int, group: Boolean): View {
+        val encoded = conv.optJSONObject("avatar")?.optString("data").orEmpty()
+        if (encoded.isBlank()) return marketAvatarView(conv.optJSONObject("peer"), fallback, sizeDp, group)
+        val bitmap = cachedImage(encoded) ?: return marketAvatarView(conv.optJSONObject("peer"), fallback, sizeDp, group)
+        val image = ImageView(ctx).apply {
+            setImageBitmap(bitmap)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.panel)
+                setStroke(dp(1), pal.stroke)
+            }
+        }
+        return FrameLayout(ctx).apply {
+            addView(image, FrameLayout.LayoutParams(-1, -1))
+            contentDescription = "Аватар чата"
+        }
     }
 
     private fun profileCard(user: JSONObject, own: Boolean): LinearLayout {
