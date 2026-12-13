@@ -903,7 +903,10 @@ class MainActivity : Activity() {
         }
         if (requestCode == MessengerView.REQUEST_PICK_IMAGE && resultCode == Activity.RESULT_OK) messengerView?.onImagePicked(data?.data)
         if (requestCode == MessengerView.REQUEST_PICK_VIDEO && resultCode == Activity.RESULT_OK) messengerView?.onVideoPicked(data?.data)
-        if (requestCode == MessengerView.REQUEST_PICK_PROFILE_IMAGE && resultCode == Activity.RESULT_OK) messengerView?.onProfileImagePicked(data?.data)
+        if (requestCode == MessengerView.REQUEST_PICK_PROFILE_IMAGE) {
+            if (resultCode == Activity.RESULT_OK) messengerView?.onProfileImagePicked(data?.data)
+            else messengerView?.onProfileImagePickCancelled()
+        }
         if (requestCode == MessengerView.REQUEST_PICK_PROFILE_COVER && resultCode == Activity.RESULT_OK) messengerView?.onProfileCoverPicked(data?.data)
         if (requestCode == MessengerView.REQUEST_PICK_PROFILE_MUSIC && resultCode == Activity.RESULT_OK) messengerView?.onProfileMusicPicked(data?.data)
     }
