@@ -7,9 +7,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object Brain {
-    const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app"
+    const val DEFAULT_SERVER_URL = "https://kumar-os.duckdns.org"
     fun prefs(ctx: Context) = ctx.getSharedPreferences("kumar", Context.MODE_PRIVATE).apply {
-        if (!contains("url")) edit().putString("url", DEFAULT_SERVER_URL).apply()
+        val savedUrl = getString("url", null)
+        if (savedUrl == "https://kumar-bot.ethiodeploy.app") {
+            edit().putString("url", DEFAULT_SERVER_URL).apply()
+        } else if (savedUrl == null) {
+            edit().putString("url", DEFAULT_SERVER_URL).apply()
+        }
         // Один раз переводим на активацию голосом: кнопка на экране теперь только по настройке.
         if (!getBoolean("activation_voice_default_v1", false)) {
             edit().putBoolean("always_listen", true)
