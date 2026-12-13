@@ -771,7 +771,7 @@ class MainActivity : Activity() {
         if (!::logView.isInitialized) return
         val p = Brain.prefs(this)
         val states = mapOf(
-            "always_listen" to p.getBoolean("always_listen", true),
+            "always_listen" to p.getBoolean("always_listen", false),
             "share_screen_context" to p.getBoolean("share_screen_context", false),
             "overlay_enabled" to (p.getBoolean("overlay_enabled", true) && Settings.canDrawOverlays(this)),
             "bubble_enabled" to (p.getBoolean("bubble_enabled", false) && Settings.canDrawOverlays(this)),
@@ -932,7 +932,7 @@ class MainActivity : Activity() {
             if (file.exists() && (android.os.Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) installApk(file)
         }
         if (::logView.isInitialized && !Auth.isLoggedIn(this)) showAuthGate()  // session ended (revoked or logged out)
-        else if (Brain.prefs(this).getBoolean("always_listen", true) && !JarvisService.running &&
+        else if (Brain.prefs(this).getBoolean("always_listen", false) && !JarvisService.running &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             try { startForegroundService(Intent(this, JarvisService::class.java)) } catch (_: Exception) { }
         }
