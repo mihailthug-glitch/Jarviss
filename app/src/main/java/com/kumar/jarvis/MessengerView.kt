@@ -3824,6 +3824,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun playSnowmanHit(messageId: String, deleteAtMillis: Long) {
+        if (deleteAtMillis > 0L && System.currentTimeMillis() >= deleteAtMillis) {
+            loadMessages(silent = true)
+            return
+        }
         if (!snowmanAnimations.add(messageId)) return
         val target = messageViews[messageId]
         if (target == null) {
