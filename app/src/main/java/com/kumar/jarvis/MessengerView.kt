@@ -169,6 +169,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var refreshingChats = false
     private var pullDistance = 0f
     private val historyBackfills = mutableSetOf<String>()
+    private val chatPreloadInFlight = mutableSetOf<String>()
+    private val chatPreloadLastAt = mutableMapOf<String, Long>()
+    private var chatPreloadRunning = false
     private val callActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == KumarCallService.ACTION_HANGUP_EVENT && activeCallId != null) {
@@ -2872,8 +2875,53 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     ?.let { activeConversation = it; updateHeaderStatus() }
             }
             renderList()
+            preloadConversationCaches()
             onComplete?.invoke()
         }
+    }
+
+    /**
+     * Warm the local cache for the most relevant chats while the conversation list is visible.
+     * Requests are deliberately serialized and incremental so opening the list never floods the API.
+     */
+    private fun preloadConversationCaches() {
+        if (activeConvId != null || chatPreloadRunning || conversations.length() == 0) return
+        val now = System.currentTimeMillis()
+        val accountKey = MessengerLocalCache.accountKey(ctx)
+        val queue = mutableListOf<Pair<String, String>>()
+        for (i in 0 until conversations.length()) {
+            if (queue.size >= 8) break
+            val conv = conversations.optJSONObject(i) ?: continue
+            val cid = conv.optString("id")
+            if (cid.isBlank() || cid == activeConvId || chatPreloadInFlight.contains(cid)) continue
+            if (now - (chatPreloadLastAt[cid] ?: 0L) < 60_000L) continue
+            val latestId = MessengerLocalCache.latestMessageId(ctx, accountKey, cid)
+            queue += cid to latestId
+        }
+        if (queue.isEmpty()) return
+        chatPreloadRunning = true
+        var index = 0
+        fun next() {
+            if (activeConvId != null || index >= queue.size) {
+                chatPreloadRunning = false
+                return
+            }
+            val (cid, latestId) = queue[index++]
+            chatPreloadInFlight.add(cid)
+            chatPreloadLastAt[cid] = System.currentTimeMillis()
+            val request = JSONObject().put("view", true).put("section", "messages")
+                .put("conv_id", cid).put("limit", 60)
+            if (latestId.isNotBlank()) request.put("since_id", latestId)
+            apiRequest(request) { data, _ ->
+                val page = data?.optJSONArray("messages")
+                if (page != null && page.length() > 0) {
+                    MessengerLocalCache.merge(ctx, accountKey, cid, page)
+                }
+                chatPreloadInFlight.remove(cid)
+                handler.postDelayed({ next() }, 140L)
+            }
+        }
+        next()
     }
 
     private fun mergeMessageArrays(first: JSONArray, second: JSONArray): JSONArray {
