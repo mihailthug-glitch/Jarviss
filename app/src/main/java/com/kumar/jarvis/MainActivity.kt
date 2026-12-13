@@ -340,8 +340,10 @@ class MainActivity : Activity() {
         helperRow.addView(button("Запустить") { log("⏳ Запускаю помощника…"); startKumarOrRequestPermission() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
         helperRow.addView(button("Остановить") {
+            p.edit().putBoolean("always_listen", false).apply()
+            liveSwitches["always_listen"]?.isChecked = false
             startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
-            log("⏳ Команда остановки отправлена…")
+            log("⏳ Кумар выключается. Автозапуск отключён…")
             window.decorView.postDelayed({
                 refreshDashboard()
                 shortToast(if (JarvisService.running) "⚠ Кумар ещё работает" else "⏸ Кумар остановлен")
@@ -449,17 +451,22 @@ class MainActivity : Activity() {
             p.edit().putBoolean("share_screen_context", enabled).apply()
             log(if (enabled) "✅ Передача текста и снимков экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача экрана ВЫКЛЮЧЕНА.")
         }
-        addSwitch(setup, "always_listen", "Активация голосом «Кумар» (по умолчанию)", "Скажи «Кумар» и команду: помощник слушает в фоне, кнопка на экране не нужна. Локальный детектор работает и с выключенным экраном. Xiaomi HyperOS может ограничивать фоновую работу: разреши автозапуск и работу без ограничений.", p.getBoolean("always_listen", true)) { enabled ->
+        addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Выключено по умолчанию. Включи вручную, если хочешь, чтобы Кумар постоянно ждал слово активации в фоне. При выключении режим не включится снова сам.", p.getBoolean("always_listen", false)) { enabled ->
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 p.edit().putBoolean("always_listen", false).apply()
                 log("❌ Не включено: сначала разреши доступ к микрофону.")
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_WAKE_WORD)
             } else {
                 p.edit().putBoolean("always_listen", enabled).apply()
-                log(if (enabled) "✅ Режим активации словом включён." else "⏸ Режим активации словом выключен.")
+                log(if (enabled) "✅ Постоянная активация Кумара включена." else "⏸ Кумар выключен и не будет запускаться автоматически.")
                 if (JarvisService.running) {
                     startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
-                    if (enabled) window.decorView.postDelayed({ startKumarOrRequestPermission() }, 350)
+                    if (enabled) window.decorView.postDelayed({
+                        p.edit().putBoolean("always_listen", true).apply()
+                        startKumarOrRequestPermission()
+                    }, 450)
+                } else if (enabled) {
+                    startKumarOrRequestPermission()
                 }
             }
         }
@@ -504,7 +511,7 @@ class MainActivity : Activity() {
             } else {
                 log("🎙 Идёт запись голоса: говори фразы, которые показаны на экране.")
                 VoiceSampleRecorder.start(this) {
-                    if (Brain.prefs(this).getBoolean("always_listen", true)) startKumarOrRequestPermission()
+                    if (Brain.prefs(this).getBoolean("always_listen", false)) startKumarOrRequestPermission()
                 }
             }
         }), 8)
