@@ -1751,8 +1751,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val name = conv.optString("title", peer?.optString("name") ?: "Чат")
         val top = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(6), dp(8), dp(6))
+            setPadding(dp(4), dp(8), dp(8), dp(8))
             background = round(pal.panel, 0)
+            elevation = dp(4).toFloat()
         }
         top.addView(flatIcon(R.drawable.ic_back, "Назад к чатам") { closeConversation() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         val who = LinearLayout(ctx).apply {
@@ -1802,8 +1803,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
         val composer = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = round(pal.glass, 0)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = round(pal.glass, 28, pal.hair)
         }
         val input = EditText(ctx).apply {
             hint = "Сообщение…"
@@ -1845,7 +1846,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         Glass.pressable(action)
         composer.addView(action, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
         refreshActionButton()
-        root.addView(composer)
+        root.addView(composer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(8)
+        })
         renderMessages()
     }
 
@@ -1922,15 +1925,28 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun showConversationInfo() {
         val conv = activeConversation ?: return
         val peer = conv.optJSONObject("peer")
-        val message = if (conv.optString("type") == "group") {
-            "Группа\nУчастников: " + conv.optInt("members_count") + "\nID: " + conv.optString("id")
-        } else if (conv.optString("type") == "global") {
-            "Общий чат всех зарегистрированных пользователей Kumar.\nУчастников: " + conv.optInt("members_count")
-        } else {
-            "Личный диалог\n" + (peer?.optString("name") ?: conv.optString("title")) +
-                "\nKumar ID: " + (peer?.optString("kumar_id") ?: "—")
+        val type = conv.optString("type")
+        val title = conv.optString("title").ifBlank { peer?.optString("name") ?: "Чат" }
+        val (kind, detail) = when (type) {
+            "group" -> "Группа · участников: ${conv.optInt("members_count")}" to "ID: ${conv.optString("id")}"
+            "global" -> "Общий чат · участников: ${conv.optInt("members_count")}" to "Все зарегистрированные пользователи Kumar."
+            else -> "Личный диалог" to "Kumar ID: ${peer?.optString("kumar_id") ?: "—"}"
         }
-        dialog().setTitle("Информация о чате").setMessage(message).setPositiveButton("OK", null).show()
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        card.addView(marketAvatarView(peer, title.trim().take(1).uppercase().ifBlank { "K" }, 88, type == "group" || type == "global"),
+            LinearLayout.LayoutParams(dp(88), dp(88)))
+        card.addView(tv(title, 19f, pal.text, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(4)) })
+        card.addView(tv(kind, 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER })
+        card.addView(tv(detail, 12.5f, pal.muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+            setTextIsSelectable(true)
+        })
+        dialog().bottom().setView(card).setPositiveButton("Закрыть", null).show()
     }
 
     private fun renderMessages() {
@@ -1969,9 +1985,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val dayKey = if (ts > 0.0) SimpleDateFormat("yyyyDDD", Locale.US).format(Date((ts * 1000).toLong())) else ""
             val newDay = dayKey.isNotEmpty() && dayKey != prevDay
             if (newDay) host.addView(tv(dayLabel(ts), 11f, pal.muted, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(12), 0, dp(6))
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+                background = round(pal.glass, 12, pal.hair)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(12); bottomMargin = dp(4)
+            })
             val sameGroup = !newDay && groupKey == prevKey && ts - prevTs < 300.0 && model.type != "call"
             val type = model.type
             val body = if (msg.optBoolean("deleted")) "Сообщение удалено" else when (type) {
@@ -1985,7 +2003,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val bubble = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(8), dp(12), dp(6))
-                background = round(if (mine) pal.bubbleOut else pal.bubbleIn, 18, if (mine) KumarTheme.alpha(KumarTheme.accent, 90) else pal.hair)
+                background = bubbleShape(mine, sameGroup)
             }
             if (!mine && activeConversation?.optString("type") in setOf("group", "global")) {
                 if (!sameGroup) {
@@ -3576,7 +3594,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         // Обложка и идентичность собраны в один крупный hero-блок, как в референсе.
         val hero = FrameLayout(ctx).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(themeAccent.takeIf { it != 0 } ?: Color.rgb(104, 7, 31), Color.rgb(38, 5, 15), Color.rgb(10, 7, 11))).apply {
+                intArrayOf(themeAccent.takeIf { it != 0 } ?: KumarTheme.primary, KumarTheme.card, KumarTheme.background)).apply {
                 cornerRadius = dp(24).toFloat()
             }
             clipToOutline = true
@@ -3594,7 +3612,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         hero.addView(View(ctx).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(18, 0, 0, 0), Color.argb(245, 10, 5, 9)))
+                intArrayOf(Color.argb(18, 0, 0, 0), KumarTheme.alpha(KumarTheme.background, 245)))
         }, FrameLayout.LayoutParams(-1, -1))
         val identity = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3616,12 +3634,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        details.addView(tv(if (username.isNotBlank()) "@$username" else "Профиль Kumar", 12f, Color.rgb(230, 190, 204)))
+        details.addView(tv(if (username.isNotBlank()) "@$username" else "Профиль Kumar", 12f, Color.rgb(214, 210, 220)))
         val customTitle = user.optString("custom_title").ifBlank { user.optString("donor_label") }
         if (customTitle.isNotBlank()) details.addView(tv(customTitle, 10.5f, themeAccent.takeIf { it != 0 } ?: pal.accent, true))
         details.addView(tv(
             (if (user.optBoolean("online")) "●  В сети  ·  " else "") + "Kumar ID: $id",
-            11f, if (user.optBoolean("online")) pal.ok else Color.rgb(210, 170, 185), true
+            11f, if (user.optBoolean("online")) pal.ok else Color.rgb(190, 186, 196), true
         ))
         identity.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         hero.addView(identity, FrameLayout.LayoutParams(-1, dp(124), Gravity.BOTTOM))

@@ -60,7 +60,7 @@ object Hud {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(12), dp(8), dp(12), dp(9))
                     background = GradientDrawable().apply {
-                        cornerRadius = dp(16).toFloat(); setColor(Color.argb(140, 8, 12, 20)); setStroke(dp(1), Color.argb(110, 111, 226, 244))
+                        cornerRadius = dp(16).toFloat(); setColor(KumarTheme.alpha(KumarTheme.background, 170)); setStroke(dp(1), KumarTheme.alpha(KumarTheme.accent, 110))
                     }
                 }
                 val h = TextView(app).apply { textSize = 11f; setTypeface(Typeface.MONOSPACE, Typeface.BOLD) }

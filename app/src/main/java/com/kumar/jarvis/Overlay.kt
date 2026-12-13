@@ -42,17 +42,17 @@ object Overlay {
                     setPadding(dp(16), dp(12), dp(16), dp(14))
                     background = GradientDrawable(
                         GradientDrawable.Orientation.TL_BR,
-                        intArrayOf(Color.rgb(20, 27, 40), Color.rgb(29, 39, 57))
+                        intArrayOf(KumarTheme.surface, KumarTheme.card)
                     ).apply {
                         cornerRadius = dp(18).toFloat()
-                        setStroke(dp(1), Color.rgb(111, 226, 244))
+                        setStroke(dp(1), KumarTheme.accent)
                     }
                     alpha = 0f
                 }
                 card.addView(TextView(app).apply {
                     text = "◆ " + title.uppercase()
                     textSize = 11f
-                    setTextColor(Color.rgb(111, 226, 244))
+                    setTextColor(KumarTheme.accent)
                     setTypeface(null, Typeface.BOLD)
                 })
                 card.addView(TextView(app).apply {
