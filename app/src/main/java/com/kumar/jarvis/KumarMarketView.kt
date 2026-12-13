@@ -209,6 +209,26 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
         else -> "Ошибка сервера ($status). Попробуй позже."
     }
 
+    /** Cache safe read-only catalog, inventory and wallet-history data before refreshing it. */
+    private fun apiCached(path: String, body: JSONObject, done: (Int, JSONObject?) -> Unit) {
+        val key = MessengerDataCache.keyForAction(path, body)
+        if (key == null) { api(path, body, done); return }
+        val account = MessengerLocalCache.accountKey(ctx)
+        Thread({
+            val cached = try { MessengerDataCache.get(ctx, account, key) } catch (_: Exception) { null }
+            ui.post {
+                if (cached != null) done(200, JSONObject(cached.toString()).put("_cache_preview", true))
+                api(path, body) { status, fresh ->
+                    if (status == 200 && fresh != null) {
+                        try { MessengerDataCache.put(ctx, account, key, fresh) } catch (_: Exception) { }
+                        done(status, fresh)
+                    } else if (cached == null) done(status, fresh)
+                    else done(200, JSONObject(cached.toString()).put("_cache_preview", true).put("_cache_offline", true))
+                }
+            }
+        }, "Kumar-Market-Cache").start()
+    }
+
     // ---------- виджеты ----------
     private fun tv(text: String, size: Float, color: Int = Glass.text, bold: Boolean = false) = TextView(ctx).apply {
         this.text = text; textSize = size; setTextColor(color); if (bold) setTypeface(null, Typeface.BOLD)
@@ -282,7 +302,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
             if (my != seq || section != "wallet") return@api
             if (st == 200 && j?.optBoolean("ok") == true) {
                 balance = j.optLong("balance"); updatedAt = System.currentTimeMillis(); walletId = j.optString("wallet_id")
-                api("/jarviss/wallet", JSONObject().put("action", "history").put("kind", historyFilter)) { st2, j2 ->
+                apiCached("/jarviss/wallet", JSONObject().put("action", "history").put("kind", historyFilter)) { st2, j2 ->
                     if (my != seq || section != "wallet") return@api
                     renderWallet(if (st2 == 200 && j2?.optBoolean("ok") == true) j2.optJSONArray("items") ?: JSONArray() else null, if (st2 == 200) "" else errorText(st2, j2))
                 }
@@ -357,7 +377,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
     private fun loadMarket() {
         val my = ++seq
         loading()
-        api("/jarviss/market", JSONObject().put("action", "catalog").put("category", if (category == "__all__") "" else category)) { st, j ->
+        apiCached("/jarviss/market", JSONObject().put("action", "catalog").put("category", if (category == "__all__") "" else category)) { st, j ->
             if (my != seq || section != "market") return@api
             if (st == 200 && j?.optBoolean("ok") == true) {
                 cachedCategories = j.optJSONArray("categories") ?: JSONArray()
@@ -483,7 +503,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
     private fun loadInventory() {
         val my = ++seq
         loading()
-        api("/jarviss/market", JSONObject().put("action", "inventory")) { st, j ->
+        apiCached("/jarviss/market", JSONObject().put("action", "inventory")) { st, j ->
             if (my != seq || section != "inv") return@api
             if (st == 200 && j?.optBoolean("ok") == true) renderInventory(j.optJSONArray("items") ?: JSONArray())
             else message(errorText(st, j)) { loadInventory() }
