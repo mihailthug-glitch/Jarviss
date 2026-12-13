@@ -364,12 +364,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         item("Уведомления чата") { showNotificationSettings() }
         item("Поиск по чату") { showChatSearch() }
         item("Kumar Music") { showMusicRoomForCurrentChat() }
-        item(when {
-            !dm -> "Защита чата"
-            peerKeyState == E2ee.Pin.CHANGED -> "Ключ изменился: проверить"
-            peerKey.isNotBlank() -> "Защита чата: шифрование включено"
-            else -> "Защита чата"
-        }) { showSecurityMenu() }
+        item("Исчезающие сообщения") { showSecurityMenu() }
         dialog().bottom().setItems(labels.toTypedArray()) { _, i -> actions[i]() }.show()
     }
 
@@ -4452,42 +4447,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun updateLockIcon() {
         updateHeaderStatus()
-        val b = lockButton ?: return
-        b.text = when {
-            !isDm() -> "⚙"
-            peerKeyState == E2ee.Pin.CHANGED -> "⚠"
-            peerKey.isNotBlank() -> "🔒"
-            else -> "🔓"
-        }
+        lockButton?.text = "⚙"
     }
 
-    /** Makes sure the server knows our public key so others can already encrypt to us. Safe to call often. */
+    /** New messages are plain chat payloads. Keep legacy E2E decryption below for old history only. */
     fun ensureKeyPublished() {
-        if (myKeyPublished || keyBootstrapPending || !Auth.isLoggedIn(ctx)) return
-        keyBootstrapPending = true
-        io.execute {
-            val hasLocal = E2ee.hasLocalIdentity(ctx)
-            handler.post {
-                if (hasLocal) {
-                    publishLocalE2eeKey()
-                } else {
-                    // Do not publish a freshly generated device key over an existing account identity.
-                    // On a new phone, offer recovery first so old ciphertext remains readable.
-                    apiRequest(JSONObject().put("view", true).put("section", "e2ee_backup")) { data, error ->
-                        if (error == null && !data?.optString("backup").isNullOrBlank()) {
-                            keyBootstrapPending = false
-                            dialog().setTitle("Найден ключ шифрования")
-                                .setMessage("Для доступа к старым зашифрованным сообщениям восстанови ключ аккаунта. Если создать новый, старая переписка на этом устройстве не откроется.")
-                                .setPositiveButton("Восстановить") { _, _ -> restoreE2eeBackup() }
-                                .setNegativeButton("Создать новый") { _, _ -> publishLocalE2eeKey() }
-                                .show()
-                        } else {
-                            publishLocalE2eeKey()
-                        }
-                    }
-                }
-            }
-        }
+        // Intentionally disabled: do not generate or publish E2E identity keys.
+        keyBootstrapPending = false
     }
 
     private fun publishLocalE2eeKey() {
@@ -4585,29 +4551,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val body = JSONObject().put("action", "send").put("conv_id", cid).put("idempotency_key", UUID.randomUUID().toString())
         replyTo?.optString("id")?.takeIf { it.isNotBlank() }?.let { body.put("reply_to", it) }
         ttlSeconds(cid).takeIf { it > 0 }?.let { body.put("ttl", it) }
-        if (isDm()) {
-            if (!myKeyPublished) {
-                toast("Ключ аккаунта ещё не готов. Если это новое устройство, восстанови ключ из резервной копии.")
-                done("key not ready"); return
-            }
-            if (!e2eeReady || peerKey.isBlank()) {
-                toast("У собеседника ещё нет ключа шифрования. Пусть он откроет Kumar Messenger.")
-                done("peer key missing"); return
-            }
-            if (peerKeyState == E2ee.Pin.CHANGED) {
-                toast("Ключ собеседника изменился. Открой 🔒 и проверь код безопасности.")
-                done("key changed"); return
-            }
-            val payload = JSONObject().put("t", type).put("text", text)
-            media?.let { payload.put("media", it) }
-            val blob = E2ee.encrypt(ctx, peerKey, cid, payload.toString())
-            if (blob == null) { toast("Не удалось зашифровать сообщение."); done("crypto"); return }
-            body.put("type", "e2e").put("text", blob)
-        } else {
-            body.put("type", type).put("text", text)
-            media?.let { body.put("media", it) }
-            extra?.invoke(body)
-        }
+        // Plain message payload for both direct and group chats. The API remains protected by
+        // authenticated HTTPS; message bodies are not passed to third-party AI services.
+        body.put("type", type).put("text", text)
+        media?.let { body.put("media", it) }
+        extra?.invoke(body)
         apiRequest(body) { _, error ->
             if (error != null) showDiagnosticError(error) else {
                 replyTo = null; updateReplyBar()
@@ -4618,22 +4566,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showSecurityMenu() {
-        val cid = activeConvId ?: return
-        val items = mutableListOf<Pair<String, () -> Unit>>()
-        if (isDm()) {
-            val status = when {
-                peerKeyState == E2ee.Pin.CHANGED -> "⚠ Ключ собеседника изменился"
-                peerKey.isNotBlank() -> "🔒 Чат зашифрован. Код безопасности"
-                else -> "🔓 Не зашифровано: у собеседника нет ключа"
-            }
-            items += status to { showSafetyNumber() }
-        }
-        items += "🔐 Перенести шифрование на другое устройство" to { showKeySyncMenu() }
-        val ttl = ttlSeconds(cid)
-        items += ("⏱ Исчезающие сообщения: " + ttlLabel(ttl)) to { showTtlPicker() }
-        dialog().setTitle("Защита чата")
-            .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
-            .setNegativeButton("Закрыть", null).show()
+        // The menu now contains only the disappearing-message timer.
+        showTtlPicker()
     }
 
     private fun showKeySyncMenu() {
@@ -5100,38 +5034,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }.setNegativeButton("Отмена", null).show()
     }
 
-    /** Sends to another chat; a direct chat is encrypted with that peer's pinned key, never as plain text. */
+    /** Forward messages as ordinary chat payloads in both direct and group conversations. */
     private fun forwardTo(target: JSONObject, type: String, text: String, media: JSONObject?) {
         val cid = target.optString("id")
-        val body = JSONObject().put("action", "send").put("conv_id", cid).put("idempotency_key", UUID.randomUUID().toString())
+        val body = JSONObject().put("action", "send").put("conv_id", cid)
+            .put("idempotency_key", UUID.randomUUID().toString())
         ttlSeconds(cid).takeIf { it > 0 }?.let { body.put("ttl", it) }
-        fun finish() = apiRequest(body) { _, error -> if (error != null) toast(error) else toast("Переслано") }
-        if (target.optString("type") != "dm") {
-            body.put("type", type).put("text", text)
-            media?.let { body.put("media", it) }
-            finish(); return
-        }
-        if (!myKeyPublished) {
-            toast("Сначала подготовь ключ аккаунта или восстанови его на этом устройстве.")
-            return
-        }
-        val peer = target.optJSONObject("peer")?.optLong("id", 0L) ?: 0L
-        apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", peer)) { data, error ->
-            val key = if (error == null) data?.optString("key").orEmpty() else ""
-            if (key.isBlank()) {
-                toast("Пересылка в личный чат без ключа запрещена. Получатель должен открыть Kumar Messenger.")
-                return@apiRequest
-            }
-            if (E2ee.checkPin(ctx, peer, key) == E2ee.Pin.CHANGED) {
-                toast("У получателя изменился ключ. Открой чат и проверь код безопасности.")
-                return@apiRequest
-            }
-            val payload = JSONObject().put("t", type).put("text", text)
-            media?.let { payload.put("media", it) }
-            val blob = E2ee.encrypt(ctx, key, cid, payload.toString())
-            if (blob == null) { toast("Не удалось зашифровать."); return@apiRequest }
-            body.put("type", "e2e").put("text", blob)
-            finish()
+        body.put("type", type).put("text", text)
+        media?.let { body.put("media", it) }
+        apiRequest(body) { _, error ->
+            if (error != null) toast(error) else toast("Переслано")
         }
     }
 
