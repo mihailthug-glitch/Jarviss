@@ -134,8 +134,7 @@ class MainActivity : Activity() {
         super.onStop()
         if (lockView == null) leftAt = System.currentTimeMillis()
         // Stop showing over the lock screen as soon as the app leaves the foreground.
-        setShowWhenLocked(false)
-        setTurnScreenOn(false)
+        showOverLockScreen(false)
     }
 
     @Deprecated("Deprecated in Java")
@@ -145,6 +144,19 @@ class MainActivity : Activity() {
         // At the root, Back backgrounds Kumar instead of destroying its task and active services.
         moveTaskToBack(true)
     }
+    /** The Activity methods exist from Android 8.1; Android 8.0 needs the window flags. */
+    private fun showOverLockScreen(show: Boolean) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(show)
+            setTurnScreenOn(show)
+        } else {
+            @Suppress("DEPRECATION")
+            val flags = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (show) window.addFlags(flags) else window.clearFlags(flags)
+        }
+    }
+
     private var openMessengerTab: (() -> Unit)? = null
     companion object {
         private const val DEFAULT_SERVER_URL = "https://kumar-os.duckdns.org"
@@ -851,8 +863,7 @@ class MainActivity : Activity() {
         if (source?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) == true) {
             skipLockOnce = true
             // Show over the lock screen only for an incoming call (never for normal launches).
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
+            showOverLockScreen(true)
             openMessengerTab?.invoke()
             messengerView?.handleIncomingCallPush(source)
             return
