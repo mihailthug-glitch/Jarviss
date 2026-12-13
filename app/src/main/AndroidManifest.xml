@@ -26,9 +26,10 @@
     </queries>
 
     <application
+        android:name=".KumarApp"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@style/Theme.Kumar"
         android:usesCleartextTraffic="false"
         android:allowBackup="false"
         android:fullBackupContent="false">

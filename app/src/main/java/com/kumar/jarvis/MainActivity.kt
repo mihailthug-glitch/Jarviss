@@ -50,7 +50,7 @@ class MainActivity : Activity() {
     private fun showAppLock() {
         if (lockView?.parent != null) { requestUnlock(); return }
         val cover = android.widget.FrameLayout(this).apply {
-            setBackgroundColor(Color.rgb(16, 10, 13)); isClickable = true
+            setBackgroundColor(KumarTheme.background); isClickable = true
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
                 addView(TextView(this@MainActivity).apply { text = "🔒"; textSize = 54f; gravity = Gravity.CENTER })
@@ -196,17 +196,17 @@ class MainActivity : Activity() {
     private val switchHandlers = mutableMapOf<String, (Boolean) -> Unit>()
     private var permissionWizardRunning = false
     private var permissionWizardStep = 0
-    private val bg = Color.rgb(16, 10, 13)
-    private val panel = Color.argb(235, 33, 16, 23)
-    private val cyan = Color.rgb(225, 29, 72)
-    private val silver = Color.rgb(248, 234, 240)
-    private val muted = Color.rgb(176, 146, 160)
+    private val bg = KumarTheme.background
+    private val panel = KumarTheme.alpha(KumarTheme.surface, 235)
+    private val cyan = KumarTheme.accent
+    private val silver = KumarTheme.text
+    private val muted = KumarTheme.muted
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(16), dp(16), dp(16))
         background = GradientDrawable().apply {
-            setColor(Color.argb(235, 33, 16, 23)); cornerRadius = dp(18).toFloat(); setStroke(dp(1), Color.argb(90, 159, 18, 57))
+            setColor(KumarTheme.alpha(KumarTheme.surface, 235)); cornerRadius = dp(18).toFloat(); setStroke(dp(1), KumarTheme.alpha(KumarTheme.primary, 90))
         }
     }
     private fun label(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
@@ -221,9 +221,9 @@ class MainActivity : Activity() {
         stateListAnimator = null; elevation = 0f
         minHeight = dp(48); minimumHeight = dp(48)
         setTextColor(if (primary) Color.WHITE else silver)
-        background = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(225, 29, 72), Color.rgb(196, 24, 64)))
+        background = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(KumarTheme.accent, KumarTheme.primary))
             .apply { cornerRadius = dp(16).toFloat() }
-        else GradientDrawable().apply { setColor(Color.argb(22, 255, 255, 255)); cornerRadius = dp(16).toFloat(); setStroke(dp(1), Color.argb(90, 159, 18, 57)) }
+        else GradientDrawable().apply { setColor(Color.argb(22, 255, 255, 255)); cornerRadius = dp(16).toFloat(); setStroke(dp(1), KumarTheme.alpha(KumarTheme.primary, 90)) }
         setOnClickListener { action() }
         Glass.pressable(this)
     }
@@ -231,7 +231,7 @@ class MainActivity : Activity() {
         hint = h; setText(v); textSize = 14f; setTextColor(Color.WHITE); setHintTextColor(muted)
         inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI
         setPadding(dp(12), dp(10), dp(12), dp(10))
-        background = GradientDrawable().apply { setColor(Color.argb(235, 22, 12, 17)); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Color.argb(130, 159, 18, 57)) }
+        background = GradientDrawable().apply { setColor(KumarTheme.alpha(KumarTheme.surface, 235)); cornerRadius = dp(12).toFloat(); setStroke(dp(1), KumarTheme.alpha(KumarTheme.primary, 130)) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -301,7 +301,7 @@ class MainActivity : Activity() {
         val photo = ImageView(this).apply {
             setImageResource(R.drawable.jarvis_avatar); scaleType = ImageView.ScaleType.CENTER_CROP
             clipToOutline = true
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.TRANSPARENT); setStroke(dp(2), Color.argb(170, 225, 29, 72)) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.TRANSPARENT); setStroke(dp(2), KumarTheme.alpha(KumarTheme.accent, 170)) }
         }
         hero.addView(photo, LinearLayout.LayoutParams(dp(128), dp(128)).apply { gravity = Gravity.CENTER_HORIZONTAL })
         add(hero, label("Я Кумар", 24f, silver, true).apply { gravity = Gravity.CENTER }, 16)
@@ -323,6 +323,51 @@ class MainActivity : Activity() {
         add(hero, serviceState, 12)
         add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на HTTPS-сервер. Текст и снимок экрана передаются только после отдельного включения этой функции.", 10.5f, muted).apply { gravity = Gravity.CENTER }, 16)
         add(root, hero, 8)
+
+        // Text commands and the latest reply, so Kumar AI is usable without speaking.
+        val ai = card()
+        add(ai, label("KUMAR AI", 11f, cyan, true), 0)
+        val input = edit("Напиши команду или вопрос", "").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+            filters = arrayOf(android.text.InputFilter.LengthFilter(500))
+        }
+        val reply = label("", 15f, silver).apply { setTextIsSelectable(true); visibility = View.GONE; setLineSpacing(0f, 1.15f) }
+        fun send() {
+            val text = input.text.toString().trim()
+            if (text.isEmpty()) return
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                shortToast("Помощнику нужен доступ к микрофону")
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 12)
+                return
+            }
+            val command = Intent(this, JarvisService::class.java)
+                .setAction(JarvisService.ACTION_COMMAND).putExtra(JarvisService.EXTRA_TEXT, text)
+            try {
+                if (JarvisService.running) startService(command) else startForegroundService(command)
+                input.setText("")
+                reply.visibility = View.VISIBLE
+                reply.text = "Кумар думает…"
+                Glass.appear(reply)
+            } catch (e: Exception) { log("❌ Не удалось отправить команду: ${e.message}") }
+        }
+        input.setOnEditorActionListener { _, action, _ ->
+            if (action == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) { send(); true } else false
+        }
+        add(ai, input, 10)
+        val aiRow = LinearLayout(this)
+        aiRow.addView(button("Отправить", true) { send() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
+        aiRow.addView(button("Отменить") {
+            if (JarvisService.running) startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_CANCEL))
+            reply.visibility = View.GONE
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(5) })
+        add(ai, aiRow, 8)
+        add(ai, reply, 10)
+        reply.setOnLongClickListener { copyText(reply.text.toString()); true }
+        onReply = { answer -> reply.visibility = View.VISIBLE; reply.text = answer; Glass.appear(reply) }
+        if (!RemoteConfig.flag(this, "text_commands", true)) ai.visibility = View.GONE
+        add(root, ai, 12)
+
         val controls = LinearLayout(this) // kept as an empty anchor for showPanel()
         add(root, controls, 0)
 
@@ -469,30 +514,52 @@ class MainActivity : Activity() {
         val logs = card()
         add(logs, label("СИСТЕМНЫЙ ЖУРНАЛ", 11f, cyan, true), 0)
         logView = label("💎 Кумар готов к настройке.", 12f, silver)
-        add(logs, logView, 8); add(root, logs, 12)
+        add(logs, logView, 8)
+        add(logs, button("СКОПИРОВАТЬ ЖУРНАЛ") { copyText(logView.text.toString()) }, 8)
+        add(root, logs, 12)
+
+        val look = card()
+        add(look, label("ОФОРМЛЕНИЕ", 11f, cyan, true), 0)
+        val themeRow = LinearLayout(this)
+        listOf(KumarTheme.BLOOD to "Blood Glass", KumarTheme.BLACK to "Pure Black").forEachIndexed { i, (id, name) ->
+            val selected = KumarTheme.current(this) == id
+            themeRow.addView(button(if (selected) "✓ $name" else name, selected) {
+                if (KumarTheme.current(this) != id) { KumarTheme.setTheme(this, id); recreate() }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i == 0) rightMargin = dp(5) else leftMargin = dp(5) })
+        }
+        add(look, themeRow, 10)
+        addSwitch(look, "reduce_motion", "Меньше анимаций", "Отключает переходы и пульсации. Системная настройка «Удалить анимации» учитывается автоматически.", KumarTheme.isReduceMotion(this)) { enabled ->
+            KumarTheme.setReduceMotion(this, enabled)
+        }
+        add(root, look, 12)
 
         // Компактная главная: дополнительные панели открываются отдельно.
         lateinit var quickMenu: LinearLayout
+        val aiVisible = ai.visibility
         var currentPanel = "home"
         fun showPanel(which: String) {
             currentPanel = which
             val home = which == "home"
             hero.visibility = if (home) View.VISIBLE else View.GONE
+            ai.visibility = if (home) aiVisible else View.GONE
             controls.visibility = if (home) View.VISIBLE else View.GONE
             quickMenu.visibility = if (home) View.VISIBLE else View.GONE
             setup.visibility = if (which == "settings") View.VISIBLE else View.GONE
             permissions.visibility = if (which == "permissions") View.VISIBLE else View.GONE
             logs.visibility = if (which == "settings") View.VISIBLE else View.GONE
+            look.visibility = if (which == "settings") View.VISIBLE else View.GONE
             if (home) window.statusBarColor = bg
         }
         quickMenu = card()
         add(quickMenu, label("БЫСТРЫЙ ДОСТУП", 11f, cyan, true), 0)
-        add(quickMenu, button("◈  РАЗРЕШЕНИЯ И ДОСТУПЫ", true) { showPanel("permissions") }, 10)
+        add(quickMenu, button("✉  ОТКРЫТЬ MESSENGER", true) { openMessengerTab?.invoke() }, 10)
+        add(quickMenu, button("◈  РАЗРЕШЕНИЯ И ДОСТУПЫ") { showPanel("permissions") }, 8)
         add(quickMenu, button("⚙  НАСТРОЙКИ KUMAR") { showPanel("settings") }, 8)
         add(root, quickMenu, 12)
         setup.visibility = View.GONE
         permissions.visibility = View.GONE
         logs.visibility = View.GONE
+        look.visibility = View.GONE
         setup.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
         permissions.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
         // --- Нижняя навигация: ИИ Kumar / Messenger. Обе вкладки живут постоянно, сервис помощника не затрагивается. ---
@@ -537,8 +604,8 @@ class MainActivity : Activity() {
             val accent = if (themed) mp.accent else cyan
             val dim = if (themed) mp.muted else muted
             // Translucent wine bar; the active tab is tinted with the accent, not filled with it.
-            bar.setBackgroundColor(if (themed) mp.glass else Color.argb(238, 33, 16, 23))
-            window.navigationBarColor = if (themed) mp.panel else Color.rgb(33, 16, 23)
+            bar.setBackgroundColor(if (themed) mp.glass else KumarTheme.alpha(KumarTheme.surface, 238))
+            window.navigationBarColor = if (themed) mp.panel else KumarTheme.surface
             for ((i, t) in listOf(tabAi, tabMsg, tabTree, tabWallet, tabProfile).withIndex()) {
                 val on = i == current
                 val tint = if (on) accent else dim
@@ -560,7 +627,7 @@ class MainActivity : Activity() {
                 page.alpha = 1f; page.translationX = 0f
                 page.visibility = if (i == idx) View.VISIBLE else View.GONE
             }
-            if (animate) {
+            if (animate && KumarTheme.animationsEnabled) {
                 val show = pages[idx]
                 show.alpha = 0f; show.translationX = dp(if (forward) 24 else -24).toFloat()
                 show.animate().alpha(1f).translationX(0f).setDuration(180).start()
@@ -600,7 +667,16 @@ class MainActivity : Activity() {
         select(current, false)
         consumeIncomingCallIntent(intent)
         if (!Auth.isLoggedIn(this)) showAuthGate()
-        Bus.listener = { line -> runOnUiThread { log(line); refreshDashboard() } }
+        Bus.listener = { line ->
+            runOnUiThread {
+                log(line)
+                for (prefix in listOf("Кумар: ", "Кумар (Википедия): ")) {
+                    if (line.startsWith(prefix)) onReply?.invoke(line.removePrefix(prefix))
+                }
+                refreshDashboard()
+            }
+        }
+        RemoteConfig.refresh(this)
         refreshDashboard()
         window.decorView.post { showPermissionWizardIfNeeded() }
     }
@@ -611,7 +687,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(8), dp(6), dp(8))
-            background = GradientDrawable().apply { setColor(Color.argb(220, 48, 9, 20)); cornerRadius = dp(13).toFloat(); setStroke(dp(1), Color.argb(150, 125, 22, 42)) }
+            background = GradientDrawable().apply { setColor(KumarTheme.alpha(KumarTheme.card, 220)); cornerRadius = dp(13).toFloat(); setStroke(dp(1), KumarTheme.alpha(KumarTheme.divider, 150)) }
         }
         val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         textCol.addView(label(title, 14f, silver, true))
@@ -943,6 +1019,26 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun log(s: String) { if (::logView.isInitialized) logView.append("\n$s") }
-    override fun onDestroy() { Bus.listener = null; permissionWizardRunning = false; super.onDestroy() }
+    /** The on-screen journal is capped so a long session does not keep growing the text layout. */
+    private fun log(s: String) {
+        if (!::logView.isInitialized) return
+        logView.append("\n$s")
+        if (logView.length() > 8_000) logView.text = logView.text.toString().takeLast(6_000).substringAfter('\n')
+    }
+
+    private fun copyText(text: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Kumar", text))
+        shortToast("Скопировано")
+    }
+
+    private var onReply: ((String) -> Unit)? = null
+
+    override fun onDestroy() {
+        Bus.listener = null
+        onReply = null
+        permissionWizardRunning = false
+        messengerView?.dispose()
+        super.onDestroy()
+    }
 }

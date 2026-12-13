@@ -47,6 +47,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_STOP = "com.kumar.jarvis.STOP"
         const val ACTION_LISTEN = "com.kumar.jarvis.LISTEN"
         const val ACTION_CANCEL = "com.kumar.jarvis.CANCEL"
+        /** A command typed in the app; handled exactly like a recognized voice command. */
+        const val ACTION_COMMAND = "com.kumar.jarvis.COMMAND"
+        const val EXTRA_TEXT = "text"
         @Volatile var running = false
     }
 
@@ -732,6 +735,26 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
         if (intent?.action == ACTION_CANCEL) {
             cancelAll()
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_COMMAND) {
+            val typed = intent.getStringExtra(EXTRA_TEXT).orEmpty().trim().take(500)
+            if (!running && !startKumar()) return START_NOT_STICKY
+            if (typed.isBlank()) return START_STICKY
+            // Drop a recognition session in progress so it cannot replace the typed command.
+            main.removeCallbacks(retryListening)
+            retryPending = false
+            awaiting = false
+            wakeCommandPending = false
+            stopBarge()
+            stopWakeWordDetection()
+            rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
+            listening = false
+            Bus.log("Команда: $typed")
+            AssistantCard.user(this, typed)
+            AssistantCard.thinking(this)
+            Bubble.setState(Bubble.State.THINKING)
+            process(typed)
             return START_STICKY
         }
         if (intent?.action == ACTION_LISTEN) {

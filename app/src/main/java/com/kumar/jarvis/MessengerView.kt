@@ -19,6 +19,7 @@ import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.util.LruCache
 import android.animation.ObjectAnimator
 import android.view.animation.AccelerateDecelerateInterpolator
 import com.google.zxing.BarcodeFormat
@@ -67,35 +68,36 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import org.webrtc.PeerConnection
 import org.webrtc.IceCandidate
 import org.webrtc.SessionDescription
 
 class MPalette(val dark: Boolean, scheme: String = "blood") {
-    val bg = if (dark) Color.rgb(16, 10, 13) else Color.rgb(246, 243, 246)
-    val panel = if (dark) Color.rgb(33, 16, 23) else Color.rgb(255, 255, 255)
+    val bg = if (dark) KumarTheme.background else Color.rgb(246, 243, 246)
+    val panel = if (dark) KumarTheme.surface else Color.rgb(255, 255, 255)
     val stroke = when (scheme) {
         "ocean" -> Color.rgb(35, 115, 190)
         "violet" -> Color.rgb(135, 75, 190)
         "emerald" -> Color.rgb(35, 145, 105)
-        else -> Color.argb(130, 159, 18, 57)
+        else -> KumarTheme.alpha(KumarTheme.primary, 130)
     }
-    val text = if (dark) Color.rgb(248, 234, 240) else Color.rgb(30, 24, 30)
-    val muted = if (dark) Color.rgb(176, 146, 160) else Color.rgb(105, 94, 105)
+    val text = if (dark) KumarTheme.text else Color.rgb(30, 24, 30)
+    val muted = if (dark) KumarTheme.muted else Color.rgb(105, 94, 105)
     val accent = when (scheme) {
         "ocean" -> Color.rgb(25, 125, 215)
         "violet" -> Color.rgb(145, 75, 210)
         "emerald" -> Color.rgb(20, 150, 105)
-        else -> Color.rgb(225, 29, 72)
+        else -> KumarTheme.accent
     }
     val onAccent = Color.WHITE
     private fun shade(c: Int, f: Float) = Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
     /** Quieter bubble colours: red stays an accent, not the colour of the whole chat. */
-    val bubbleOut = if (!dark) accent else if (scheme == "blood") Color.rgb(159, 18, 57) else shade(accent, 0.72f)
-    val bubbleIn = if (dark) Color.rgb(41, 25, 35) else Color.rgb(255, 255, 255)
-    val glass = if (dark) Color.argb(238, 33, 16, 23) else Color.argb(240, 255, 255, 255)
+    val bubbleOut = if (!dark) accent else if (scheme == "blood") KumarTheme.primary else shade(accent, 0.72f)
+    val bubbleIn = if (dark) KumarTheme.card else Color.rgb(255, 255, 255)
+    val glass = if (dark) KumarTheme.alpha(KumarTheme.surface, 238) else Color.argb(240, 255, 255, 255)
     val hair = if (dark) Color.argb(48, 255, 255, 255) else Color.argb(36, 0, 0, 0)
     val ok = Color.rgb(70, 200, 120)
     val warn = Color.rgb(240, 170, 50)
@@ -222,7 +224,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val handler = Handler(Looper.getMainLooper())
     // Messenger REST, profile loading, media work and key recovery must not block one another.
     // A small bounded pool keeps requests concurrent without creating an unbounded thread per action.
-    private val io = Executors.newFixedThreadPool(4)
+    private val io = ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue<Runnable>(),
+        ThreadPoolExecutor.DiscardPolicy())
     private val wsClient = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -273,7 +276,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         b.setImageResource(when { recording -> R.drawable.ic_stop; hasText -> R.drawable.ic_send; else -> R.drawable.ic_mic })
         val filled = recording || hasText
         b.setColorFilter(if (filled) pal.onAccent else pal.muted)
-        b.background = if (filled) round(if (recording) Color.rgb(225, 29, 72) else pal.accent, 24) else null
+        b.background = if (filled) round(if (recording) KumarTheme.accent else pal.accent, 24) else null
         b.setPadding(dp(11), dp(11), dp(11), dp(11))
         b.contentDescription = when { recording -> "Остановить и отправить"; hasText -> "Отправить сообщение"; else -> "Записать голосовое" }
     }
@@ -877,6 +880,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     fun palette() = pal
+
+    /** Frees the socket, timers and threads when the activity is destroyed. A live call keeps them. */
+    fun dispose() {
+        if (activeCallId != null) return
+        screenVisible = false
+        stopRealtime()
+        stopFallbackRefresh()
+        handler.removeCallbacksAndMessages(null)
+        unregisterCallActionReceiver()
+        io.shutdown()
+    }
+
+    /** No polling while the app is in the background; FCM covers delivery there. */
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (!screenVisible) return
+        if (visibility == View.VISIBLE) {
+            if (fallbackRunnable == null) { loadCurrentScreen(); connectRealtime(); startFallbackRefresh() }
+        } else stopFallbackRefresh()
+    }
 
     /** Back first collapses an active call, then returns from a chat to the conversation list. */
     fun handleBackPressed(): Boolean {
@@ -1941,7 +1964,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val bubble = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(8), dp(12), dp(6))
-                background = round(if (mine) pal.bubbleOut else pal.bubbleIn, 18, if (mine) Color.argb(90, 225, 29, 72) else pal.hair)
+                background = round(if (mine) pal.bubbleOut else pal.bubbleIn, 18, if (mine) KumarTheme.alpha(KumarTheme.accent, 90) else pal.hair)
             }
             if (!mine && activeConversation?.optString("type") in setOf("group", "global")) {
                 if (!sameGroup) {
@@ -1954,12 +1977,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         if (!systemAuthor && authorId != 0L) setOnClickListener { showUserProfile(authorId) }
                     }
                     authorRow.addView(authorLabel)
-                    if (systemAuthor) ObjectAnimator.ofFloat(authorLabel, "alpha", 0.42f, 1f).apply {
-                        duration = 720L
-                        repeatCount = ObjectAnimator.INFINITE
-                        repeatMode = ObjectAnimator.REVERSE
-                        start()
-                    }
+                    // Cancels itself when the row is removed; the old animator ran forever per re-render.
+                    if (systemAuthor) animateMarketPulse(authorLabel, 720L)
                     bubble.addView(authorRow)
                 }
             }
@@ -2133,6 +2152,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val currentLastId = messages.optJSONObject(messages.length() - 1)?.optString("id").orEmpty()
         if (incremental && currentLastId.isNotBlank()) request.put("since_id", currentLastId)
         apiRequest(request) { data, error ->
+            // The reply may arrive after the user opened another chat.
+            if (cid != activeConvId) return@apiRequest
             if (error != null) {
                 if (!silent) toast(error)
                 return@apiRequest
@@ -2188,7 +2209,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun apiRequest(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
+    private fun apiRequest(body: JSONObject, retried: Boolean = false, callback: (JSONObject?, String?) -> Unit) {
         if (!Auth.isLoggedIn(ctx)) {
             handler.post { callback(null, "Сессия отсутствует.\nВойди в аккаунт в настройках приложения.") }
             return
@@ -2259,6 +2280,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 }
                 handler.post { callback(json, null) }
             } catch (e: Exception) {
+                // Reads are safe to repeat once after a transport error; actions are never resent.
+                if (!retried && body.optBoolean("view") && e is java.io.IOException && e !is java.net.UnknownHostException) {
+                    apiRequest(body, true, callback)
+                    return@execute
+                }
                 val message = e.message?.take(900) ?: "Нет связи с сервером."
                 val diagnostic = if (message.contains("HTTP:") || message.contains("Адрес:")) message else {
                     val elapsed = System.currentTimeMillis() - startedAt
@@ -3191,7 +3217,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Рисует аватар с предметами Kumar Market. Профиль и список чатов используют один источник стиля. */
     private fun marketFrameColor(value: String): Int = when (value.lowercase()) {
-        "crimson" -> Color.rgb(225, 29, 72)
+        "crimson" -> KumarTheme.accent
         "gold" -> Color.rgb(245, 196, 81)
         "neon" -> Color.rgb(34, 211, 238)
         else -> try { if (value.startsWith("#")) Color.parseColor(value) else 0 } catch (_: Exception) { 0 }
@@ -3212,6 +3238,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Persistent, attachment-aware pulse so purchased profile effects remain visible while the card is open. */
     private fun animateMarketPulse(view: View, duration: Long = 820L) {
+        if (!KumarTheme.animationsEnabled) return
         val pulse = ObjectAnimator.ofFloat(view, View.ALPHA, 0.58f, 1f).apply {
             this.duration = duration
             repeatMode = android.animation.ValueAnimator.REVERSE
@@ -3268,10 +3295,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 clipToOutline = true
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.panel) }
-                try {
-                    val bytes = Base64.decode(photo!!.optString("data"), Base64.DEFAULT)
-                    setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
-                } catch (_: Exception) { setImageResource(android.R.drawable.sym_def_app_icon) }
+                val avatar = cachedImage(photo!!.optString("data"))
+                if (avatar != null) setImageBitmap(avatar) else setImageResource(android.R.drawable.sym_def_app_icon)
             }
             else -> TextView(ctx).apply {
                 text = fallback
@@ -3337,7 +3362,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val style = user.optJSONObject("market")
             fun styleValue(slot: String) = style?.optJSONObject(slot)?.optString("value").orEmpty()
             val themeColor = when (styleValue("theme")) {
-                "blood" -> Color.rgb(159, 18, 57); "ice" -> Color.rgb(56, 189, 248); "gold" -> Color.rgb(245, 196, 81); else -> 0
+                "blood" -> KumarTheme.primary; "ice" -> Color.rgb(56, 189, 248); "gold" -> Color.rgb(245, 196, 81); else -> 0
             }
             if (themeColor != 0) card.background = round(pal.panel, 20, themeColor)
             val nameColor = styleValue("color").let { c -> try { if (c.startsWith("#")) Color.parseColor(c) else pal.text } catch (_: Exception) { pal.text } }
@@ -3493,17 +3518,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun profilePhoto(photo: JSONObject?): Bitmap? {
-        val encoded = photo?.optString("data").orEmpty()
-        if (encoded.isBlank()) return null
-        return try {
-            val bytes = Base64.decode(encoded, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        } catch (_: Exception) { null }
-    }
+    private fun profilePhoto(photo: JSONObject?): Bitmap? = cachedImage(photo?.optString("data").orEmpty())
 
     private fun profileThemeColor(value: String): Int = when (value.lowercase()) {
-        "blood" -> Color.rgb(159, 18, 57)
+        "blood" -> KumarTheme.primary
         "ice" -> Color.rgb(56, 189, 248)
         "gold" -> Color.rgb(245, 196, 81)
         else -> 0
@@ -4162,7 +4180,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     // ---- media in chat: photos, voice messages, call-back ----
-    private val bitmapCache = HashMap<String, Bitmap?>()
+    /** Decoded images, bounded to an eighth of the heap; rendering no longer re-decodes Base64. */
+    private val bitmapCache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8 / 1024).toInt()) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
+    }
+
+    private fun cachedImage(encoded: String): Bitmap? {
+        if (encoded.isBlank()) return null
+        val key = "img:" + encoded.length + ":" + encoded.hashCode()
+        bitmapCache.get(key)?.let { return it }
+        return try {
+            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { bitmapCache.put(key, it) }
+        } catch (_: Exception) { null }
+    }
     private var voicePlayer: MediaPlayer? = null
     private var introPlayer: MediaPlayer? = null
     private var introFadeRunnable: Runnable? = null
@@ -4195,14 +4226,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             "image" -> {
                 val media = msg.optJSONObject("media") ?: return null
-                val bmp = bitmapCache.getOrPut(id) {
+                val bmp = bitmapCache.get(id) ?: run {
                     try {
                         val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
                         val opts = BitmapFactory.Options().apply { inSampleSize = 1 }
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                         while (bounds.outWidth / opts.inSampleSize > 1000) opts.inSampleSize *= 2
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { bitmapCache.put(id, it) }
                     } catch (_: Exception) { null }
                 } ?: return tv("📷 Фото (не удалось показать)", 13f, if (mine) pal.onAccent else pal.muted)
                 val width = (resources.displayMetrics.widthPixels * 0.6f).toInt()

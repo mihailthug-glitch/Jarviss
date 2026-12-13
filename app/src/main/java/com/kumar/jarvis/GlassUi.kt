@@ -27,13 +27,13 @@ import android.widget.Toast
 
 /** Shared Blood Glass look for dialogs, toasts, switches and fields (replaces the grey system widgets). */
 object Glass {
-    val red = Color.rgb(225, 29, 72)
-    val redDeep = Color.rgb(159, 18, 57)
-    val text = Color.rgb(248, 234, 240)
-    val muted = Color.rgb(176, 146, 160)
-    val rim = Color.argb(190, 125, 22, 42)
-    val panelTop = Color.argb(246, 44, 8, 18)
-    val panelBottom = Color.argb(250, 18, 3, 9)
+    val red: Int get() = KumarTheme.accent
+    val redDeep: Int get() = KumarTheme.primary
+    val text: Int get() = KumarTheme.text
+    val muted: Int get() = KumarTheme.muted
+    val rim: Int get() = KumarTheme.alpha(KumarTheme.divider, 190)
+    val panelTop: Int get() = KumarTheme.alpha(KumarTheme.card, 246)
+    val panelBottom: Int get() = KumarTheme.alpha(KumarTheme.surface, 250)
 
     fun dp(ctx: Context, v: Int) = (v * ctx.resources.displayMetrics.density).toInt()
 
@@ -46,6 +46,7 @@ object Glass {
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     fun pressable(v: View) {
         v.setOnTouchListener { view, e ->
+            if (!KumarTheme.animationsEnabled) return@setOnTouchListener false
             when (e.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.94f).scaleY(0.94f).alpha(0.85f).setDuration(80).start()
                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
@@ -57,6 +58,7 @@ object Glass {
 
     /** Fade and slide up, used when a screen, panel or new message appears. */
     fun appear(v: View, offsetDp: Int = 12, duration: Long = 220) {
+        if (!KumarTheme.animationsEnabled) { v.alpha = 1f; v.translationY = 0f; return }
         v.alpha = 0f
         v.translationY = dp(v.context, offsetDp).toFloat()
         v.animate().alpha(1f).translationY(0f).setDuration(duration)
@@ -67,7 +69,7 @@ object Glass {
     fun styleSwitch(sw: Switch) {
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
         sw.thumbTintList = ColorStateList(states, intArrayOf(Color.WHITE, Color.rgb(170, 125, 134)))
-        sw.trackTintList = ColorStateList(states, intArrayOf(Color.rgb(159, 18, 57), Color.rgb(58, 34, 44)))
+        sw.trackTintList = ColorStateList(states, intArrayOf(KumarTheme.primary, Color.rgb(58, 34, 44)))
     }
 
     fun styleField(et: EditText) {
@@ -76,7 +78,7 @@ object Glass {
         et.setHintTextColor(muted)
         et.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
         et.background = GradientDrawable().apply {
-            setColor(Color.argb(235, 22, 12, 17)); cornerRadius = dp(ctx, 12).toFloat(); setStroke(dp(ctx, 1), Color.argb(130, 159, 18, 57))
+            setColor(KumarTheme.alpha(KumarTheme.surface, 235)); cornerRadius = dp(ctx, 12).toFloat(); setStroke(dp(ctx, 1), KumarTheme.alpha(KumarTheme.primary, 130))
         }
     }
 
@@ -85,7 +87,7 @@ object Glass {
         gravity = Gravity.CENTER
         setTextColor(if (primary) Color.WHITE else muted)
         setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10))
-        background = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(225, 29, 72), redDeep)).apply { cornerRadius = dp(ctx, 16).toFloat() }
+        background = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(KumarTheme.accent, redDeep)).apply { cornerRadius = dp(ctx, 16).toFloat() }
         else GradientDrawable().apply { setColor(Color.argb(60, 255, 255, 255)); cornerRadius = dp(ctx, 16).toFloat() }
         setOnClickListener { click() }
         pressable(this)
@@ -200,7 +202,7 @@ object GlassToast {
                 text = message; textSize = 13.5f; setTextColor(Glass.text); gravity = Gravity.CENTER
                 setPadding(Glass.dp(ctx, 18), Glass.dp(ctx, 11), Glass.dp(ctx, 18), Glass.dp(ctx, 11))
                 background = GradientDrawable().apply {
-                    setColor(Color.argb(238, 34, 6, 14)); cornerRadius = Glass.dp(ctx, 22).toFloat(); setStroke(Glass.dp(ctx, 1), Glass.red)
+                    setColor(KumarTheme.alpha(KumarTheme.card, 238)); cornerRadius = Glass.dp(ctx, 22).toFloat(); setStroke(Glass.dp(ctx, 1), Glass.red)
                 }
                 elevation = Glass.dp(ctx, 8).toFloat()
                 alpha = 0f
