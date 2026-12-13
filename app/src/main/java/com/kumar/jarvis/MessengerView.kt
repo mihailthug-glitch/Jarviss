@@ -151,6 +151,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var keyBootstrapPending = false
     private var messagesHost: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
+    private var pinnedMessageBar: LinearLayout? = null
     private var chatInput: EditText? = null
     private var screenVisible = false
     private var chatsTitleTapCount = 0
@@ -1937,6 +1938,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         messagesHost = host
+        val pinnedBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(13), dp(9), dp(13), dp(9))
+            background = round(pal.glass, 12, pal.hair)
+            visibility = View.GONE
+            setOnClickListener { jumpToPinnedMessage() }
+        }
+        pinnedMessageBar = pinnedBar
+        root.addView(pinnedBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(10); rightMargin = dp(10); topMargin = dp(8)
+        })
         val scroll = ScrollView(ctx).apply { isFillViewport = true; addView(host) }
         messagesScroll = scroll
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -2375,6 +2388,36 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             .setPositiveButton("Закрыть", null).show()
     }
 
+    private fun updatePinnedMessageBar() {
+        val bar = pinnedMessageBar ?: return
+        val pinned = (0 until messages.length()).mapNotNull { messages.optJSONObject(it) }
+            .firstOrNull { it.optBoolean("pinned") && !it.optBoolean("deleted") }
+        bar.removeAllViews()
+        if (pinned == null) { bar.visibility = View.GONE; return }
+        bar.visibility = View.VISIBLE
+        bar.addView(tv("📌", 18f, pal.accent), LinearLayout.LayoutParams(dp(28), dp(28)))
+        val details = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        details.addView(tv("Закреплённое сообщение", 10f, pal.accent, true))
+        val preview = pinned.optString("text").ifBlank {
+            when (pinned.optString("type")) {
+                "image" -> "📷 Фото"
+                "voice" -> "🎙 Голосовое сообщение"
+                "file" -> "📎 Файл"
+                else -> "Открыть сообщение"
+            }
+        }
+        details.addView(tv(preview, 12f, pal.text).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        bar.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(tv("›", 22f, pal.muted))
+        bar.contentDescription = "Перейти к закреплённому сообщению"
+    }
+
+    private fun jumpToPinnedMessage() {
+        val pinned = (0 until messages.length()).mapNotNull { messages.optJSONObject(it) }
+            .firstOrNull { it.optBoolean("pinned") && !it.optBoolean("deleted") } ?: return
+        scrollToMessage(pinned.optString("id"))
+    }
+
     private fun renderMessages() {
         val host = messagesHost ?: return
         // Follow new messages only if the reader is already near the bottom.
@@ -2387,6 +2430,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val ownNew = isNewLast && last != null && MessengerMessageModel.from(resolve(last)).mine
         host.removeAllViews()
         messageViews.clear()
+        updatePinnedMessageBar()
         if (messages.length() == 0) {
             host.addView(tv("Это начало вашей переписки. Напиши первое сообщение 👋", 13f, pal.muted).apply {
                 gravity = Gravity.CENTER
@@ -2504,6 +2548,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
             prevKey = groupKey; prevTs = ts; if (dayKey.isNotEmpty()) prevDay = dayKey
         }
+        updatePinnedMessageBar()
         if (isNewLast) messageViews[lastId]?.let { Glass.appear(it) }
         if (firstRender || nearBottom || ownNew) messagesScroll?.post {
             val target = messagesScroll ?: return@post
