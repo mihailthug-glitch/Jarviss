@@ -843,7 +843,7 @@ class MainActivity : Activity() {
                     GlassDialog.Builder(this).setTitle("Разрешения Android")
                         .setMessage("Запросим доступ к микрофону и уведомлениям. Контакты и дополнительные доступы можно включить отдельно, когда они понадобятся.")
                         .setNegativeButton("Пропустить") { _, _ -> runPermissionWizardStep() }
-                        .setPositiveButton("Запросить") { _, _ -> requestPermissions(missing.toTypedArray(), 13) }
+                        .setPositiveButton("Запросить") { _, _ -> requestPermissions(missing.toTypedArray(), REQUEST_PERMISSION_WIZARD) }
                         .show()
                 } else runPermissionWizardStep()
             }
@@ -987,7 +987,8 @@ class MainActivity : Activity() {
             window.decorView.post { runPermissionWizardStep() }
         } else if (requestCode == REQUEST_MIC_LISTEN_ONCE) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_LISTEN))
+                val listenIntent = Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_LISTEN)
+                if (JarvisService.running) startService(listenIntent) else startForegroundService(listenIntent)
                 log("Микрофон разрешён. Слушаю одну команду…")
             } else log("Микрофон не разрешён. Голосовая команда не запущена.")
         } else if (requestCode == REQUEST_MIC_WAKE_WORD) {
