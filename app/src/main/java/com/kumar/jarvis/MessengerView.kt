@@ -155,6 +155,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var screenVisible = false
     private var chatsTitleTapCount = 0
     private var chatsTitleLastTapAt = 0L
+    private var pendingAdminAvatarPick = false
+    private val snowmanAnimations = mutableSetOf<String>()
+    private var listRefreshStartedAt = 0L
     private val callActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == KumarCallService.ACTION_HANGUP_EVENT && activeCallId != null) {
@@ -1163,13 +1166,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         top.addView(accountAvatar, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(10) })
         renderOwnAvatar(accountAvatar, 36)
         val chatsHeading = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
-        chatsHeading.addView(tv("Чаты", 24f, pal.text, true).apply {
-            setOnClickListener { handleChatsTitleTap() }
-        })
+        chatsHeading.addView(tv("Чаты", 24f, pal.text, true))
+        chatsHeading.isClickable = true
+        chatsHeading.isFocusable = true
+        chatsHeading.setPadding(dp(6), dp(6), dp(6), dp(6))
+        chatsHeading.contentDescription = "Чаты. Пять нажатий открывают панель администратора."
+        chatsHeading.setOnClickListener { handleChatsTitleTap() }
         val festiveTree = ChristmasTreeIconView(ctx).apply {
             contentDescription = "Новогодняя ёлочка"
             setOnClickListener { handleChatsTitleTap() }
         }
+        festiveTree.isClickable = false
         chatsHeading.addView(festiveTree, LinearLayout.LayoutParams(dp(25), dp(29)).apply {
             leftMargin = dp(7)
         })
@@ -1229,8 +1236,34 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(dp(14), dp(8), dp(14), dp(20))
         }
         listHost = host
-        col.addView(ScrollView(ctx).apply { isFillViewport = true; addView(host) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val chatListScroll = ScrollView(ctx).apply {
+            isFillViewport = true
+            addView(host)
+            var downY = 0f
+            var trackingPull = false
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downY = event.y
+                        trackingPull = scrollY == 0
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        if (trackingPull && scrollY == 0 && event.y - downY > dp(92)) {
+                            trackingPull = false
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - listRefreshStartedAt > 1200L) {
+                                listRefreshStartedAt = now
+                                toast("Обновляю чаты…")
+                                loadConversations()
+                            }
+                        }
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> trackingPull = false
+                }
+                false
+            }
+        }
+        col.addView(chatListScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         renderList()
     }
 
@@ -1613,13 +1646,109 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun showAdminPanel(token: String) {
         dialog().setTitle("KUMAR ADMIN")
-            .setItems(arrayOf("Управление Kumar CHAT", "🎄 Новогоднее push-уведомление")) { _, which ->
+            .setItems(arrayOf("Профиль Kumar CHAT", "Сообщение всем", "Бан / мут по username", "🎄 Новогоднее push-уведомление")) { _, which ->
                 when (which) {
-                    0 -> showKumarChatManagement(token)
-                    1 -> confirmChristmasPushAnnouncement(token)
+                    0 -> loadAdminGlobalProfile(token)
+                    1 -> showKumarChatManagement(token)
+                    2 -> showModerationMenu(token)
+                    3 -> confirmChristmasPushAnnouncement(token)
                 }
             }
             .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun loadAdminGlobalProfile(token: String) {
+        apiRequest(JSONObject().put("action", "admin_global_profile").put("admin_token", token)) { data, error ->
+            if (error != null) { toast(error); return@apiRequest }
+            val conv = data?.optJSONObject("conversation") ?: JSONObject()
+            showAdminGlobalProfileEditor(token, conv)
+        }
+    }
+
+    private fun showAdminGlobalProfileEditor(token: String, conv: JSONObject) {
+        val form = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(4))
+        }
+        fun field(hintText: String, value: String, multiline: Boolean = false) = EditText(ctx).apply {
+            hint = hintText
+            setText(value)
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            textSize = 14f
+            inputType = if (multiline) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            if (multiline) { minLines = 3; maxLines = 5 } else setSingleLine()
+            background = round(pal.bg, 12, pal.stroke)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val title = field("Название чата", conv.optString("title"))
+        val description = field("Описание Kumar CHAT", conv.optString("description"), true)
+        form.addView(tv("НАЗВАНИЕ", 10f, pal.muted, true))
+        form.addView(title, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5); bottomMargin = dp(10) })
+        form.addView(tv("ОПИСАНИЕ", 10f, pal.muted, true))
+        form.addView(description, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5); bottomMargin = dp(8) })
+        form.addView(tv("АВАТАРКА", 10f, pal.muted, true))
+        form.addView(tv("📷  ИЗМЕНИТЬ АВАТАРКУ", 12f, pal.accent, true).apply {
+            minHeight = dp(48)
+            gravity = Gravity.CENTER_VERTICAL
+            setOnClickListener {
+                pendingAdminAvatarPick = true
+                try {
+                    (ctx as? Activity)?.startActivityForResult(
+                        Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQUEST_PICK_PROFILE_IMAGE
+                    )
+                } catch (_: Exception) {
+                    pendingAdminAvatarPick = false
+                    toast("Не удалось открыть выбор изображения.")
+                }
+            }
+        })
+        dialog().setTitle("ПРОФИЛЬ KUMAR CHAT").setView(form)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val newTitle = title.text.toString().trim()
+                val newDescription = description.text.toString().trim()
+                if (newTitle.isBlank()) { toast("Название не может быть пустым."); return@setPositiveButton }
+                apiRequest(JSONObject().put("action", "admin_update_global_profile")
+                    .put("admin_token", token).put("title", newTitle).put("description", newDescription)) { _, err ->
+                    if (err != null) toast(err) else {
+                        toast("Профиль Kumar CHAT обновлён.")
+                        loadConversations()
+                    }
+                }
+            }.show()
+    }
+
+    private fun showModerationMenu(token: String) {
+        val actions = arrayOf("Забанить пользователя", "Снять бан", "Мут на 24 часа", "Снять мут")
+        val modes = arrayOf("ban", "unban", "mute", "unmute")
+        dialog().setTitle("МОДЕРАЦИЯ ПО USERNAME")
+            .setItems(actions) { _, which ->
+                val username = EditText(ctx).apply {
+                    hint = "username без @"
+                    setSingleLine()
+                    setTextColor(pal.text)
+                    setHintTextColor(pal.muted)
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                }
+                dialog().setTitle(actions[which]).setView(username)
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Применить") { _, _ ->
+                        val name = username.text.toString().trim().removePrefix("@")
+                        if (name.isBlank()) { toast("Укажи username."); return@setPositiveButton }
+                        val request = JSONObject().put("action", "admin_moderate_user")
+                            .put("admin_token", token).put("username", name).put("mode", modes[which])
+                        if (modes[which] == "mute") request.put("duration_sec", 86400)
+                        apiRequest(request) { data, err ->
+                            if (err != null) {
+                                if (err.contains("сессия", true) || err.contains("админ", true))
+                                    MessengerPrefs.p(ctx).edit().remove("admin_token").apply()
+                                toast(err)
+                            } else toast(data?.optString("msg").orEmpty().ifBlank { "Готово." })
+                        }
+                    }.show()
+            }.setNegativeButton("Закрыть", null).show()
     }
 
     private fun confirmChristmasPushAnnouncement(token: String) {
@@ -3210,12 +3339,63 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 }
             }
             "music_room" -> musicPanel?.refresh()
+            "snowman_hit" -> {
+                val cid = event.optString("conv_id")
+                val messageId = event.optString("msg_id")
+                if (cid == activeConvId && messageId.isNotBlank()) playSnowmanHit(messageId)
+            }
             "invalidate", "read", "typing", "conversation" -> {
                 val cid = event.optString("conv_id")
                 if (activeConvId != null && (cid.isBlank() || cid == activeConvId)) loadMessages(silent = true)
                 else loadConversations()
             }
         }
+    }
+
+    private fun playSnowmanHit(messageId: String) {
+        if (!snowmanAnimations.add(messageId)) return
+        val target = messageViews[messageId]
+        if (target == null) {
+            loadMessages(silent = true)
+            snowmanAnimations.remove(messageId)
+            return
+        }
+        val targetLocation = IntArray(2)
+        val rootLocation = IntArray(2)
+        target.getLocationOnScreen(targetLocation)
+        getLocationOnScreen(rootLocation)
+        val startX = (width / 2f - dp(28)).coerceAtLeast(0f)
+        val startY = dp(8).toFloat()
+        val endX = (targetLocation[0] - rootLocation[0] + target.width / 2f - dp(28))
+            .coerceIn(0f, (width - dp(56)).coerceAtLeast(0).toFloat())
+        val endY = (targetLocation[1] - rootLocation[1] + target.height / 2f - dp(28))
+            .coerceIn(0f, (height - dp(56)).coerceAtLeast(0).toFloat())
+        val snowman = TextView(ctx).apply {
+            text = "⛄"
+            textSize = 42f
+            gravity = Gravity.CENTER
+            elevation = dp(40).toFloat()
+            contentDescription = "Снеговик ударяет по сообщению"
+        }
+        addView(snowman, LayoutParams(dp(56), dp(56), Gravity.TOP or Gravity.START))
+        snowman.translationX = startX
+        snowman.translationY = startY
+        snowman.scaleX = 0.65f
+        snowman.scaleY = 0.65f
+        snowman.animate().translationX(endX).translationY(endY).rotationBy(540f)
+            .scaleX(1.25f).scaleY(1.25f).setDuration(620L)
+            .withEndAction {
+                target.animate().alpha(0.15f).scaleX(0.96f).scaleY(0.96f).setDuration(120L)
+                    .withEndAction {
+                        target.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(120L).start()
+                    }.start()
+                snowman.animate().alpha(0f).scaleX(1.8f).scaleY(1.8f).setDuration(220L)
+                    .withEndAction {
+                        (snowman.parent as? ViewGroup)?.removeView(snowman)
+                        snowmanAnimations.remove(messageId)
+                        loadMessages(silent = true)
+                    }.start()
+            }.start()
     }
 
     private fun scheduleReconnect() {
@@ -3916,7 +4096,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     fun onProfileImagePicked(uri: Uri?) {
-        if (uri == null) return
+        if (uri == null) { pendingAdminAvatarPick = false; return }
+        if (pendingAdminAvatarPick) {
+            pendingAdminAvatarPick = false
+            val token = MessengerPrefs.p(ctx).getString("admin_token", "").orEmpty()
+            if (token.isBlank()) { toast("Админ-сессия истекла. Войди снова."); return }
+            toast("Обновляю аватар Kumar CHAT…")
+            io.execute {
+                val bytes = try { shrinkImage(uri) } catch (_: Exception) { null }
+                if (bytes == null) { handler.post { toast("Не удалось подготовить изображение.") }; return@execute }
+                val payload = JSONObject().put("action", "admin_update_global_profile").put("admin_token", token)
+                    .put("avatar", JSONObject().put("mime", "image/jpeg").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+                apiRequest(payload) { _, err ->
+                    if (err != null) toast(err) else { toast("Аватар Kumar CHAT обновлён."); loadConversations() }
+                }
+            }
+            return
+        }
         toast("Обновляю аватарку…")
         io.execute {
             val bytes = try { shrinkImage(uri) } catch (_: Exception) { null }
@@ -4630,10 +4826,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         body.put("type", type).put("text", text)
         media?.let { body.put("media", it) }
         extra?.invoke(body)
-        apiRequest(body) { _, error ->
+        apiRequest(body) { data, error ->
             if (error != null) showDiagnosticError(error) else {
                 replyTo = null; updateReplyBar()
-                loadMessages(silent = true)
+                if (data?.optBoolean("snowman_triggered") != true) loadMessages(silent = true)
             }
             done(error)
         }
