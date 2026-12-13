@@ -15,7 +15,7 @@ import java.security.MessageDigest
  */
 object MessengerLocalCache {
     private const val DB_NAME = "kumar_messenger_cache.db"
-    private const val DB_VERSION = 1
+    private const val DB_VERSION = 2
 
     private class Helper(context: Context) : SQLiteOpenHelper(
         context.applicationContext, DB_NAME, null, DB_VERSION
@@ -42,7 +42,18 @@ object MessengerLocalCache {
             )
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS cache_state (
+                        account_key TEXT NOT NULL,
+                        conv_id TEXT NOT NULL,
+                        history_complete INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(account_key, conv_id)
+                    )"""
+                )
+            }
+        }
     }
 
     private val lock = Any()
@@ -59,7 +70,7 @@ object MessengerLocalCache {
         val username = Auth.username(context).trim().lowercase()
         val raw = "$server|$username"
         val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
+        return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     fun load(context: Context, accountKey: String, convId: String): JSONArray {
