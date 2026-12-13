@@ -1346,7 +1346,25 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val peer = conv.optJSONObject("peer")
         val name = conv.optString("title", peer?.optString("name") ?: "Чат")
         val last = conv.optJSONObject("last_message")
-        val preview = messagePreview(last)
+        val rawPreview = messagePreview(last)
+        val mineLast = last != null && last.has("status") && !last.isNull("status")
+        val lastStatus = last?.optString("status").orEmpty()
+        val preview = if (mineLast) {
+            val label = when (lastStatus) {
+                "read" -> "Прочитано"
+                "delivered" -> "Доставлено"
+                else -> "Отправлено"
+            }
+            val glyph = when (lastStatus) {
+                "read", "delivered" -> "✓✓"
+                else -> "✓"
+            }
+            glyph + " " + label + " " + relativeAge(last?.optDouble("status_at") ?: last?.optDouble("created") ?: 0.0)
+        } else if (type == "group" && last != null) {
+            val author = last.optJSONObject("author")
+            val authorName = author?.optString("name").orEmpty().ifBlank { author?.optString("nickname").orEmpty() }
+            (if (authorName.isNotBlank()) "$authorName: " else "") + rawPreview
+        } else rawPreview
         val unread = conv.optInt("unread", 0)
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1371,7 +1389,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (conv.optBoolean("online") && type == "dm") titleLine.addView(tv("●", 9f, pal.ok))
         info.addView(titleLine)
         val typingNow = (conv.optJSONArray("typing")?.length() ?: 0) > 0
-        info.addView(tv(if (typingNow) "печатает…" else preview.ifBlank { "Начните общение" }, 12f, if (typingNow) pal.accent else pal.muted).apply {
+        info.addView(tv(if (typingNow) "печатает…" else preview.ifBlank { "Начните общение" }, 12f,
+            if (typingNow) pal.accent else if (mineLast && lastStatus == "read") Color.rgb(100, 181, 246) else pal.muted).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
@@ -2086,6 +2105,35 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }.show()
     }
 
+    private fun showEditGroupDescriptionDialog(convId: String, currentDescription: String) {
+        val input = EditText(ctx).apply {
+            setText(currentDescription)
+            hint = "Описание группы"
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            textSize = sp(14f)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            minLines = 3
+            maxLines = 5
+            filters = arrayOf(android.text.InputFilter.LengthFilter(500))
+        }
+        dialog().setTitle("Описание группы").setMessage("Расскажи участникам, для чего эта группа.")
+            .setView(input)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val description = input.text?.toString()?.trim().orEmpty()
+                apiRequest(JSONObject().put("action", "update_group")
+                    .put("conv_id", convId).put("description", description)) { data, error ->
+                    if (error != null) toast(error) else {
+                        data?.optJSONObject("conversation")?.let { activeConversation = it }
+                        activeConversation?.put("description", description)
+                        loadConversations()
+                        toast("Описание группы обновлено.")
+                    }
+                }
+            }.show()
+    }
+
     private fun showGroupMemberActions(
         convId: String,
         userId: Long,
@@ -2176,6 +2224,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
 
         var groupAvatarEdit: TextView? = null
+        var groupDescriptionEdit: TextView? = null
         if (type == "group") {
             card.addView(tv("✎  Изменить название группы", 12.5f, pal.accent, true).apply {
                 gravity = Gravity.CENTER
@@ -2184,6 +2233,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setOnClickListener { showRenameGroupDialog(convId, title) }
             }, LinearLayout.LayoutParams(-1, -2).apply {
                 topMargin = dp(12)
+                leftMargin = dp(4)
+                rightMargin = dp(4)
+            })
+            groupDescriptionEdit = tv("☰  Изменить описание группы", 12.5f, pal.accent, true).apply {
+                gravity = Gravity.CENTER
+                background = round(pal.panel, 12, pal.hair)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                visibility = View.GONE
+                setOnClickListener { showEditGroupDescriptionDialog(convId, conv.optString("description")) }
+            }
+            card.addView(groupDescriptionEdit, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(7)
                 leftMargin = dp(4)
                 rightMargin = dp(4)
             })
@@ -2296,7 +2357,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 apiRequest(JSONObject().put("view", true).put("section", "members").put("conv_id", convId)) { data, error ->
                     memberLoadError = error
                     memberMyRole = data?.optString("my_role", "member") ?: "member"
-                    groupAvatarEdit?.visibility = if (memberMyRole == "owner" || memberMyRole == "admin") View.VISIBLE else View.GONE
+                    val canManageGroup = memberMyRole == "owner" || memberMyRole == "admin"
+                    groupAvatarEdit?.visibility = if (canManageGroup) View.VISIBLE else View.GONE
+                    groupDescriptionEdit?.visibility = if (canManageGroup) View.VISIBLE else View.GONE
                     memberEntries = if (error == null) { val array = data?.optJSONArray("members") ?: JSONArray(); (0 until array.length()).mapNotNull { array.optJSONObject(it) } } else emptyList()
                     renderMembers()
                 }
@@ -2410,18 +2473,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 bubble.addView(bodyText)
             }
             reactionsViewFor(msg, mine)?.let { bubble.addView(it) }
-            val meta = if (mine) {
-                val status = when (msg.optString("status")) {
-                    "read", "delivered" -> "✓✓"
-                    else -> "✓"
-                }
-                formatTime(msg.optDouble("created")) + "  " + status
-            } else formatTime(msg.optDouble("created"))
+            val messageStatus = msg.optString("status")
+            val statusGlyph = when (messageStatus) {
+                "read", "delivered" -> "✓✓"
+                "sent" -> "✓"
+                else -> ""
+            }
+            val meta = formatTime(msg.optDouble("created")) + if (mine && statusGlyph.isNotBlank()) "  $statusGlyph" else ""
             val metaFull = (if (raw.optString("type") == "e2e") "🔒 " else "") +
                 (if (msg.optBoolean("pinned")) "📌 " else "") +
                 (if (expires > 0.0) "⏱ " else "") + meta +
                 (if (msg.optDouble("edited_ts") > 0.0) " · изменено" else "")
-            bubble.addView(tv(metaFull, 9f, if (mine) Color.argb(200, 255, 255, 255) else pal.muted).apply {
+            val metaColor = if (mine && messageStatus == "read") Color.rgb(100, 181, 246)
+                else if (mine) Color.argb(220, 255, 255, 255) else pal.muted
+            bubble.addView(tv(metaFull, 9f, metaColor).apply {
                 gravity = Gravity.END
                 setPadding(0, dp(3), 0, 0)
             })
@@ -5704,6 +5769,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "declined" -> if (mine) "$icon Собеседник отклонил $kind" else "$icon Ты отклонил $kind"
             "cancelled" -> if (mine) "$icon Отменённый $kind" else "$icon Пропущенный $kind"
             else -> if (mine) "$icon Нет ответа" else "$icon Пропущенный $kind"
+        }
+    }
+
+    private fun relativeAge(seconds: Double): String {
+        if (seconds <= 0.0) return ""
+        val elapsed = ((System.currentTimeMillis() / 1000.0) - seconds).toLong().coerceAtLeast(0L)
+        return when {
+            elapsed < 60L -> "только что"
+            elapsed < 3600L -> "${elapsed / 60L} мин. назад"
+            elapsed < 86400L -> "${elapsed / 3600L} ч. назад"
+            elapsed < 172800L -> "вчера"
+            else -> SimpleDateFormat("d MMM", Locale.getDefault()).format(Date((seconds * 1000).toLong()))
         }
     }
 
