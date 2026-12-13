@@ -64,6 +64,7 @@ object MessengerDataCache {
         val allowed = when (path) {
             "/jarviss/market" -> action in setOf("catalog", "inventory")
             "/jarviss/wallet" -> action == "history"
+            "/jarvis/messenger/music" -> action == "library"
             else -> false
         }
         if (!allowed) return null
