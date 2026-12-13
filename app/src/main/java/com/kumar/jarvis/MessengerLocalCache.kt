@@ -32,6 +32,14 @@ object MessengerLocalCache {
                 )"""
             )
             db.execSQL("CREATE INDEX messages_order ON messages(account_key, conv_id, created)")
+            db.execSQL(
+                """CREATE TABLE cache_state (
+                    account_key TEXT NOT NULL,
+                    conv_id TEXT NOT NULL,
+                    history_complete INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(account_key, conv_id)
+                )"""
+            )
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
@@ -97,9 +105,35 @@ object MessengerLocalCache {
         }
     }
 
+    fun isHistoryComplete(context: Context, accountKey: String, convId: String): Boolean {
+        synchronized(lock) {
+            db(context).readableDatabase.query(
+                "cache_state", arrayOf("history_complete"),
+                "account_key=? AND conv_id=?", arrayOf(accountKey, convId),
+                null, null, null
+            ).use { cursor ->
+                return cursor.moveToFirst() && cursor.getInt(0) == 1
+            }
+        }
+    }
+
+    fun markHistoryComplete(context: Context, accountKey: String, convId: String) {
+        synchronized(lock) {
+            val values = ContentValues().apply {
+                put("account_key", accountKey)
+                put("conv_id", convId)
+                put("history_complete", 1)
+            }
+            db(context).writableDatabase.insertWithOnConflict(
+                "cache_state", null, values, SQLiteDatabase.CONFLICT_REPLACE
+            )
+        }
+    }
+
     fun clearAccount(context: Context, accountKey: String) {
         synchronized(lock) {
             db(context).writableDatabase.delete("messages", "account_key=?", arrayOf(accountKey))
+            db(context).writableDatabase.delete("cache_state", "account_key=?", arrayOf(accountKey))
         }
     }
 }
