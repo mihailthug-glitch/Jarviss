@@ -160,10 +160,18 @@ class MainActivity : Activity() {
     private var openMessengerTab: (() -> Unit)? = null
     companion object {
         private const val DEFAULT_SERVER_URL = "https://kumar-os.duckdns.org"
+        private const val REQUEST_MIC_START = 10
+        private const val REQUEST_GENERAL_PERMISSIONS = 11
+        private const val REQUEST_MIC_TEXT_COMMAND = 12
+        private const val REQUEST_PERMISSION_WIZARD = 13
+        private const val REQUEST_MIC_LISTEN_ONCE = 14
+        private const val REQUEST_MIC_WAKE_WORD = 15
+        private const val REQUEST_RUNTIME_PERMISSION = 16
         private var promptedBuild = 0 // one update prompt per app launch
     }
 
     private var pendingApk: java.io.File? = null
+    private var pendingTextCommandAction: (() -> Unit)? = null
 
     private fun installApk(file: java.io.File) {
         if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
@@ -359,7 +367,8 @@ class MainActivity : Activity() {
             if (text.isEmpty()) return
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 shortToast("Помощнику нужен доступ к микрофону")
-                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 12)
+                pendingTextCommandAction = { send() }
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_TEXT_COMMAND)
                 return
             }
             val command = Intent(this, JarvisService::class.java)
@@ -444,7 +453,7 @@ class MainActivity : Activity() {
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 p.edit().putBoolean("always_listen", false).apply()
                 log("❌ Не включено: сначала разреши доступ к микрофону.")
-                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_WAKE_WORD)
             } else {
                 p.edit().putBoolean("always_listen", enabled).apply()
                 log(if (enabled) "✅ Режим активации словом включён." else "⏸ Режим активации словом выключен.")
@@ -458,7 +467,7 @@ class MainActivity : Activity() {
             val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             if (Build.VERSION.SDK_INT >= 31) perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-            requestPermissions(perms.toTypedArray(), 11)
+            requestPermissions(perms.toTypedArray(), REQUEST_GENERAL_PERMISSIONS)
         }), 8)
         add(setup, button("ОКНА ПОВЕРХ ЭКРАНА: РАЗРЕШИТЬ", action = {
             if (Settings.canDrawOverlays(this)) log("Окна поверх экрана уже разрешены.")
@@ -791,7 +800,7 @@ class MainActivity : Activity() {
     private fun requestRuntimePermission(permission: String, name: String) {
         if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) { log("✅ $name уже разрешён."); return }
         log("⏳ Запрашиваю разрешение: $name…")
-        requestPermissions(arrayOf(permission), 12)
+        requestPermissions(arrayOf(permission), REQUEST_RUNTIME_PERMISSION)
     }
 
     private fun openAccessibilitySettings() {
@@ -925,7 +934,7 @@ class MainActivity : Activity() {
     private fun talkNow() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             log("Нужно разрешение на микрофон.")
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_LISTEN_ONCE)
             return
         }
         val intent = Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_LISTEN)
@@ -939,7 +948,7 @@ class MainActivity : Activity() {
     private fun startKumarOrRequestPermission() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             log("Нужно разрешение на микрофон. После подтверждения Кумар запустится автоматически.")
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 10)
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_START)
             return
         }
         try {
@@ -954,22 +963,47 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 10) {
+        if (requestCode == REQUEST_MIC_START) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 log("Микрофон разрешён. Запускаю Кумара…")
                 startForegroundService(Intent(this, JarvisService::class.java))
             } else {
                 log("Разрешение на микрофон не выдано. Без него голосовое управление не работает.")
             }
-        } else if (requestCode == 11) {
+        } else if (requestCode == REQUEST_GENERAL_PERMISSIONS) {
             val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             log(if (micGranted) "Разрешения проверены. Микрофон доступен." else "Микрофон не разрешён.")
-        } else if (requestCode == 12) {
-            log("Ответ Android получен. Обновляю состояние функций…")
-            refreshDashboard()
-        } else if (requestCode == 13) {
+        } else if (requestCode == REQUEST_MIC_TEXT_COMMAND) {
+            val action = pendingTextCommandAction
+            pendingTextCommandAction = null
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                action?.invoke()
+            } else {
+                log("Микрофон не разрешён. Текстовая команда не отправлена.")
+                refreshDashboard()
+            }
+        } else if (requestCode == REQUEST_PERMISSION_WIZARD) {
             log("Ответ Android получен. Проверяю следующие разрешения…")
             window.decorView.post { runPermissionWizardStep() }
+        } else if (requestCode == REQUEST_MIC_LISTEN_ONCE) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_LISTEN))
+                log("Микрофон разрешён. Слушаю одну команду…")
+            } else log("Микрофон не разрешён. Голосовая команда не запущена.")
+        } else if (requestCode == REQUEST_MIC_WAKE_WORD) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                Brain.prefs(this).edit().putBoolean("always_listen", true).apply()
+                liveSwitches["always_listen"]?.isChecked = true
+                log("Микрофон разрешён. Включаю активацию словом «Кумар».")
+                startKumarOrRequestPermission()
+            } else {
+                Brain.prefs(this).edit().putBoolean("always_listen", false).apply()
+                liveSwitches["always_listen"]?.isChecked = false
+                log("Микрофон не разрешён. Активация словом осталась выключена.")
+            }
+        } else if (requestCode == REQUEST_RUNTIME_PERMISSION) {
+            log("Ответ Android получен. Обновляю состояние функций…")
+            refreshDashboard()
         }
     }
 
