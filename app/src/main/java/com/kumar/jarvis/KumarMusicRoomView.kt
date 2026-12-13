@@ -247,10 +247,27 @@ class KumarMusicRoomView(
     }
 
     private fun loadLibrary() {
-        api(JSONObject().put("action", "library")) { data, error ->
-            if (error != null) { status.text = error; return@api }
+        apiCached(JSONObject().put("action", "library")) { data, error ->
+            if (error != null) { status.text = error; return@apiCached }
             tracks = data?.optJSONArray("tracks") ?: JSONArray()
             renderLibrary()
+        }
+    }
+
+    /** Paint the saved track catalogue immediately, then refresh it from the server. */
+    private fun apiCached(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
+        val key = MessengerDataCache.keyForAction("/jarvis/messenger/music", body)
+        if (key == null) { api(body, callback); return }
+        val account = MessengerLocalCache.accountKey(ctx)
+        io.execute {
+            val cached = try { MessengerDataCache.get(ctx, account, key) } catch (_: Exception) { null }
+            ui.post {
+                if (cached != null && !closed) callback(JSONObject(cached.toString()), null)
+                api(body) { fresh, error ->
+                    if (fresh != null) callback(fresh, null)
+                    else if (cached == null) callback(null, error)
+                }
+            }
         }
     }
 
@@ -519,6 +536,9 @@ class KumarMusicRoomView(
                     (SystemClock.elapsedRealtime() - requestStartedAt).coerceIn(0L, 10_000L))
                 if (code !in 200..299 || !json.optBoolean("ok"))
                     throw IllegalStateException(json.optString("msg").ifBlank { "Ошибка Kumar Music (HTTP $code)." })
+                MessengerDataCache.keyForAction("/jarvis/messenger/music", body)?.let { cacheKey ->
+                    try { MessengerDataCache.put(ctx, MessengerLocalCache.accountKey(ctx), cacheKey, json) } catch (_: Exception) { }
+                }
                 ui.post { if (!closed) callback(json, null) }
             } catch (e: Exception) {
                 ui.post { if (!closed) callback(null, e.message ?: "Нет связи с Kumar Music.") }
