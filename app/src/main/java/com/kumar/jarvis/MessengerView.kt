@@ -2056,20 +2056,27 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val conv = activeConversation ?: return
         val peer = conv.optJSONObject("peer")
         val type = conv.optString("type")
+        val convId = conv.optString("id")
+        val isGroupChat = type == "group" || type == "global"
         val title = conv.optString("title").ifBlank { peer?.optString("name") ?: "Чат" }
         val (kind, detail) = when (type) {
-            "group" -> "Группа · участников: ${conv.optInt("members_count")}" to "ID: ${conv.optString("id")}"
+            "group" -> "Группа · участников: ${conv.optInt("members_count")}" to "ID: $convId"
             "global" -> "Общий чат · участников: ${conv.optInt("members_count")}" to "Все зарегистрированные пользователи Kumar."
             else -> "Личный диалог" to "Kumar ID: ${peer?.optString("kumar_id") ?: "—"}"
         }
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(dp(2), dp(8), dp(2), dp(8))
         }
-        card.addView(conversationAvatarView(conv, title.trim().take(1).uppercase().ifBlank { "K" }, 88, type == "group" || type == "global"),
-            LinearLayout.LayoutParams(dp(88), dp(88)))
-        card.addView(tv(title, 19f, pal.text, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(4)) })
+        val avatar = conversationAvatarView(conv, title.trim().take(1).uppercase().ifBlank { "K" }, 88, isGroupChat)
+        avatar.contentDescription = "Аватар чата"
+        card.addView(avatar, LinearLayout.LayoutParams(dp(88), dp(88)))
+        card.addView(tv(title, 19f, pal.text, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(4))
+            contentDescription = "Название чата"
+        })
         card.addView(tv(kind, 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER })
         card.addView(tv(detail, 12.5f, pal.muted).apply {
             gravity = Gravity.CENTER
@@ -2083,7 +2090,96 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setTextIsSelectable(true)
             })
         }
-        dialog().bottom().setView(card).setPositiveButton("Закрыть", null).show()
+
+        if (isGroupChat) {
+            card.addView(View(ctx).apply { setBackgroundColor(pal.hair) },
+                LinearLayout.LayoutParams(-1, dp(1)).apply {
+                    topMargin = dp(18)
+                    bottomMargin = dp(14)
+                })
+            card.addView(tv("УЧАСТНИКИ", 13f, pal.text, true).apply {
+                gravity = Gravity.START
+                setPadding(dp(12), 0, dp(12), dp(10))
+            })
+            val membersHost = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(4), 0, dp(4), 0)
+            }
+            card.addView(membersHost, LinearLayout.LayoutParams(-1, -2))
+            membersHost.addView(tv("Загружаю участников…", 12f, pal.muted).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(18), dp(12), dp(18))
+            })
+            apiRequest(JSONObject().put("view", true).put("section", "members").put("conv_id", convId)) { data, error ->
+                if (error != null) {
+                    membersHost.removeAllViews()
+                    membersHost.addView(tv("Не удалось загрузить участников: $error", 12f, pal.muted).apply {
+                        setPadding(dp(12), dp(12), dp(12), dp(12))
+                    })
+                    return@apiRequest
+                }
+                val members = data?.optJSONArray("members") ?: JSONArray()
+                membersHost.removeAllViews()
+                if (members.length() == 0) {
+                    membersHost.addView(tv("Участников пока нет.", 12f, pal.muted).apply {
+                        setPadding(dp(12), dp(12), dp(12), dp(12))
+                    })
+                    return@apiRequest
+                }
+                for (index in 0 until members.length()) {
+                    val entry = members.optJSONObject(index) ?: continue
+                    val user = entry.optJSONObject("user") ?: continue
+                    val userId = user.optLong("id", 0L)
+                    val name = user.optString("name").ifBlank {
+                        user.optString("nickname").ifBlank { user.optString("username").ifBlank { "Пользователь" } }
+                    }
+                    val username = user.optString("username").takeIf { it.isNotBlank() }?.let { "@$it" } ?: ""
+                    val role = when (entry.optString("role")) {
+                        "owner" -> "Создатель"
+                        "admin" -> "Администратор"
+                        else -> "Участник"
+                    }
+                    val row = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(9), dp(8), dp(10), dp(8))
+                        background = android.graphics.drawable.RippleDrawable(
+                            android.content.res.ColorStateList.valueOf(KumarTheme.alpha(pal.accent, 38)),
+                            round(Color.TRANSPARENT, 14),
+                            null
+                        )
+                        isClickable = userId != 0L
+                        isFocusable = userId != 0L
+                        contentDescription = "Открыть профиль $name"
+                        if (userId != 0L) setOnClickListener { showUserProfile(userId) }
+                    }
+                    row.addView(marketAvatarView(user, name.trim().take(1).uppercase().ifBlank { "?" }, 42),
+                        LinearLayout.LayoutParams(dp(42), dp(42)))
+                    val labels = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(11), 0, 0, 0)
+                    }
+                    labels.addView(tv(name, 13.5f, pal.text, true).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    val sub = listOf(username, role).filter { it.isNotBlank() }.joinToString(" · ")
+                    labels.addView(tv(sub, 10.5f, pal.muted).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+                    row.addView(tv("›", 22f, pal.muted), LinearLayout.LayoutParams(dp(20), dp(32)))
+                    membersHost.addView(row, LinearLayout.LayoutParams(-1, -2))
+                }
+            }
+        }
+        val scroll = ScrollView(ctx).apply {
+            isFillViewport = false
+            addView(card, ViewGroup.LayoutParams(-1, -2))
+        }
+        dialog().bottom().setTitle("Информация о чате").setView(scroll)
+            .setPositiveButton("Закрыть", null).show()
     }
 
     private fun renderMessages() {
