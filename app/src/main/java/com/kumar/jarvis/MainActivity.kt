@@ -147,7 +147,7 @@ class MainActivity : Activity() {
     }
     private var openMessengerTab: (() -> Unit)? = null
     companion object {
-        private const val DEFAULT_SERVER_URL = "https://kumar-bot.ethiodeploy.app"
+        private const val DEFAULT_SERVER_URL = "https://kumar-os.duckdns.org"
         private var promptedBuild = 0 // one update prompt per app launch
     }
 
