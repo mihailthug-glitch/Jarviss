@@ -389,6 +389,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     }.show()
             }
         } else item("О Kumar CHAT") { showConversationInfo() }
+        item("📌  Закреплённые сообщения") { showPinnedMessages() }
         item("Уведомления чата") { showNotificationSettings() }
         item("Поиск по чату") { showChatSearch() }
         item("Kumar Music") { showMusicRoomForCurrentChat() }
@@ -1944,7 +1945,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(dp(13), dp(9), dp(13), dp(9))
             background = round(pal.glass, 12, pal.hair)
             visibility = View.GONE
-            setOnClickListener { jumpToPinnedMessage() }
+            setOnClickListener { showPinnedMessages() }
         }
         pinnedMessageBar = pinnedBar
         root.addView(pinnedBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -2408,32 +2409,125 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun updatePinnedMessageBar() {
         val bar = pinnedMessageBar ?: return
-        val pinned = (0 until messages.length()).mapNotNull { messages.optJSONObject(it) }
-            .firstOrNull { it.optBoolean("pinned") && !it.optBoolean("deleted") }
+        val pinnedItems = (0 until messages.length()).mapNotNull { messages.optJSONObject(it) }
+            .filter { it.optBoolean("pinned") && !it.optBoolean("deleted") }
         bar.removeAllViews()
-        if (pinned == null) { bar.visibility = View.GONE; return }
+        if (pinnedItems.isEmpty()) { bar.visibility = View.GONE; return }
+        val pinned = pinnedItems.last()
         bar.visibility = View.VISIBLE
         bar.addView(tv("📌", 18f, pal.accent), LinearLayout.LayoutParams(dp(28), dp(28)))
         val details = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        details.addView(tv("Закреплённое сообщение", 10f, pal.accent, true))
-        val preview = pinned.optString("text").ifBlank {
+        details.addView(tv("Закреплённые сообщения · " + pinnedItems.size, 10f, pal.accent, true))
+        val preview = resolve(pinned).optString("text").ifBlank {
             when (pinned.optString("type")) {
                 "image" -> "📷 Фото"
                 "voice" -> "🎙 Голосовое сообщение"
                 "file" -> "📎 Файл"
-                else -> "Открыть сообщение"
+                "poll" -> "📊 Опрос"
+                else -> "Открыть список закреплений"
             }
         }
         details.addView(tv(preview, 12f, pal.text).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         bar.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         bar.addView(tv("›", 22f, pal.muted))
-        bar.contentDescription = "Перейти к закреплённому сообщению"
+        bar.contentDescription = "Открыть историю закреплённых сообщений"
     }
 
-    private fun jumpToPinnedMessage() {
-        val pinned = (0 until messages.length()).mapNotNull { messages.optJSONObject(it) }
-            .firstOrNull { it.optBoolean("pinned") && !it.optBoolean("deleted") } ?: return
-        scrollToMessage(pinned.optString("id"))
+    private fun showPinnedMessages() {
+        val cid = activeConvId ?: return
+        val list = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        val scroll = ScrollView(ctx).apply {
+            isFillViewport = true
+            addView(list)
+        }
+        val dlg = dialog().bottom().setTitle("Закреплённые сообщения")
+            .setView(scroll).setNegativeButton("Закрыть", null).create()
+        list.addView(tv("Загружаю закрепления…", 12f, pal.muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(24), dp(12), dp(24))
+        })
+        dlg.show()
+        apiRequest(JSONObject().put("view", true).put("section", "pinned").put("conv_id", cid)) { data, error ->
+            if (cid != activeConvId || !dlg.isShowing) return@apiRequest
+            list.removeAllViews()
+            if (error != null) {
+                list.addView(tv(error, 12f, pal.warn).apply { setPadding(dp(12), dp(18), dp(12), dp(18)) })
+                return@apiRequest
+            }
+            val items = data?.optJSONArray("messages") ?: JSONArray()
+            if (items.length() == 0) {
+                list.addView(tv("В этом чате пока нет закреплённых сообщений.", 13f, pal.muted).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(28), dp(12), dp(28))
+                })
+                return@apiRequest
+            }
+            list.addView(tv("Всего закреплено: " + items.length(), 10.5f, pal.muted).apply {
+                setPadding(dp(5), dp(2), dp(5), dp(9))
+            })
+            for (i in 0 until items.length()) {
+                val raw = items.optJSONObject(i) ?: continue
+                val msg = resolve(raw)
+                val author = msg.optJSONObject("author")?.optString("name").orEmpty().ifBlank { "Участник" }
+                val preview = when {
+                    msg.optString("type") == "e2e" -> "🔒 Зашифрованное сообщение"
+                    msg.optString("text").isNotBlank() -> msg.optString("text")
+                    msg.optString("type") == "image" -> "📷 Фото"
+                    msg.optString("type") == "voice" -> "🎙 Голосовое сообщение"
+                    msg.optString("type") == "file" -> "📎 " + (msg.optJSONObject("media")?.optString("name") ?: "Файл")
+                    msg.optString("type") == "poll" -> "📊 " + (msg.optJSONObject("poll")?.optString("question") ?: "Опрос")
+                    else -> "Сообщение"
+                }
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(11), dp(10), dp(11))
+                    background = round(pal.panel, 12, pal.hair)
+                    setOnClickListener {
+                        dlg.dismiss()
+                        val id = raw.optString("id")
+                        if (messageViews.containsKey(id)) scrollToMessage(id) else loadMessagesAround(id)
+                    }
+                }
+                row.addView(tv("📌", 19f, pal.accent), LinearLayout.LayoutParams(dp(30), dp(34)))
+                val details = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+                details.addView(tv(author + " · " + formatTime(msg.optDouble("created")), 10.5f, pal.accent, true))
+                details.addView(tv(preview, 13f, pal.text).apply {
+                    maxLines = 3
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                row.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(tv("›", 22f, pal.muted))
+                list.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(7)
+                })
+            }
+        }
+    }
+
+    private fun loadMessagesAround(messageId: String) {
+        val cid = activeConvId ?: return
+        apiRequest(JSONObject().put("view", true).put("section", "messages")
+            .put("conv_id", cid).put("around_id", messageId).put("limit", 60)) { data, error ->
+            if (cid != activeConvId) return@apiRequest
+            if (error != null) { toast(error); return@apiRequest }
+            val next = data?.optJSONArray("messages") ?: JSONArray()
+            val byId = linkedMapOf<String, JSONObject>()
+            for (i in 0 until messages.length()) {
+                messages.optJSONObject(i)?.let { byId[it.optString("id")] = it }
+            }
+            for (i in 0 until next.length()) {
+                next.optJSONObject(i)?.let { byId[it.optString("id")] = it }
+            }
+            messages = JSONArray().apply {
+                byId.values.sortedBy { it.optDouble("created") }.forEach { put(it) }
+            }
+            renderMessages()
+            scrollToMessage(messageId)
+        }
     }
 
     private fun renderMessages() {
@@ -2448,7 +2542,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val ownNew = isNewLast && last != null && MessengerMessageModel.from(resolve(last)).mine
         host.removeAllViews()
         messageViews.clear()
-        updatePinnedMessageBar()
         updatePinnedMessageBar()
         if (messages.length() == 0) {
             host.addView(tv("Это начало вашей переписки. Напиши первое сообщение 👋", 13f, pal.muted).apply {
@@ -2567,7 +2660,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
             prevKey = groupKey; prevTs = ts; if (dayKey.isNotEmpty()) prevDay = dayKey
         }
-        updatePinnedMessageBar()
         updatePinnedMessageBar()
         if (isNewLast) messageViews[lastId]?.let { Glass.appear(it) }
         if (firstRender || nearBottom || ownNew) messagesScroll?.post {
