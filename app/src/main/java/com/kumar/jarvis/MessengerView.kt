@@ -1275,6 +1275,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(dp(14), dp(8), dp(14), dp(20))
         }
         listHost = host
+        lastListRenderSignature = ""
         val chatListScroll = object : ScrollView(ctx) {
             private var downY = 0f
             private var trackingPull = false
@@ -1388,6 +1389,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 append('|').append(conv.optString("id")).append(':').append(conv.optString("title").hashCode())
                 append(':').append(conv.optInt("unread")).append(':').append(conv.optDouble("updated_ts"))
                 append(':').append(conv.optBoolean("favorite")).append(':').append(conv.optBoolean("archived"))
+                append(':').append(isPinned(conv.optString("id")))
+                append(':').append(conv.optJSONObject("avatar")?.optString("data")?.hashCode() ?: 0)
+                append(':').append(conv.optJSONObject("peer")?.optJSONObject("avatar_photo")?.optString("data")?.hashCode() ?: 0)
                 append(':').append(last?.optString("id")).append(':').append(last?.optString("status"))
                 append(':').append(last?.optString("text").hashCode()).append(':').append(conv.optJSONArray("typing")?.length() ?: 0)
             }
@@ -2674,6 +2678,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 append(':').append(msg.optString("text").hashCode()).append(':').append(msg.optDouble("created"))
                 append(':').append(msg.optString("status")).append(':').append(msg.optDouble("status_at"))
                 append(':').append(msg.optDouble("edited_ts")).append(':').append(msg.optBoolean("deleted"))
+                append(':').append(msg.optJSONObject("author")?.optString("name").hashCode())
                 append(':').append(msg.optBoolean("pinned")).append(':').append(msg.optJSONArray("reactions")?.toString()?.hashCode() ?: 0)
                 append(':').append(msg.optDouble("expires_at"))
             }
@@ -4492,6 +4497,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 ownProfileLoaded = ownProfile != null
                 ownAvatarHost?.let { renderOwnAvatar(it, 36) }
                 onOwnProfileUpdated?.invoke()
+                if (data.optBoolean("_cache_offline")) ownProfileLoading = false
                 return@apiRequestCached
             }
             ownProfileLoading = false
