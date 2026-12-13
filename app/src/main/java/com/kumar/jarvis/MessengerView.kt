@@ -2994,6 +2994,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    private fun refreshActiveHistoryFromCache(cid: String, accountKey: String) {
+        if (cid != activeConvId) return
+        io.execute {
+            val cached = MessengerLocalCache.load(ctx, accountKey, cid)
+            handler.post {
+                if (cid == activeConvId) {
+                    messages = cached
+                    lastMessageRenderSignature = ""
+                    renderMessages()
+                }
+            }
+        }
+    }
+
     private fun backfillConversationHistory(cid: String, beforeId: String) {
         if (beforeId.isBlank() || !historyBackfills.add(cid)) return
         val accountKey = MessengerLocalCache.accountKey(ctx)
@@ -3002,25 +3016,27 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 .put("conv_id", cid).put("before_id", cursor).put("limit", 100)) { data, error ->
                 if (error != null) {
                     historyBackfills.remove(cid)
+                    refreshActiveHistoryFromCache(cid, accountKey)
                     return@apiRequest
                 }
                 val page = data?.optJSONArray("messages") ?: JSONArray()
-                if (page.length() == 0) {
-                    MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
-                    historyBackfills.remove(cid)
-                    if (cid == activeConvId) renderMessages()
-                    return@apiRequest
-                }
-                MessengerLocalCache.merge(ctx, accountKey, cid, page)
-                if (cid == activeConvId) messages = mergeMessageArrays(page, messages)
                 val hasMore = data?.optBoolean("has_more") == true
                 val nextCursor = page.optJSONObject(0)?.optString("id").orEmpty()
-                if (hasMore && nextCursor.isNotBlank() && nextCursor != cursor) {
-                    handler.postDelayed({ fetchPage(nextCursor) }, 650L)
-                } else {
-                    MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
-                    historyBackfills.remove(cid)
-                    if (cid == activeConvId) renderMessages()
+                io.execute {
+                    if (page.length() == 0 || !hasMore || nextCursor.isBlank() || nextCursor == cursor) {
+                        if (page.length() > 0) MessengerLocalCache.merge(ctx, accountKey, cid, page)
+                        MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
+                    } else {
+                        MessengerLocalCache.merge(ctx, accountKey, cid, page)
+                    }
+                    handler.post {
+                        if (page.length() == 0 || !hasMore || nextCursor.isBlank() || nextCursor == cursor) {
+                            historyBackfills.remove(cid)
+                            refreshActiveHistoryFromCache(cid, accountKey)
+                        } else {
+                            handler.postDelayed({ fetchPage(nextCursor) }, 420L)
+                        }
+                    }
                 }
             }
         }
@@ -3046,10 +3062,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 typingClear?.let { handler.removeCallbacks(it) }
                 typingClear = Runnable { peerTyping = false; updateHeaderStatus() }.also { handler.postDelayed(it, 5000) }
             }
-            val merged = mergeMessageArrays(messages, next)
-            val changed = merged.toString() != messages.toString()
-            messages = merged
-            MessengerLocalCache.merge(ctx, MessengerLocalCache.accountKey(ctx), cid, next)
+            val existingById = HashMap<String, JSONObject>(messages.length())
+            for (i in 0 until messages.length()) {
+                messages.optJSONObject(i)?.let { existingById[it.optString("id")] = it }
+            }
+            var changed = false
+            for (i in 0 until next.length()) {
+                val incoming = next.optJSONObject(i) ?: continue
+                val id = incoming.optString("id")
+                if (id.isBlank() || existingById[id]?.toString() != incoming.toString()) changed = true
+            }
+            if (changed) messages = mergeMessageArrays(messages, next)
+            io.execute { MessengerLocalCache.merge(ctx, MessengerLocalCache.accountKey(ctx), cid, next) }
             if (changed || !silent) renderMessages()
             if (!incremental) {
                 val hasMore = data?.optBoolean("has_more") == true
