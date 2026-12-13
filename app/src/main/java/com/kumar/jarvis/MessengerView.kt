@@ -2342,6 +2342,24 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     labels.addView(tv(name, 13.5f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
                     labels.addView(tv(listOf(username, role).filter { it.isNotBlank() }.joinToString(" · "), 10.5f, pal.muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
                     row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+                    if (type == "group" && !entry.optBoolean("is_me") && userId != 0L) {
+                        val mutedByMe = entry.optBoolean("muted_by_me")
+                        row.addView(tv(if (mutedByMe) "🔕" else "🔔", 17f, if (mutedByMe) pal.accent else pal.muted).apply {
+                            gravity = Gravity.CENTER
+                            setPadding(dp(7), dp(6), dp(7), dp(6))
+                            contentDescription = if (mutedByMe) "Включить уведомления от $name" else "Отключить уведомления от $name"
+                            setOnClickListener {
+                                apiRequest(JSONObject().put("action", "set_sender_mute")
+                                    .put("conv_id", convId).put("target_id", userId)
+                                    .put("enabled", !mutedByMe)) { _, error ->
+                                    if (error != null) toast(error) else {
+                                        toast(if (mutedByMe) "Уведомления от $name включены." else "Уведомления от $name отключены.")
+                                        reloadMembers?.invoke()
+                                    }
+                                }
+                            }
+                        })
+                    }
                     row.addView(tv("›", 22f, pal.muted), LinearLayout.LayoutParams(dp(20), dp(32)))
                     if (memberMyRole == "owner" || memberMyRole == "admin") {
                         row.addView(tv("⋮", 22f, pal.accent, true).apply {
