@@ -86,7 +86,7 @@ class KumarMusicRoomView(
     }
 
     init {
-        setBackgroundColor(Color.rgb(10, 3, 8))
+        setBackgroundColor(KumarTheme.background)
         buildUi()
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -113,7 +113,7 @@ class KumarMusicRoomView(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(16))
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.rgb(33, 16, 23), Color.rgb(16, 10, 13))).apply {
+                intArrayOf(KumarTheme.surface, KumarTheme.background)).apply {
                 cornerRadius = dp(22).toFloat()
                 setStroke(dp(1), Color.rgb(130, 20, 44))
             }
@@ -127,7 +127,7 @@ class KumarMusicRoomView(
         root.addView(header)
         status.text = "Создаю музыкальную комнату…"
         status.textSize = 11f
-        status.setTextColor(Color.rgb(176, 146, 160))
+        status.setTextColor(KumarTheme.muted)
         root.addView(status)
         current.text = "Выбери трек из библиотеки"
         current.textSize = 15f
@@ -179,7 +179,7 @@ class KumarMusicRoomView(
         }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         controls.addView(button("↗ ФРАГМЕНТ") { shareFragment() }, LinearLayout.LayoutParams(-2, dp(42)).apply { leftMargin = dp(8) })
         root.addView(controls)
-        root.addView(label("ЧАТ КОМНАТЫ", 10f, Color.rgb(225, 29, 72), true).apply { setPadding(0, dp(12), 0, dp(6)) })
+        root.addView(label("ЧАТ КОМНАТЫ", 10f, KumarTheme.accent, true).apply { setPadding(0, dp(12), 0, dp(6)) })
         chatHost.orientation = LinearLayout.VERTICAL
         root.addView(ScrollView(ctx).apply { isNestedScrollingEnabled = true; addView(chatHost) },
             LinearLayout.LayoutParams(-1, dp(100)))
@@ -193,10 +193,10 @@ class KumarMusicRoomView(
         linkRow.addView(linkInput, LinearLayout.LayoutParams(0, dp(44), 1f))
         linkRow.addView(button("＋") { sendMusicLink() })
         root.addView(linkRow)
-        root.addView(label("ОЧЕРЕДЬ", 10f, Color.rgb(225, 29, 72), true).apply { setPadding(0, dp(12), 0, dp(6)) })
+        root.addView(label("ОЧЕРЕДЬ", 10f, KumarTheme.accent, true).apply { setPadding(0, dp(12), 0, dp(6)) })
         queueHost.orientation = LinearLayout.VERTICAL
         root.addView(queueHost, LinearLayout.LayoutParams(-1, -2))
-        root.addView(label("БИБЛИОТЕКА ТРЕКОВ", 10f, Color.rgb(225, 29, 72), true).apply { setPadding(0, dp(12), 0, dp(6)) })
+        root.addView(label("БИБЛИОТЕКА ТРЕКОВ", 10f, KumarTheme.accent, true).apply { setPadding(0, dp(12), 0, dp(6)) })
         libraryHost.orientation = LinearLayout.VERTICAL
         root.addView(libraryHost, LinearLayout.LayoutParams(-1, -2))
     }
@@ -534,7 +534,7 @@ class KumarMusicRoomView(
         setTextColor(Color.WHITE); setPadding(dp(14), dp(10), dp(14), dp(10))
         background = GradientDrawable().apply {
             setColor(Color.argb(40, 255, 255, 255)); cornerRadius = dp(12).toFloat()
-            setStroke(dp(1), Color.argb(90, 159, 18, 57))
+            setStroke(dp(1), KumarTheme.alpha(KumarTheme.primary, 90))
         }
         setOnClickListener { action() }
         Glass.pressable(this)

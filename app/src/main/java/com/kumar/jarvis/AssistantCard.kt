@@ -57,10 +57,10 @@ object AssistantCard {
     }
 
     private fun color(m: Mode) = when (m) {
-        Mode.LISTENING -> Color.rgb(111, 226, 244)
+        Mode.LISTENING -> KumarTheme.accent
         Mode.THINKING, Mode.WORKING -> Color.rgb(255, 190, 70)
         Mode.SPEAKING -> Color.rgb(90, 225, 150)
-        Mode.DONE -> Color.rgb(151, 166, 188)
+        Mode.DONE -> KumarTheme.muted
         Mode.ERROR -> Color.rgb(255, 100, 100)
     }
 
@@ -78,23 +78,23 @@ object AssistantCard {
                 setPadding(dp(18), dp(14), dp(18), dp(16))
                 background = GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(Color.rgb(16, 22, 34), Color.rgb(27, 37, 55))
+                    intArrayOf(KumarTheme.surface, KumarTheme.card)
                 ).apply {
                     cornerRadius = dp(24).toFloat()
-                    setStroke(dp(1), Color.rgb(65, 86, 113))
+                    setStroke(dp(1), KumarTheme.divider)
                 }
                 alpha = 0f
                 translationY = dp(40).toFloat()
             }
             val top = LinearLayout(app).apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
             val title = TextView(app).apply {
-                text = "◆ КУМАР"; textSize = 11f; setTextColor(Color.rgb(111, 226, 244)); setTypeface(null, Typeface.BOLD)
+                text = "◆ КУМАР"; textSize = 11f; setTextColor(KumarTheme.accent); setTypeface(null, Typeface.BOLD)
             }
             val status = TextView(app).apply {
                 text = ""; textSize = 12f; setTypeface(null, Typeface.BOLD); setPadding(dp(10), 0, 0, 0)
             }
             val close = TextView(app).apply {
-                text = "✕"; textSize = 16f; setTextColor(Color.rgb(151, 166, 188)); setPadding(dp(12), dp(4), 0, dp(4))
+                text = "✕"; textSize = 16f; setTextColor(KumarTheme.muted); setPadding(dp(12), dp(4), 0, dp(4))
                 setOnClickListener {
                     // Explicitly closing the assistant card means "stop talking and cancel this turn".
                     try {
@@ -112,7 +112,7 @@ object AssistantCard {
             val list = ArrayList<View>()
             repeat(7) {
                 val v = View(app).apply {
-                    background = GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setColor(Color.rgb(111, 226, 244)) }
+                    background = GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setColor(KumarTheme.accent) }
                     scaleY = 0.2f
                 }
                 eq.addView(v, LinearLayout.LayoutParams(dp(5), dp(30)).apply { leftMargin = dp(3); rightMargin = dp(3) })
@@ -121,10 +121,10 @@ object AssistantCard {
             card.addView(eq, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
 
             val user = TextView(app).apply {
-                textSize = 14f; setTextColor(Color.rgb(151, 166, 188)); setTypeface(null, Typeface.ITALIC); visibility = View.GONE
+                textSize = 14f; setTextColor(KumarTheme.muted); setTypeface(null, Typeface.ITALIC); visibility = View.GONE
             }
             val action = TextView(app).apply {
-                textSize = 13f; setTextColor(Color.rgb(111, 226, 244)); visibility = View.GONE; maxLines = 4
+                textSize = 13f; setTextColor(KumarTheme.accent); visibility = View.GONE; maxLines = 4
             }
             val answer = TextView(app).apply {
                 textSize = 17f; setTextColor(Color.WHITE); visibility = View.GONE; maxLines = 8
@@ -203,7 +203,7 @@ object AssistantCard {
     }
 
     /** Новая сессия: чистим окно и показываем «Слушаю». */
-    fun listening(ctx: Context) { Hud.state("СЛУШАЮ", Color.rgb(111, 226, 244)); Hud.heard(""); Hud.answer(""); listeningCard(ctx) }
+    fun listening(ctx: Context) { Hud.state("СЛУШАЮ", KumarTheme.accent); Hud.heard(""); Hud.answer(""); listeningCard(ctx) }
     /** Окно не создаём, пока нет команды: оно появляется только когда Кумар думает/выполняет/отвечает. Уже открытое окно просто переводим в «Слушаю». */
     private fun listeningCard(ctx: Context) = main.post {
         if (root == null) return@post

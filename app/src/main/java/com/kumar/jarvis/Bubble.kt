@@ -39,7 +39,7 @@ object Bubble {
     private fun tint(s: State) = when (s) {
         State.IDLE -> Color.rgb(120, 130, 146)
         State.ARMED -> Color.rgb(80, 220, 140)
-        State.LISTENING -> Color.rgb(111, 226, 244)
+        State.LISTENING -> KumarTheme.accent
         State.THINKING -> Color.rgb(255, 190, 70)
         State.SPEAKING -> Color.rgb(90, 225, 150)
         State.ERROR -> Color.rgb(255, 100, 100)
@@ -165,7 +165,7 @@ object Bubble {
         c.alpha = if (state == State.IDLE) 0.8f else 1f
         c.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.rgb(20, 27, 40))
+            setColor(KumarTheme.surface)
             setStroke(dp(2), t)
         }
         (r.background as? GradientDrawable)?.setStroke(dp(3), t)

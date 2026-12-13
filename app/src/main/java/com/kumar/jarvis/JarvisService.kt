@@ -47,6 +47,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_STOP = "com.kumar.jarvis.STOP"
         const val ACTION_LISTEN = "com.kumar.jarvis.LISTEN"
         const val ACTION_CANCEL = "com.kumar.jarvis.CANCEL"
+        /** A command typed in the app; handled exactly like a recognized voice command. */
+        const val ACTION_COMMAND = "com.kumar.jarvis.COMMAND"
+        const val EXTRA_TEXT = "text"
         @Volatile var running = false
     }
 
@@ -734,6 +737,26 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             cancelAll()
             return START_STICKY
         }
+        if (intent?.action == ACTION_COMMAND) {
+            val typed = intent.getStringExtra(EXTRA_TEXT).orEmpty().trim().take(500)
+            if (!running && !startKumar()) return START_NOT_STICKY
+            if (typed.isBlank()) return START_STICKY
+            // Drop a recognition session in progress so it cannot replace the typed command.
+            main.removeCallbacks(retryListening)
+            retryPending = false
+            awaiting = false
+            wakeCommandPending = false
+            stopBarge()
+            stopWakeWordDetection()
+            rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
+            listening = false
+            Bus.log("Команда: $typed")
+            AssistantCard.user(this, typed)
+            AssistantCard.thinking(this)
+            Bubble.setState(Bubble.State.THINKING)
+            process(typed, typed = true)
+            return START_STICKY
+        }
         if (intent?.action == ACTION_LISTEN) {
             if (!running && !startKumar()) return START_NOT_STICKY
             wakeCommandPending = true
@@ -1066,7 +1089,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         process(command)
     }
 
-    private fun process(fullCommand: String) {
+    /** [typed] commands never reopen the microphone for a follow-up. */
+    private fun process(fullCommand: String, typed: Boolean = false) {
         // A newly accepted command supersedes both the previous model request and its audio.
         val generation = ++taskGeneration
         stopSpeechOutput()
@@ -1248,8 +1272,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (generation == taskGeneration) {
                     busy = false
                     // После команды слушаем дальше без слова «Кумар» (кроме «стоп» и пустого ответа при ошибке).
-                    autoFollow = !asked && !stoppedByUser
-                    followUp = asked || autoFollow
+                    autoFollow = !typed && !asked && !stoppedByUser
+                    followUp = !typed && (asked || autoFollow)
                     main.post {
                         if (generation != taskGeneration) return@post
                         if (!speaking) {

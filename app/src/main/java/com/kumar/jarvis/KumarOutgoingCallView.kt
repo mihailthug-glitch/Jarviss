@@ -31,12 +31,12 @@ class KumarOutgoingCallView(
     private val onCamera: (Boolean) -> Unit,
     private val onSpeaker: () -> String
 ) : FrameLayout(context) {
-    private val red = Color.rgb(225, 29, 72)
-    private val glass = Color.argb(235, 33, 16, 23)
-    private val dimRed = Color.rgb(41, 25, 35)
-    private val textColor = Color.rgb(248, 234, 240)
-    private val muted = Color.rgb(176, 146, 160)
-    private val rim = Color.rgb(159, 18, 57)
+    private val red = KumarTheme.accent
+    private val glass = KumarTheme.alpha(KumarTheme.surface, 235)
+    private val dimRed = KumarTheme.card
+    private val textColor = KumarTheme.text
+    private val muted = KumarTheme.muted
+    private val rim = KumarTheme.primary
 
     /** Choices made on this screen before the media session exists; the controller applies them afterwards. */
     var micOn = true
@@ -63,7 +63,7 @@ class KumarOutgoingCallView(
         isClickable = true // swallow touches so nothing underneath reacts during the call
         background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.rgb(33, 16, 23), Color.rgb(16, 10, 13), Color.rgb(16, 10, 13))
+            intArrayOf(KumarTheme.surface, KumarTheme.background, KumarTheme.background)
         )
 
         val column = LinearLayout(context).apply {
@@ -83,7 +83,7 @@ class KumarOutgoingCallView(
                 gradientType = GradientDrawable.RADIAL_GRADIENT
                 gradientRadius = dp(150).toFloat()
                 setGradientCenter(0.5f, 0.5f)
-                colors = intArrayOf(Color.argb(110, 159, 18, 57), Color.TRANSPARENT)
+                colors = intArrayOf(KumarTheme.alpha(KumarTheme.primary, 110), Color.TRANSPARENT)
             }
         }
         avatarBox.addView(glow, FrameLayout.LayoutParams(dp(300), dp(300), Gravity.CENTER))
@@ -119,7 +119,7 @@ class KumarOutgoingCallView(
             setTextColor(textColor)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.rgb(41, 25, 35))
+                setColor(KumarTheme.card)
                 setStroke(dp(3), red)
             }
         }
@@ -139,7 +139,7 @@ class KumarOutgoingCallView(
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(14), dp(10), dp(12))
             background = GradientDrawable().apply {
-                setColor(Color.argb(190, 37, 7, 16))
+                setColor(KumarTheme.alpha(KumarTheme.card, 190))
                 cornerRadius = dp(26).toFloat()
                 setStroke(dp(1), rim)
             }

@@ -33,10 +33,10 @@ class KumarCallScreen(
     private val onDiagnostics: () -> String,
     private val onHangup: () -> Unit
 ) : FrameLayout(context) {
-    private val red = Color.rgb(225, 29, 72)
-    private val glass = Color.argb(235, 33, 16, 23)
-    private val textColor = Color.rgb(248, 234, 240)
-    private val muted = Color.rgb(176, 146, 160)
+    private val red = KumarTheme.accent
+    private val glass = KumarTheme.alpha(KumarTheme.surface, 235)
+    private val textColor = KumarTheme.text
+    private val muted = KumarTheme.muted
     private val remoteRenderer = SurfaceViewRenderer(context)
     private val participantGrid = KumarCallParticipantGrid(context, eglContext)
     private val participantTracks = linkedMapOf<Int, Pair<String, VideoTrack?>>()
@@ -91,7 +91,7 @@ class KumarCallScreen(
     private var localTrack: VideoTrack? = null
 
     init {
-        setBackgroundColor(Color.rgb(10, 2, 6))
+        setBackgroundColor(KumarTheme.background)
         remoteRenderer.init(eglContext, object : RendererCommon.RendererEvents {
             override fun onFirstFrameRendered() { post { remotePlaceholder.visibility = View.GONE } }
             override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
@@ -109,7 +109,7 @@ class KumarCallScreen(
         val scrim = View(context).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(190, 8, 1, 5), Color.TRANSPARENT, Color.argb(210, 8, 1, 5))
+                intArrayOf(KumarTheme.alpha(KumarTheme.background, 190), Color.TRANSPARENT, KumarTheme.alpha(KumarTheme.background, 210))
             )
         }
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -121,7 +121,7 @@ class KumarCallScreen(
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(18), dp(18), dp(12))
-            background = shape(glass, dp(22), Color.rgb(159, 18, 57))
+            background = shape(glass, dp(22), KumarTheme.primary)
         }
         top.addView(label("KUMAR // SECURE CALL", 11f, red, true))
         status = label("СОЕДИНЕНИЕ...", 13f, textColor, true)
@@ -141,7 +141,7 @@ class KumarCallScreen(
         // the local picture-in-picture to appear above the remote video on Android.
         localRenderer.setZOrderMediaOverlay(true)
         localRenderer.setMirror(true)
-        localFrame.background = shape(Color.rgb(33, 16, 23), dp(16), red)
+        localFrame.background = shape(KumarTheme.surface, dp(16), red)
         localFrame.clipToOutline = true
         localFrame.clipChildren = true
         localFrame.clipToPadding = true
@@ -189,7 +189,7 @@ class KumarCallScreen(
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = shape(Color.argb(218, 37, 7, 16), dp(22), Color.rgb(159, 18, 57))
+            background = shape(KumarTheme.alpha(KumarTheme.card, 218), dp(22), KumarTheme.primary)
         }
         val primaryRow = LinearLayout(context).apply {
             gravity = Gravity.CENTER
@@ -222,7 +222,7 @@ class KumarCallScreen(
         adaptiveButton = control("AUTO\nСЕТЬ ВКЛ", "Автоадаптация качества", false) {
             val enabled = onAdaptiveVideo()
             adaptiveButton.text = if (enabled) "AUTO\nСЕТЬ ВКЛ" else "AUTO\nСЕТЬ ВЫКЛ"
-            adaptiveButton.background = shape(if (enabled) glass else Color.rgb(41, 25, 35), dp(14), red)
+            adaptiveButton.background = shape(if (enabled) glass else KumarTheme.card, dp(14), red)
         }
         secondaryRow.addView(adaptiveButton, weightLp())
         val controlsPanel = LinearLayout(context).apply {
@@ -252,7 +252,7 @@ class KumarCallScreen(
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
-            background = shape(Color.rgb(225, 29, 72), dp(16), Color.rgb(255, 80, 105))
+            background = shape(KumarTheme.accent, dp(16), Color.rgb(255, 80, 105))
             setPadding(dp(18), dp(12), dp(18), dp(12))
             setOnClickListener { onHangup() }
         }
@@ -371,7 +371,7 @@ class KumarCallScreen(
         cameraOn = enabled
         cameraButton.text = cameraText(enabled)
         cameraButton.contentDescription = if (enabled) "Выключить камеру" else "Включить камеру"
-        cameraButton.background = shape(if (enabled) glass else Color.rgb(41, 25, 35), dp(14), red)
+        cameraButton.background = shape(if (enabled) glass else KumarTheme.card, dp(14), red)
         localFrame.visibility = if (enabled) View.VISIBLE else View.GONE
     }
     fun attachRemote(track: VideoTrack?) {

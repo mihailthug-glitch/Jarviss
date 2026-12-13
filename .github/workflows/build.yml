@@ -30,6 +30,17 @@ jobs:
         run: gradle :app:testDebugUnitTest --no-daemon
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --no-daemon
+      - name: Android lint (report only)
+        run: gradle :app:lintDebug --no-daemon || { cat app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt; exit 1; }
+        continue-on-error: true
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarviss-lint-report
+          path: app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:

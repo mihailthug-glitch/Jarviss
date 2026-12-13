@@ -23,10 +23,10 @@ class KumarIncomingCallView(
     private val onAccept: () -> Unit,
     private val onDecline: () -> Unit
 ) : FrameLayout(context) {
-    private val red = Color.rgb(225, 29, 72)
+    private val red = KumarTheme.accent
     private val green = Color.rgb(36, 176, 88)
-    private val textColor = Color.rgb(248, 234, 240)
-    private val muted = Color.rgb(176, 146, 160)
+    private val textColor = KumarTheme.text
+    private val muted = KumarTheme.muted
     private val ui = Handler(Looper.getMainLooper())
     private val status: TextView
     private val rings = mutableListOf<ValueAnimator>()
@@ -44,7 +44,7 @@ class KumarIncomingCallView(
     init {
         isClickable = true
         background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.rgb(33, 16, 23), Color.rgb(16, 10, 13), Color.rgb(16, 10, 13)))
+            intArrayOf(KumarTheme.surface, KumarTheme.background, KumarTheme.background))
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -60,7 +60,7 @@ class KumarIncomingCallView(
                 gradientType = GradientDrawable.RADIAL_GRADIENT
                 gradientRadius = dp(150).toFloat()
                 setGradientCenter(0.5f, 0.5f)
-                colors = intArrayOf(Color.argb(110, 159, 18, 57), Color.TRANSPARENT)
+                colors = intArrayOf(KumarTheme.alpha(KumarTheme.primary, 110), Color.TRANSPARENT)
             }
         }, FrameLayout.LayoutParams(dp(300), dp(300), Gravity.CENTER))
         repeat(3) { i ->
@@ -80,7 +80,7 @@ class KumarIncomingCallView(
         box.addView(TextView(context).apply {
             text = peerName.trim().take(1).ifBlank { "K" }.uppercase()
             gravity = Gravity.CENTER; textSize = 52f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textColor)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(41, 25, 35)); setStroke(dp(3), red) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(KumarTheme.card); setStroke(dp(3), red) }
         }, FrameLayout.LayoutParams(dp(132), dp(132), Gravity.CENTER))
         column.addView(box, LinearLayout.LayoutParams(dp(300), dp(300)))
         column.addView(label(peerName.ifBlank { "Kumar" }, 28f, Color.WHITE).apply { maxLines = 2 })

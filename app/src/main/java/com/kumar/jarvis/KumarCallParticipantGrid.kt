@@ -36,7 +36,7 @@ internal class KumarCallParticipantGrid(
         rowCount = 1
         alignmentMode = ALIGN_BOUNDS
         useDefaultMargins = false
-        setBackgroundColor(Color.rgb(10, 2, 6))
+        setBackgroundColor(KumarTheme.background)
     }
 
     fun setParticipants(participants: Map<Int, Pair<String, VideoTrack?>>) {

@@ -19,6 +19,7 @@ import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.util.LruCache
 import android.animation.ObjectAnimator
 import android.view.animation.AccelerateDecelerateInterpolator
 import com.google.zxing.BarcodeFormat
@@ -67,36 +68,38 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import org.webrtc.PeerConnection
 import org.webrtc.IceCandidate
 import org.webrtc.SessionDescription
 
 class MPalette(val dark: Boolean, scheme: String = "blood") {
-    val bg = if (dark) Color.rgb(16, 10, 13) else Color.rgb(246, 243, 246)
-    val panel = if (dark) Color.rgb(33, 16, 23) else Color.rgb(255, 255, 255)
+    val bg = if (dark) KumarTheme.background else Color.rgb(246, 243, 246)
+    val panel = if (dark) KumarTheme.surface else Color.rgb(255, 255, 255)
     val stroke = when (scheme) {
         "ocean" -> Color.rgb(35, 115, 190)
         "violet" -> Color.rgb(135, 75, 190)
         "emerald" -> Color.rgb(35, 145, 105)
-        else -> Color.argb(130, 159, 18, 57)
+        else -> KumarTheme.alpha(KumarTheme.primary, 130)
     }
-    val text = if (dark) Color.rgb(248, 234, 240) else Color.rgb(30, 24, 30)
-    val muted = if (dark) Color.rgb(176, 146, 160) else Color.rgb(105, 94, 105)
+    val text = if (dark) KumarTheme.text else Color.rgb(30, 24, 30)
+    val muted = if (dark) KumarTheme.muted else Color.rgb(105, 94, 105)
     val accent = when (scheme) {
         "ocean" -> Color.rgb(25, 125, 215)
         "violet" -> Color.rgb(145, 75, 210)
         "emerald" -> Color.rgb(20, 150, 105)
-        else -> Color.rgb(225, 29, 72)
+        else -> KumarTheme.accent
     }
     val onAccent = Color.WHITE
     private fun shade(c: Int, f: Float) = Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
     /** Quieter bubble colours: red stays an accent, not the colour of the whole chat. */
-    val bubbleOut = if (!dark) accent else if (scheme == "blood") Color.rgb(159, 18, 57) else shade(accent, 0.72f)
-    val bubbleIn = if (dark) Color.rgb(41, 25, 35) else Color.rgb(255, 255, 255)
-    val glass = if (dark) Color.argb(238, 33, 16, 23) else Color.argb(240, 255, 255, 255)
+    val bubbleOut = if (!dark) accent else if (scheme == "blood") KumarTheme.primary else shade(accent, 0.72f)
+    val bubbleIn = if (dark) KumarTheme.card else Color.rgb(255, 255, 255)
+    val glass = if (dark) KumarTheme.alpha(KumarTheme.surface, 238) else Color.argb(240, 255, 255, 255)
     val hair = if (dark) Color.argb(48, 255, 255, 255) else Color.argb(36, 0, 0, 0)
+    val cardFill = if (dark) KumarTheme.card else Color.rgb(255, 255, 255)
     val ok = Color.rgb(70, 200, 120)
     val warn = Color.rgb(240, 170, 50)
 }
@@ -222,7 +225,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val handler = Handler(Looper.getMainLooper())
     // Messenger REST, profile loading, media work and key recovery must not block one another.
     // A small bounded pool keeps requests concurrent without creating an unbounded thread per action.
-    private val io = Executors.newFixedThreadPool(4)
+    private val io = ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue<Runnable>(),
+        ThreadPoolExecutor.DiscardPolicy())
     private val wsClient = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -245,6 +249,25 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         cornerRadius = dp(r).toFloat()
         if (stroke != null) setStroke(dp(1), stroke)
     }
+    private fun accentGradient(r: Int) = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(pal.accent, pal.bubbleOut)).apply {
+        cornerRadius = dp(r).toFloat()
+    }
+
+    /** Message bubble with a tighter corner on the sender's side. */
+    private fun bubbleShape(mine: Boolean, grouped: Boolean) = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        if (mine) intArrayOf(pal.bubbleOut, shadeColor(pal.bubbleOut, 0.82f)) else intArrayOf(pal.bubbleIn, pal.bubbleIn)
+    ).apply {
+        val big = dp(20).toFloat()
+        val small = dp(6).toFloat()
+        val top = if (grouped) small else big
+        cornerRadii = if (mine) floatArrayOf(big, big, top, top, small, small, big, big)
+            else floatArrayOf(top, top, big, big, big, big, small, small)
+        if (!mine) setStroke(dp(1), pal.hair)
+    }
+
+    private fun shadeColor(c: Int, f: Float) = Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
+
     private fun tv(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
         text = s
         textSize = sp(size)
@@ -273,7 +296,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         b.setImageResource(when { recording -> R.drawable.ic_stop; hasText -> R.drawable.ic_send; else -> R.drawable.ic_mic })
         val filled = recording || hasText
         b.setColorFilter(if (filled) pal.onAccent else pal.muted)
-        b.background = if (filled) round(if (recording) Color.rgb(225, 29, 72) else pal.accent, 24) else null
+        b.background = if (filled) round(if (recording) KumarTheme.accent else pal.accent, 24) else null
         b.setPadding(dp(11), dp(11), dp(11), dp(11))
         b.contentDescription = when { recording -> "Остановить и отправить"; hasText -> "Отправить сообщение"; else -> "Записать голосовое" }
     }
@@ -878,6 +901,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     fun palette() = pal
 
+    /** Frees the socket, timers and threads when the activity is destroyed. A live call keeps them. */
+    fun dispose() {
+        if (activeCallId != null) return
+        screenVisible = false
+        stopRealtime()
+        stopFallbackRefresh()
+        handler.removeCallbacksAndMessages(null)
+        unregisterCallActionReceiver()
+        io.shutdown()
+    }
+
+    /** No polling while the app is in the background; FCM covers delivery there. */
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (!screenVisible) return
+        if (visibility == View.VISIBLE) {
+            if (fallbackRunnable == null) { loadCurrentScreen(); connectRealtime(); startFallbackRefresh() }
+        } else stopFallbackRefresh()
+    }
+
     /** Back first collapses an active call, then returns from a chat to the conversation list. */
     fun handleBackPressed(): Boolean {
         if (peerProfileOverlay != null) { closeUserProfile(); return true }
@@ -1168,7 +1211,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val on = key == filter
             val chip = tv(name, 13f, if (on) pal.onAccent else pal.text, on).apply {
                 setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = if (on) round(pal.accent, 18) else null
+                background = if (on) accentGradient(18) else round(pal.cardFill, 18, pal.hair)
                 setTextColor(if (on) pal.onAccent else pal.muted)
                 setOnClickListener {
                     val wasArchived = filter == "archived"
@@ -1250,7 +1293,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
             host.addView(card)
         } else {
-            for (conv in visible) host.addView(conversationRow(conv), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(2) })
+            for (conv in visible) host.addView(conversationRow(conv), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         }
         if (searching && messageHits.isNotEmpty()) {
             host.addView(sectionTitle("СООБЩЕНИЯ"))
@@ -1273,16 +1316,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = android.graphics.drawable.StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_pressed), round(Color.argb(40, 128, 128, 128), 14))
-                addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-            }
+            setPadding(dp(10), dp(10), dp(12), dp(10))
+            // Glass card; unread chats get an accent rim.
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(KumarTheme.alpha(pal.accent, 45)),
+                round(pal.cardFill, 18, if (unread > 0) KumarTheme.alpha(pal.accent, 120) else pal.hair),
+                null)
             setOnClickListener { openConversation(conv) }
             setOnLongClickListener { showConvMenu(conv); true }
         }
-        val avatar = marketAvatarView(peer, if (type == "group") "👥" else name.trim().take(1).ifBlank { "K" }.uppercase(), 48, type == "group")
-        row.addView(avatar, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val avatar = marketAvatarView(peer, if (type == "group") "👥" else name.trim().take(1).ifBlank { "K" }.uppercase(), 54, type == "group")
+        row.addView(avatar, LinearLayout.LayoutParams(dp(54), dp(54)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(11), 0, dp(8), 0) }
         val titleLine = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
         val peerBadge = marketBadge(peer)
@@ -1707,8 +1751,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val name = conv.optString("title", peer?.optString("name") ?: "Чат")
         val top = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(6), dp(8), dp(6))
+            setPadding(dp(4), dp(8), dp(8), dp(8))
             background = round(pal.panel, 0)
+            elevation = dp(4).toFloat()
         }
         top.addView(flatIcon(R.drawable.ic_back, "Назад к чатам") { closeConversation() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         val who = LinearLayout(ctx).apply {
@@ -1758,8 +1803,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
         val composer = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = round(pal.glass, 0)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = round(pal.glass, 28, pal.hair)
         }
         val input = EditText(ctx).apply {
             hint = "Сообщение…"
@@ -1801,7 +1846,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         Glass.pressable(action)
         composer.addView(action, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
         refreshActionButton()
-        root.addView(composer)
+        root.addView(composer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(8)
+        })
         renderMessages()
     }
 
@@ -1878,15 +1925,28 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun showConversationInfo() {
         val conv = activeConversation ?: return
         val peer = conv.optJSONObject("peer")
-        val message = if (conv.optString("type") == "group") {
-            "Группа\nУчастников: " + conv.optInt("members_count") + "\nID: " + conv.optString("id")
-        } else if (conv.optString("type") == "global") {
-            "Общий чат всех зарегистрированных пользователей Kumar.\nУчастников: " + conv.optInt("members_count")
-        } else {
-            "Личный диалог\n" + (peer?.optString("name") ?: conv.optString("title")) +
-                "\nKumar ID: " + (peer?.optString("kumar_id") ?: "—")
+        val type = conv.optString("type")
+        val title = conv.optString("title").ifBlank { peer?.optString("name") ?: "Чат" }
+        val (kind, detail) = when (type) {
+            "group" -> "Группа · участников: ${conv.optInt("members_count")}" to "ID: ${conv.optString("id")}"
+            "global" -> "Общий чат · участников: ${conv.optInt("members_count")}" to "Все зарегистрированные пользователи Kumar."
+            else -> "Личный диалог" to "Kumar ID: ${peer?.optString("kumar_id") ?: "—"}"
         }
-        dialog().setTitle("Информация о чате").setMessage(message).setPositiveButton("OK", null).show()
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        card.addView(marketAvatarView(peer, title.trim().take(1).uppercase().ifBlank { "K" }, 88, type == "group" || type == "global"),
+            LinearLayout.LayoutParams(dp(88), dp(88)))
+        card.addView(tv(title, 19f, pal.text, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(4)) })
+        card.addView(tv(kind, 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER })
+        card.addView(tv(detail, 12.5f, pal.muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+            setTextIsSelectable(true)
+        })
+        dialog().bottom().setView(card).setPositiveButton("Закрыть", null).show()
     }
 
     private fun renderMessages() {
@@ -1925,9 +1985,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val dayKey = if (ts > 0.0) SimpleDateFormat("yyyyDDD", Locale.US).format(Date((ts * 1000).toLong())) else ""
             val newDay = dayKey.isNotEmpty() && dayKey != prevDay
             if (newDay) host.addView(tv(dayLabel(ts), 11f, pal.muted, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(12), 0, dp(6))
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+                background = round(pal.glass, 12, pal.hair)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(12); bottomMargin = dp(4)
+            })
             val sameGroup = !newDay && groupKey == prevKey && ts - prevTs < 300.0 && model.type != "call"
             val type = model.type
             val body = if (msg.optBoolean("deleted")) "Сообщение удалено" else when (type) {
@@ -1941,7 +2003,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val bubble = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(8), dp(12), dp(6))
-                background = round(if (mine) pal.bubbleOut else pal.bubbleIn, 18, if (mine) Color.argb(90, 225, 29, 72) else pal.hair)
+                background = bubbleShape(mine, sameGroup)
             }
             if (!mine && activeConversation?.optString("type") in setOf("group", "global")) {
                 if (!sameGroup) {
@@ -1954,12 +2016,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         if (!systemAuthor && authorId != 0L) setOnClickListener { showUserProfile(authorId) }
                     }
                     authorRow.addView(authorLabel)
-                    if (systemAuthor) ObjectAnimator.ofFloat(authorLabel, "alpha", 0.42f, 1f).apply {
-                        duration = 720L
-                        repeatCount = ObjectAnimator.INFINITE
-                        repeatMode = ObjectAnimator.REVERSE
-                        start()
-                    }
+                    // Cancels itself when the row is removed; the old animator ran forever per re-render.
+                    if (systemAuthor) animateMarketPulse(authorLabel, 720L)
                     bubble.addView(authorRow)
                 }
             }
@@ -2133,6 +2191,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val currentLastId = messages.optJSONObject(messages.length() - 1)?.optString("id").orEmpty()
         if (incremental && currentLastId.isNotBlank()) request.put("since_id", currentLastId)
         apiRequest(request) { data, error ->
+            // The reply may arrive after the user opened another chat.
+            if (cid != activeConvId) return@apiRequest
             if (error != null) {
                 if (!silent) toast(error)
                 return@apiRequest
@@ -2188,7 +2248,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun apiRequest(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
+    private fun apiRequest(body: JSONObject, retried: Boolean = false, callback: (JSONObject?, String?) -> Unit) {
         if (!Auth.isLoggedIn(ctx)) {
             handler.post { callback(null, "Сессия отсутствует.\nВойди в аккаунт в настройках приложения.") }
             return
@@ -2259,6 +2319,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 }
                 handler.post { callback(json, null) }
             } catch (e: Exception) {
+                // Reads are safe to repeat once after a transport error; actions are never resent.
+                if (!retried && body.optBoolean("view") && e is java.io.IOException && e !is java.net.UnknownHostException) {
+                    apiRequest(body, true, callback)
+                    return@execute
+                }
                 val message = e.message?.take(900) ?: "Нет связи с сервером."
                 val diagnostic = if (message.contains("HTTP:") || message.contains("Адрес:")) message else {
                     val elapsed = System.currentTimeMillis() - startedAt
@@ -3191,7 +3256,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Рисует аватар с предметами Kumar Market. Профиль и список чатов используют один источник стиля. */
     private fun marketFrameColor(value: String): Int = when (value.lowercase()) {
-        "crimson" -> Color.rgb(225, 29, 72)
+        "crimson" -> KumarTheme.accent
         "gold" -> Color.rgb(245, 196, 81)
         "neon" -> Color.rgb(34, 211, 238)
         else -> try { if (value.startsWith("#")) Color.parseColor(value) else 0 } catch (_: Exception) { 0 }
@@ -3212,6 +3277,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Persistent, attachment-aware pulse so purchased profile effects remain visible while the card is open. */
     private fun animateMarketPulse(view: View, duration: Long = 820L) {
+        if (!KumarTheme.animationsEnabled) return
         val pulse = ObjectAnimator.ofFloat(view, View.ALPHA, 0.58f, 1f).apply {
             this.duration = duration
             repeatMode = android.animation.ValueAnimator.REVERSE
@@ -3249,7 +3315,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val frameValue = style?.optJSONObject("frame")?.optString("value").orEmpty()
         val frame = marketFrameColor(frameValue)
         val inset = if (frame != 0) dp(3) else 0
-        val root = FrameLayout(ctx).apply {
+        val circle = FrameLayout(ctx).apply {
             setPadding(inset, inset, inset, inset)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -3268,10 +3334,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 clipToOutline = true
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.panel) }
-                try {
-                    val bytes = Base64.decode(photo!!.optString("data"), Base64.DEFAULT)
-                    setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
-                } catch (_: Exception) { setImageResource(android.R.drawable.sym_def_app_icon) }
+                val avatar = cachedImage(photo!!.optString("data"))
+                if (avatar != null) setImageBitmap(avatar) else setImageResource(android.R.drawable.sym_def_app_icon)
             }
             else -> TextView(ctx).apply {
                 text = fallback
@@ -3282,18 +3346,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
             }
         }
-        root.addView(child, FrameLayout.LayoutParams(-1, -1))
+        circle.addView(child, FrameLayout.LayoutParams(-1, -1))
+        val root = FrameLayout(ctx)
+        val boxPx = dp(sizeDp)
+        root.addView(circle, FrameLayout.LayoutParams(-1, -1).apply {
+            if (!group) setMargins((boxPx * 0.07f).toInt(), (boxPx * 0.14f).toInt(), (boxPx * 0.07f).toInt(), 0)
+        })
         if (!group) {
             val santaHat = SantaHatView(ctx).apply {
                 contentDescription = "Новогодняя шапочка"
                 elevation = dp(3).toFloat()
             }
-            val hatWidth = dp((sizeDp * 0.64f).coerceIn(10f, 72f).toInt())
-            val hatHeight = dp((sizeDp * 0.43f).coerceIn(7f, 48f).toInt())
             root.addView(
                 santaHat,
-                FrameLayout.LayoutParams(hatWidth, hatHeight, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                    topMargin = dp(1)
+                FrameLayout.LayoutParams((boxPx * 0.60f).toInt(), (boxPx * 0.50f).toInt(), Gravity.TOP or Gravity.START).apply {
+                    leftMargin = (boxPx * 0.02f).toInt()
+                    topMargin = (boxPx * 0.01f).toInt()
                 }
             )
         }
@@ -3305,7 +3373,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     setStroke(dp(3), Color.rgb(34, 211, 238))
                 }
             }
-            root.addView(glow, FrameLayout.LayoutParams(-1, -1))
+            circle.addView(glow, FrameLayout.LayoutParams(-1, -1))
             animateMarketPulse(glow, 620L)
         }
         return root
@@ -3337,7 +3405,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val style = user.optJSONObject("market")
             fun styleValue(slot: String) = style?.optJSONObject(slot)?.optString("value").orEmpty()
             val themeColor = when (styleValue("theme")) {
-                "blood" -> Color.rgb(159, 18, 57); "ice" -> Color.rgb(56, 189, 248); "gold" -> Color.rgb(245, 196, 81); else -> 0
+                "blood" -> KumarTheme.primary; "ice" -> Color.rgb(56, 189, 248); "gold" -> Color.rgb(245, 196, 81); else -> 0
             }
             if (themeColor != 0) card.background = round(pal.panel, 20, themeColor)
             val nameColor = styleValue("color").let { c -> try { if (c.startsWith("#")) Color.parseColor(c) else pal.text } catch (_: Exception) { pal.text } }
@@ -3493,17 +3561,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun profilePhoto(photo: JSONObject?): Bitmap? {
-        val encoded = photo?.optString("data").orEmpty()
-        if (encoded.isBlank()) return null
-        return try {
-            val bytes = Base64.decode(encoded, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        } catch (_: Exception) { null }
-    }
+    private fun profilePhoto(photo: JSONObject?): Bitmap? = cachedImage(photo?.optString("data").orEmpty())
 
     private fun profileThemeColor(value: String): Int = when (value.lowercase()) {
-        "blood" -> Color.rgb(159, 18, 57)
+        "blood" -> KumarTheme.primary
         "ice" -> Color.rgb(56, 189, 248)
         "gold" -> Color.rgb(245, 196, 81)
         else -> 0
@@ -3533,7 +3594,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         // Обложка и идентичность собраны в один крупный hero-блок, как в референсе.
         val hero = FrameLayout(ctx).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(themeAccent.takeIf { it != 0 } ?: Color.rgb(104, 7, 31), Color.rgb(38, 5, 15), Color.rgb(10, 7, 11))).apply {
+                intArrayOf(themeAccent.takeIf { it != 0 } ?: KumarTheme.primary, KumarTheme.card, KumarTheme.background)).apply {
                 cornerRadius = dp(24).toFloat()
             }
             clipToOutline = true
@@ -3551,7 +3612,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         hero.addView(View(ctx).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(18, 0, 0, 0), Color.argb(245, 10, 5, 9)))
+                intArrayOf(Color.argb(18, 0, 0, 0), KumarTheme.alpha(KumarTheme.background, 245)))
         }, FrameLayout.LayoutParams(-1, -1))
         val identity = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3573,12 +3634,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        details.addView(tv(if (username.isNotBlank()) "@$username" else "Профиль Kumar", 12f, Color.rgb(230, 190, 204)))
+        details.addView(tv(if (username.isNotBlank()) "@$username" else "Профиль Kumar", 12f, Color.rgb(214, 210, 220)))
         val customTitle = user.optString("custom_title").ifBlank { user.optString("donor_label") }
         if (customTitle.isNotBlank()) details.addView(tv(customTitle, 10.5f, themeAccent.takeIf { it != 0 } ?: pal.accent, true))
         details.addView(tv(
             (if (user.optBoolean("online")) "●  В сети  ·  " else "") + "Kumar ID: $id",
-            11f, if (user.optBoolean("online")) pal.ok else Color.rgb(210, 170, 185), true
+            11f, if (user.optBoolean("online")) pal.ok else Color.rgb(190, 186, 196), true
         ))
         identity.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         hero.addView(identity, FrameLayout.LayoutParams(-1, dp(124), Gravity.BOTTOM))
@@ -4162,7 +4223,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     // ---- media in chat: photos, voice messages, call-back ----
-    private val bitmapCache = HashMap<String, Bitmap?>()
+    /** Decoded images, bounded to an eighth of the heap; rendering no longer re-decodes Base64. */
+    private val bitmapCache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8 / 1024).toInt()) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
+    }
+
+    private fun cachedImage(encoded: String): Bitmap? {
+        if (encoded.isBlank()) return null
+        val key = "img:" + encoded.length + ":" + encoded.hashCode()
+        bitmapCache.get(key)?.let { return it }
+        return try {
+            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { bitmapCache.put(key, it) }
+        } catch (_: Exception) { null }
+    }
     private var voicePlayer: MediaPlayer? = null
     private var introPlayer: MediaPlayer? = null
     private var introFadeRunnable: Runnable? = null
@@ -4195,14 +4269,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             "image" -> {
                 val media = msg.optJSONObject("media") ?: return null
-                val bmp = bitmapCache.getOrPut(id) {
+                val bmp = bitmapCache.get(id) ?: run {
                     try {
                         val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
                         val opts = BitmapFactory.Options().apply { inSampleSize = 1 }
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                         while (bounds.outWidth / opts.inSampleSize > 1000) opts.inSampleSize *= 2
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { bitmapCache.put(id, it) }
                     } catch (_: Exception) { null }
                 } ?: return tv("📷 Фото (не удалось показать)", 13f, if (mine) pal.onAccent else pal.muted)
                 val width = (resources.displayMetrics.widthPixels * 0.6f).toInt()

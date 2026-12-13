@@ -160,7 +160,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
                 setPadding(dp(8), dp(9), dp(8), dp(9))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(14).toFloat()
-                    setColor(if (on) Color.argb(200, 159, 18, 57) else Color.argb(40, 255, 255, 255))
+                    setColor(if (on) KumarTheme.alpha(KumarTheme.primary, 200) else Color.argb(40, 255, 255, 255))
                 }
                 setOnClickListener { if (id != section) show(id) }
                 Glass.pressable(this)
@@ -250,7 +250,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
     private fun chip(text: String, on: Boolean, click: () -> Unit) = TextView(ctx).apply {
         this.text = text; textSize = 12.5f; setTypeface(null, Typeface.BOLD)
         setTextColor(if (on) Color.WHITE else Glass.muted); setPadding(dp(12), dp(7), dp(12), dp(7))
-        background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(if (on) Color.argb(220, 159, 18, 57) else Color.argb(40, 255, 255, 255)) }
+        background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(if (on) KumarTheme.alpha(KumarTheme.primary, 220) else Color.argb(40, 255, 255, 255)) }
         setOnClickListener { click() }; Glass.pressable(this)
     }
 
@@ -298,7 +298,7 @@ class KumarMarketView(private val ctx: Context) : FrameLayout(ctx) {
         val c = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(18))
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(120, 12, 40), Color.rgb(40, 4, 14), Color.rgb(18, 3, 9))).apply {
-                cornerRadius = dp(22).toFloat(); setStroke(dp(1), Color.argb(150, 225, 29, 72))
+                cornerRadius = dp(22).toFloat(); setStroke(dp(1), KumarTheme.alpha(KumarTheme.accent, 150))
             }
         }
         c.addView(tv("KUMAR WALLET", 11f, Color.argb(200, 255, 210, 220), true))
