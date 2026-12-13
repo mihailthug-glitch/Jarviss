@@ -3354,7 +3354,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun playSnowmanHit(messageId: String) {
         if (!snowmanAnimations.add(messageId)) return
-        val target = messageViews[messageId]
+        val target = messageViews[messageId] ?: chatInput?.parent as? View
         if (target == null) {
             loadMessages(silent = true)
             snowmanAnimations.remove(messageId)
