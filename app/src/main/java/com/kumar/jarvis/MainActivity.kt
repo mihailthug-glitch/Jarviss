@@ -673,6 +673,7 @@ class MainActivity : Activity() {
                 for (prefix in listOf("Кумар: ", "Кумар (Википедия): ")) {
                     if (line.startsWith(prefix)) onReply?.invoke(line.removePrefix(prefix))
                 }
+                if (line.startsWith("Сервер недоступен") || line.startsWith("Ошибка: ")) onReply?.invoke("⚠️ $line")
                 refreshDashboard()
             }
         }

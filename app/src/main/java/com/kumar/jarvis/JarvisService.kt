@@ -754,7 +754,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             AssistantCard.user(this, typed)
             AssistantCard.thinking(this)
             Bubble.setState(Bubble.State.THINKING)
-            process(typed)
+            process(typed, typed = true)
             return START_STICKY
         }
         if (intent?.action == ACTION_LISTEN) {
@@ -1089,7 +1089,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         process(command)
     }
 
-    private fun process(fullCommand: String) {
+    /** [typed] commands never reopen the microphone for a follow-up. */
+    private fun process(fullCommand: String, typed: Boolean = false) {
         // A newly accepted command supersedes both the previous model request and its audio.
         val generation = ++taskGeneration
         stopSpeechOutput()
@@ -1271,8 +1272,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (generation == taskGeneration) {
                     busy = false
                     // После команды слушаем дальше без слова «Кумар» (кроме «стоп» и пустого ответа при ошибке).
-                    autoFollow = !asked && !stoppedByUser
-                    followUp = asked || autoFollow
+                    autoFollow = !typed && !asked && !stoppedByUser
+                    followUp = !typed && (asked || autoFollow)
                     main.post {
                         if (generation != taskGeneration) return@post
                         if (!speaking) {

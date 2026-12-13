@@ -31,7 +31,7 @@ jobs:
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --no-daemon
       - name: Android lint (report only)
-        run: gradle :app:lintDebug --no-daemon
+        run: gradle :app:lintDebug --no-daemon || { cat app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt; exit 1; }
         continue-on-error: true
       - name: Upload lint report
         if: always()
