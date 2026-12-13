@@ -2913,7 +2913,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val hasMore = data?.optBoolean("has_more") == true
                 val nextCursor = page.optJSONObject(0)?.optString("id").orEmpty()
                 if (hasMore && nextCursor.isNotBlank() && nextCursor != cursor) {
-                    handler.postDelayed({ fetchPage(nextCursor) }, 140L)
+                    handler.postDelayed({ fetchPage(nextCursor) }, 650L)
                 } else {
                     MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
                     historyBackfills.remove(cid)
