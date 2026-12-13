@@ -5371,8 +5371,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         extra?.invoke(body)
         apiRequest(body) { data, error ->
             if (error != null) showDiagnosticError(error) else {
-                replyTo = null; updateReplyBar()
-                if (data?.optBoolean("snowman_triggered") != true) loadMessages(silent = true)
+                replyTo = null
+                updateReplyBar()
+                // The send response already contains the canonical message. Render it
+                // immediately instead of making a second REST round-trip to fetch it.
+                val sent = data?.optJSONObject("message")
+                if (sent != null && cid == activeConvId) {
+                    val byId = linkedMapOf<String, JSONObject>()
+                    for (i in 0 until messages.length()) {
+                        messages.optJSONObject(i)?.let { byId[it.optString("id")] = it }
+                    }
+                    byId[sent.optString("id")] = sent
+                    val ordered = byId.values.sortedBy { it.optDouble("created", 0.0) }.takeLast(60)
+                    messages = JSONArray().apply { ordered.forEach { put(it) } }
+                    renderMessages()
+                } else if (data?.optBoolean("snowman_triggered") != true) {
+                    loadMessages(silent = true)
+                }
             }
             done(error)
         }
