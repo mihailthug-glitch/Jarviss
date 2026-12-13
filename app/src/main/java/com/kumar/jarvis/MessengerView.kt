@@ -173,8 +173,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val chatPreloadLastAt = mutableMapOf<String, Long>()
     private var chatPreloadRunning = false
     private var lastListRenderSignature = ""
+    private var lastListRenderHost: LinearLayout? = null
     private var lastMessageRenderSignature = ""
     private var lastMessageRenderConversation = ""
+    private var lastMessageRenderHost: LinearLayout? = null
     private val imageDecodeInFlight = mutableSetOf<String>()
     private val imageDecodeTargets = mutableMapOf<String, MutableList<ImageView>>()
     private val callActionReceiver = object : BroadcastReceiver() {
@@ -1398,7 +1400,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             for (user in peopleResults) append("|u:").append(user.optLong("id")).append(':').append(user.optString("name").hashCode())
             for (hit in messageHits) append("|h:").append(hit.optString("id"))
         }
-        if (signature == lastListRenderSignature) return
+        if (host === lastListRenderHost && signature == lastListRenderSignature) return
+        lastListRenderHost = host
         lastListRenderSignature = signature
         host.removeAllViews()
         val visible = mutableListOf<JSONObject>()
@@ -2156,6 +2159,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         messages = JSONArray()
         chatInput = null
         messagesHost = null
+        lastMessageRenderHost = null
+        lastMessageRenderSignature = ""
         messagesScroll = null
         build()
         loadConversations()
@@ -2683,7 +2688,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 append(':').append(msg.optDouble("expires_at"))
             }
         }
-        if (!firstRender && renderConversation == lastMessageRenderConversation && signature == lastMessageRenderSignature) return
+        if (!firstRender && host === lastMessageRenderHost && renderConversation == lastMessageRenderConversation && signature == lastMessageRenderSignature) return
+        lastMessageRenderHost = host
         lastMessageRenderConversation = renderConversation
         lastMessageRenderSignature = signature
         val last = messages.optJSONObject(messages.length() - 1)
