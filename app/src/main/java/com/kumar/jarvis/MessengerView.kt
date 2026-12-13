@@ -2092,10 +2092,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
 
         if (isGroupChat) {
+            var reloadMembers: (() -> Unit)? = null
             card.addView(View(ctx).apply { setBackgroundColor(pal.hair) }, LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(18); bottomMargin = dp(14) })
             val titleRow = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
             titleRow.addView(tv("УЧАСТНИКИ", 13f, pal.text, true), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
-            titleRow.addView(tv("↻ Обновить", 11.5f, pal.accent, true).apply { setPadding(dp(10), dp(7), dp(10), dp(7)); setOnClickListener { loadMembers() } })
+            titleRow.addView(tv("↻ Обновить", 11.5f, pal.accent, true).apply { setPadding(dp(10), dp(7), dp(10), dp(7)); setOnClickListener { reloadMembers?.invoke() } })
             card.addView(titleRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
             if (type == "group") card.addView(tv("＋ Добавить участников", 12f, pal.accent, true).apply {
                 gravity = Gravity.CENTER; background = round(pal.panel, 12, pal.hair); setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -2164,6 +2165,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     renderMembers()
                 }
             }
+            reloadMembers = { loadMembers() }
             loadMembers()
         }
         val scroll = ScrollView(ctx).apply {
