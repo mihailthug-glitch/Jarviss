@@ -129,6 +129,19 @@ object MessengerLocalCache {
         }
     }
 
+    /** Oldest locally cached message ID, used to resume complete-history preloading. */
+    fun oldestMessageId(context: Context, accountKey: String, convId: String): String {
+        synchronized(lock) {
+            db(context).readableDatabase.query(
+                "messages", arrayOf("message_id"),
+                "account_key=? AND conv_id=?", arrayOf(accountKey, convId),
+                null, null, "created ASC, rowid ASC", "1"
+            ).use { cursor ->
+                return if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else ""
+            }
+        }
+    }
+
     fun isHistoryComplete(context: Context, accountKey: String, convId: String): Boolean {
         synchronized(lock) {
             db(context).readableDatabase.query(
