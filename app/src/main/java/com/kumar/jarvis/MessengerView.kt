@@ -2276,7 +2276,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             contentDescription = "Управление участником " + name
                             setOnClickListener {
                                 showGroupMemberActions(convId, userId, name, entry.optString("role"), memberMyRole) {
-                                    loadMembers()
+                                    reloadMembers?.invoke()
                                 }
                             }
                         }, LinearLayout.LayoutParams(-2, dp(36)))
