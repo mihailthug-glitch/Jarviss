@@ -2052,6 +2052,39 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }.show()
     }
 
+    private fun showRenameGroupDialog(convId: String, currentTitle: String) {
+        val input = EditText(ctx).apply {
+            setText(currentTitle)
+            setSelection(text.length)
+            hint = "Название группы"
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            setSingleLine()
+            maxLength = 60
+        }
+        dialog().setTitle("Изменить название группы").setView(input)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val title = input.text?.toString()?.trim().orEmpty()
+                if (title.isBlank()) {
+                    toast("Название не может быть пустым.")
+                    return@setPositiveButton
+                }
+                apiRequest(JSONObject().put("action", "update_group")
+                    .put("conv_id", convId).put("title", title)) { data, error ->
+                    if (error != null) {
+                        toast(error)
+                    } else {
+                        data?.optJSONObject("conversation")?.let { updated ->
+                            activeConversation = updated
+                        } ?: activeConversation?.put("title", title)
+                        loadConversations()
+                        toast("Название группы обновлено.")
+                    }
+                }
+            }.show()
+    }
+
     private fun showConversationInfo() {
         val conv = activeConversation ?: return
         val peer = conv.optJSONObject("peer")
@@ -2088,6 +2121,19 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 gravity = Gravity.CENTER
                 setPadding(dp(12), dp(10), dp(12), 0)
                 setTextIsSelectable(true)
+            })
+        }
+
+        if (type == "group") {
+            card.addView(tv("✎  Изменить название группы", 12.5f, pal.accent, true).apply {
+                gravity = Gravity.CENTER
+                background = round(pal.panel, 12, pal.hair)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                setOnClickListener { showRenameGroupDialog(convId, title) }
+            }, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(12)
+                leftMargin = dp(4)
+                rightMargin = dp(4)
             })
         }
 
