@@ -103,7 +103,7 @@ class KumarAvatarView(context: Context) : View(context) {
         canvas.drawCircle(
             cx + cos(orbitAngle).toFloat() * dp(65f) * scale,
             cy + sin(orbitAngle).toFloat() * dp(25f) * scale,
-            dp(3f) * scale, paint.apply { color = 0xFFFF7180 }
+            dp(3f) * scale, paint.apply { color = 0xFFFF7180.toInt() }
         )
         canvas.restore()
 
