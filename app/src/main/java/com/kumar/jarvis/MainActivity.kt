@@ -310,13 +310,11 @@ class MainActivity : Activity() {
         }
 
         val hero = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(4), dp(8), dp(4), dp(4)) }
-        val photo = ImageView(this).apply {
-            setImageResource(R.drawable.jarvis_avatar); scaleType = ImageView.ScaleType.CENTER_CROP
-            clipToOutline = true
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.TRANSPARENT); setStroke(dp(2), KumarTheme.alpha(KumarTheme.accent, 170)) }
-        }
-        hero.addView(photo, LinearLayout.LayoutParams(dp(128), dp(128)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        add(hero, label("Я Кумар", 24f, silver, true).apply { gravity = Gravity.CENTER }, 16)
+        val avatar = KumarAvatarView(this)
+        hero.addView(avatar, LinearLayout.LayoutParams(dp(156), dp(156)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+        add(hero, label("Я Кумар", 24f, silver, true).apply { gravity = Gravity.CENTER }, 4)
         add(hero, label("Нажми «Говорить» и дай команду. Слушаю только после нажатия.", 13f, muted).apply { gravity = Gravity.CENTER }, 6)
         add(hero, button("🎙  Говорить", true) { log("⏳ Запускаю распознавание…"); talkNow() }, 20)
         val helperRow = LinearLayout(this)
