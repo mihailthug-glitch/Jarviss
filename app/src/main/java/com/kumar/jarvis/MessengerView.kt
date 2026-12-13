@@ -2060,7 +2060,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setTextColor(pal.text)
             setHintTextColor(pal.muted)
             setSingleLine()
-            maxLength = 60
+            filters = arrayOf(android.text.InputFilter.LengthFilter(60))
         }
         dialog().setTitle("Изменить название группы").setView(input)
             .setNegativeButton("Отмена", null)
