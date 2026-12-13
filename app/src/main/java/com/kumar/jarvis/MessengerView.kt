@@ -3034,6 +3034,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 serverOk = true
             }
             renderList()
+            if (error == null) preloadConversationCaches()
         }
     }
 
