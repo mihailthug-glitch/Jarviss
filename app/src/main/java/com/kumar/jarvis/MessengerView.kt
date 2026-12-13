@@ -2449,6 +2449,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         host.removeAllViews()
         messageViews.clear()
         updatePinnedMessageBar()
+        updatePinnedMessageBar()
         if (messages.length() == 0) {
             host.addView(tv("Это начало вашей переписки. Напиши первое сообщение 👋", 13f, pal.muted).apply {
                 gravity = Gravity.CENTER
@@ -2566,6 +2567,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
             prevKey = groupKey; prevTs = ts; if (dayKey.isNotEmpty()) prevDay = dayKey
         }
+        updatePinnedMessageBar()
         updatePinnedMessageBar()
         if (isNewLast) messageViews[lastId]?.let { Glass.appear(it) }
         if (firstRender || nearBottom || ownNew) messagesScroll?.post {
