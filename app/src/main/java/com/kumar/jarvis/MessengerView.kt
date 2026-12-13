@@ -2979,16 +2979,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             chatPreloadRunning = false
                             return@post
                         }
-                        val hasMore = data?.optBoolean("has_more") == true
                         val cursor = MessengerLocalCache.oldestMessageId(ctx, accountKey, cid)
                             .ifBlank { page.optJSONObject(0)?.optString("id").orEmpty() }
-                        if (!MessengerLocalCache.isHistoryComplete(ctx, accountKey, cid) && hasMore && cursor.isNotBlank()) {
+                        if (!MessengerLocalCache.isHistoryComplete(ctx, accountKey, cid) && cursor.isNotBlank()) {
                             preloadOlderConversationPage(cid, cursor, accountKey) {
                                 chatPreloadInFlight.remove(cid)
                                 handler.postDelayed({ nextConversation() }, 350L)
                             }
                         } else {
-                            if (!hasMore) MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
+                            if (page.length() == 0) MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
                             chatPreloadInFlight.remove(cid)
                             handler.postDelayed({ nextConversation() }, 350L)
                         }
