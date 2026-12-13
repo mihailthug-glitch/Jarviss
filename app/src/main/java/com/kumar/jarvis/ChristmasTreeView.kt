@@ -1,5 +1,6 @@
 package com.kumar.jarvis
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -11,6 +12,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -19,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.sin
 
 
 /** Symmetrical vector tree. Ornaments occupy fixed, evenly spaced positions. */
@@ -37,6 +40,29 @@ private class TreeGraphicView(context: Context) : View(context) {
         0.50f to 0.77f
     )
     private var occupied = emptySet<Int>()
+    private var twinklePhase = 0f
+    private var twinkleAnimator: ValueAnimator? = null
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (KumarTheme.animationsEnabled && twinkleAnimator == null) {
+            twinkleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 2600L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                addUpdateListener { twinklePhase = it.animatedValue as Float; invalidate() }
+                start()
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        twinkleAnimator?.cancel()
+        twinkleAnimator = null
+        twinklePhase = 0f
+        super.onDetachedFromWindow()
+    }
+
     fun setOrnaments(slots: Map<Int, JSONObject>) {
         occupied = slots.keys
         invalidate()
@@ -93,6 +119,11 @@ private class TreeGraphicView(context: Context) : View(context) {
         positions.forEachIndexed { index, pair ->
             val x = left + treeWidth * pair.first
             val y = top + treeHeight * pair.second
+            val shimmer = 0.5f + 0.5f * sin((twinklePhase + index * 0.17f) * Math.PI * 2.0).toFloat()
+            paint.color = colors[index]
+            paint.alpha = (22 + shimmer * 48).toInt()
+            canvas.drawCircle(x, y, dp(9f), paint)
+            paint.alpha = 255
             paint.color = if (index + 1 in occupied) colors[index] else Color.argb(110, 255, 230, 160)
             canvas.drawCircle(x, y, dp(if (index + 1 in occupied) 5f else 2.2f), paint)
             if (index + 1 in occupied) {
@@ -203,7 +234,9 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
             row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
             val button = TextView(ctx).apply {
                 text = when { owner != null -> "Занято"; mySlot > 0 -> "Уже есть"; else -> "Повесить" }
-                textSize = 12f; gravity = Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10), dp(9), dp(10), dp(9))
+                textSize = 12f; gravity = Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(10), dp(10), dp(10), dp(10))
+                minHeight = dp(48)
+                contentDescription = when { owner != null -> "Место $slot занято"; mySlot > 0 -> "Ты уже повесил игрушку"; else -> "Повесить игрушку на место $slot" }
                 background = GradientDrawable().apply { setColor(if (owner == null && mySlot == 0) Color.rgb(190, 25, 60) else Color.rgb(75, 58, 65)); cornerRadius = dp(12).toFloat() }
                 isEnabled = owner == null && mySlot == 0
                 setOnClickListener { plant(slot) }
