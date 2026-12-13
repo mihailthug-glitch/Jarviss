@@ -159,6 +159,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var pendingAdminAvatarPick = false
     private var pendingGroupAvatarConvId: String? = null
     private val snowmanAnimations = mutableSetOf<String>()
+    private val snowmanViews = mutableMapOf<String, TextView>()
+    private val snowmanIdleAnimations = mutableMapOf<String, ObjectAnimator>()
     private var listRefreshStartedAt = 0L
     private val callActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -2669,17 +2671,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private var sendingText = false
-
     private fun sendText() {
         val input = chatInput ?: return
         val text = input.text.toString().trim()
-        if (text.isEmpty() || sendingText) return
-        // The field stays enabled so the keyboard does not close between messages.
-        sendingText = true
+        if (text.isEmpty()) return
+        // Clear immediately: network confirmation must not lock the composer.
+        // If sending fails, restore the text only when the user has not typed a new one.
+        input.setText("")
+        refreshActionButton()
         sendPayload("text", text, null) { error ->
-            sendingText = false
-            if (error == null && input.text.toString().trim() == text) input.setText("")
+            if (error != null && input.text.isNullOrBlank()) {
+                input.setText(text)
+                input.setSelection(input.text.length)
+                refreshActionButton()
+            }
         }
     }
 
@@ -2770,7 +2775,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun loadMessages(silent: Boolean, incremental: Boolean = false) {
+    private fun loadMessages(silent: Boolean, incremental: Boolean = false, onLoaded: (() -> Unit)? = null) {
         val cid = activeConvId ?: return
         val request = JSONObject().put("view", true).put("section", "messages").put("conv_id", cid).put("limit", 60)
         val currentLastId = messages.optJSONObject(messages.length() - 1)?.optString("id").orEmpty()
@@ -2807,6 +2812,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 lastMarkedReadId = newLast
                 apiRequest(JSONObject().put("action", "read").put("conv_id", cid).put("last_id", newLast)) { _, _ -> }
             }
+            onLoaded?.invoke()
         }
     }
 
@@ -3798,7 +3804,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "snowman_hit" -> {
                 val cid = event.optString("conv_id")
                 val messageId = event.optString("msg_id")
-                if (cid == activeConvId && messageId.isNotBlank()) playSnowmanHit(messageId)
+                if (cid == activeConvId && messageId.isNotBlank()) {
+                    val deleteAt = (event.optDouble("delete_at", 0.0) * 1000.0).toLong()
+                    loadMessages(silent = true) { playSnowmanHit(messageId, deleteAt) }
+                }
+            }
+            "snowman_delete" -> {
+                val cid = event.optString("conv_id")
+                val messageId = event.optString("msg_id")
+                if (cid == activeConvId && messageId.isNotBlank()) finishSnowmanHit(messageId)
+                else if (cid.isNotBlank()) loadConversations()
             }
             "invalidate", "read", "delivery", "typing", "conversation" -> {
                 val cid = event.optString("conv_id")
@@ -3808,11 +3823,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun playSnowmanHit(messageId: String) {
+    private fun playSnowmanHit(messageId: String, deleteAtMillis: Long) {
         if (!snowmanAnimations.add(messageId)) return
-        val target = messageViews[messageId] ?: chatInput?.parent as? View
+        val target = messageViews[messageId]
         if (target == null) {
-            loadMessages(silent = true)
             snowmanAnimations.remove(messageId)
             return
         }
@@ -3820,38 +3834,57 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val rootLocation = IntArray(2)
         target.getLocationOnScreen(targetLocation)
         getLocationOnScreen(rootLocation)
-        val startX = (width / 2f - dp(28)).coerceAtLeast(0f)
-        val startY = dp(8).toFloat()
-        val endX = (targetLocation[0] - rootLocation[0] + target.width / 2f - dp(28))
-            .coerceIn(0f, (width - dp(56)).coerceAtLeast(0).toFloat())
-        val endY = (targetLocation[1] - rootLocation[1] + target.height / 2f - dp(28))
-            .coerceIn(0f, (height - dp(56)).coerceAtLeast(0).toFloat())
+        val endX = (targetLocation[0] - rootLocation[0] + target.width / 2f - dp(25))
+            .coerceIn(0f, (width - dp(50)).coerceAtLeast(0).toFloat())
+        val endY = (targetLocation[1] - rootLocation[1] + target.height / 2f - dp(25))
+            .coerceIn(0f, (height - dp(50)).coerceAtLeast(0).toFloat())
+        // Snowman enters from the composer side and walks directly to the real message bubble.
+        val startX = (width - dp(72)).coerceAtLeast(0).toFloat()
+        val startY = (height - dp(170)).coerceAtLeast(0).toFloat()
         val snowman = TextView(ctx).apply {
             text = "⛄"
-            textSize = 42f
+            textSize = 39f
             gravity = Gravity.CENTER
             elevation = dp(40).toFloat()
-            contentDescription = "Снеговик ударяет по сообщению"
+            contentDescription = "Снеговик подходит к сообщению"
         }
-        addView(snowman, LayoutParams(dp(56), dp(56), Gravity.TOP or Gravity.START))
+        addView(snowman, LayoutParams(dp(50), dp(50), Gravity.TOP or Gravity.START))
+        snowmanViews[messageId] = snowman
         snowman.translationX = startX
         snowman.translationY = startY
-        snowman.scaleX = 0.65f
-        snowman.scaleY = 0.65f
-        snowman.animate().translationX(endX).translationY(endY).rotationBy(540f)
-            .scaleX(1.25f).scaleY(1.25f).setDuration(620L)
-            .withEndAction {
-                target.animate().alpha(0.15f).scaleX(0.96f).scaleY(0.96f).setDuration(120L)
-                    .withEndAction {
-                        target.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(120L).start()
-                    }.start()
-                snowman.animate().alpha(0f).scaleX(1.8f).scaleY(1.8f).setDuration(220L)
-                    .withEndAction {
-                        (snowman.parent as? ViewGroup)?.removeView(snowman)
-                        snowmanAnimations.remove(messageId)
-                        loadMessages(silent = true)
-                    }.start()
+        snowman.scaleX = 0.78f
+        snowman.scaleY = 0.78f
+        snowman.animate().translationX(endX).translationY(endY).rotationBy(360f)
+            .scaleX(1.08f).scaleY(1.08f).setDuration(1050L)
+            .setInterpolator(AccelerateDecelerateInterpolator()).withEndAction {
+                // A gentle idle bounce keeps the snowman beside the message until the
+                // server's shared five-second deletion event reaches both participants.
+                val idle = ObjectAnimator.ofFloat(snowman, "translationY", endY, endY - dp(5), endY).apply {
+                    duration = 900L
+                    repeatCount = ObjectAnimator.INFINITE
+                }
+                snowmanIdleAnimations[messageId] = idle
+                idle.start()
             }.start()
+    }
+
+    private fun finishSnowmanHit(messageId: String) {
+        val target = messageViews[messageId]
+        val snowman = snowmanViews.remove(messageId)
+        snowmanIdleAnimations.remove(messageId)?.cancel()
+        if (target != null) {
+            target.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(260L).start()
+        }
+        if (snowman != null) {
+            snowman.animate().alpha(0f).scaleX(0.55f).scaleY(0.55f).rotationBy(-180f)
+                .setDuration(300L).withEndAction {
+                    (snowman.parent as? ViewGroup)?.removeView(snowman)
+                }.start()
+        }
+        handler.postDelayed({
+            snowmanAnimations.remove(messageId)
+            loadMessages(silent = true)
+        }, 320L)
     }
 
     private fun scheduleReconnect() {
