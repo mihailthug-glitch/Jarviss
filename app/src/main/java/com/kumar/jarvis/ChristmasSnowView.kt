@@ -168,32 +168,43 @@ class ChristmasTreeIconView(context: Context) : View(context) {
     }
 }
 
-/** Red Santa cap silhouette, positioned over the top of each personal avatar. */
+/** Santa cap worn at an angle on the upper-left edge of an avatar. Drawn on a 100 x 80 grid. */
 class SantaHatView(context: Context) : View(context) {
-    private val red = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(190, 24, 55) }
-    private val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private fun fill(c: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = c }
+    private val red = fill(Color.rgb(215, 25, 63))
+    private val shade = fill(Color.rgb(169, 15, 48))
+    private val white = fill(Color.WHITE)
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(55, 0, 0, 0); style = Paint.Style.STROKE; strokeWidth = 1.1f
+        color = Color.argb(48, 0, 0, 0); style = Paint.Style.STROKE; strokeWidth = 2f
     }
+    private val cap = Path().apply {
+        moveTo(14f, 62f)
+        cubicTo(16f, 34f, 34f, 12f, 56f, 10f)
+        cubicTo(74f, 8f, 88f, 18f, 92f, 40f)
+        cubicTo(84f, 34f, 76f, 32f, 70f, 34f)
+        cubicTo(78f, 44f, 82f, 52f, 84f, 62f)
+        close()
+    }
+    private val fold = Path().apply {
+        moveTo(56f, 10f)
+        cubicTo(74f, 8f, 88f, 18f, 92f, 40f)
+        cubicTo(84f, 34f, 76f, 32f, 70f, 34f)
+        cubicTo(68f, 24f, 64f, 16f, 56f, 10f)
+        close()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val w = width.toFloat(); val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-        val cap = Path().apply {
-            moveTo(w * 0.08f, h * 0.78f)
-            cubicTo(w * 0.25f, h * 0.48f, w * 0.48f, h * 0.17f, w * 0.80f, h * 0.08f)
-            cubicTo(w * 0.79f, h * 0.36f, w * 0.88f, h * 0.59f, w * 0.96f, h * 0.76f)
-            close()
-        }
+        if (width <= 0 || height <= 0) return
+        canvas.save()
+        canvas.rotate(-14f, width / 2f, height / 2f)
+        canvas.scale(width / 100f, height / 80f)
         canvas.drawPath(cap, red)
-        val brim = Path().apply {
-            moveTo(w * 0.05f, h * 0.72f)
-            cubicTo(w * 0.28f, h * 0.60f, w * 0.72f, h * 0.62f, w * 0.98f, h * 0.75f)
-            cubicTo(w * 0.95f, h * 0.98f, w * 0.18f, h * 0.98f, w * 0.05f, h * 0.72f)
-            close()
-        }
-        canvas.drawPath(brim, white)
-        canvas.drawCircle(w * 0.82f, h * 0.09f, h * 0.15f, white)
-        canvas.drawPath(brim, outline)
+        canvas.drawPath(fold, shade)
+        canvas.drawRoundRect(8f, 56f, 90f, 76f, 10f, 10f, white)
+        canvas.drawRoundRect(8f, 56f, 90f, 76f, 10f, 10f, outline)
+        canvas.drawCircle(90f, 42f, 10f, white)
+        canvas.drawCircle(90f, 42f, 10f, outline)
+        canvas.restore()
     }
 }

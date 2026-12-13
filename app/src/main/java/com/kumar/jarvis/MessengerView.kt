@@ -99,6 +99,7 @@ class MPalette(val dark: Boolean, scheme: String = "blood") {
     val bubbleIn = if (dark) KumarTheme.card else Color.rgb(255, 255, 255)
     val glass = if (dark) KumarTheme.alpha(KumarTheme.surface, 238) else Color.argb(240, 255, 255, 255)
     val hair = if (dark) Color.argb(48, 255, 255, 255) else Color.argb(36, 0, 0, 0)
+    val cardFill = if (dark) KumarTheme.card else Color.rgb(255, 255, 255)
     val ok = Color.rgb(70, 200, 120)
     val warn = Color.rgb(240, 170, 50)
 }
@@ -248,6 +249,25 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         cornerRadius = dp(r).toFloat()
         if (stroke != null) setStroke(dp(1), stroke)
     }
+    private fun accentGradient(r: Int) = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(pal.accent, pal.bubbleOut)).apply {
+        cornerRadius = dp(r).toFloat()
+    }
+
+    /** Message bubble with a tighter corner on the sender's side. */
+    private fun bubbleShape(mine: Boolean, grouped: Boolean) = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        if (mine) intArrayOf(pal.bubbleOut, shadeColor(pal.bubbleOut, 0.82f)) else intArrayOf(pal.bubbleIn, pal.bubbleIn)
+    ).apply {
+        val big = dp(20).toFloat()
+        val small = dp(6).toFloat()
+        val top = if (grouped) small else big
+        cornerRadii = if (mine) floatArrayOf(big, big, top, top, small, small, big, big)
+            else floatArrayOf(top, top, big, big, big, big, small, small)
+        if (!mine) setStroke(dp(1), pal.hair)
+    }
+
+    private fun shadeColor(c: Int, f: Float) = Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
+
     private fun tv(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
         text = s
         textSize = sp(size)
@@ -1191,7 +1211,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val on = key == filter
             val chip = tv(name, 13f, if (on) pal.onAccent else pal.text, on).apply {
                 setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = if (on) round(pal.accent, 18) else null
+                background = if (on) accentGradient(18) else round(pal.cardFill, 18, pal.hair)
                 setTextColor(if (on) pal.onAccent else pal.muted)
                 setOnClickListener {
                     val wasArchived = filter == "archived"
@@ -1273,7 +1293,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
             host.addView(card)
         } else {
-            for (conv in visible) host.addView(conversationRow(conv), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(2) })
+            for (conv in visible) host.addView(conversationRow(conv), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         }
         if (searching && messageHits.isNotEmpty()) {
             host.addView(sectionTitle("СООБЩЕНИЯ"))
@@ -1296,16 +1316,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = android.graphics.drawable.StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_pressed), round(Color.argb(40, 128, 128, 128), 14))
-                addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-            }
+            setPadding(dp(10), dp(10), dp(12), dp(10))
+            // Glass card; unread chats get an accent rim.
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(KumarTheme.alpha(pal.accent, 45)),
+                round(pal.cardFill, 18, if (unread > 0) KumarTheme.alpha(pal.accent, 120) else pal.hair),
+                null)
             setOnClickListener { openConversation(conv) }
             setOnLongClickListener { showConvMenu(conv); true }
         }
-        val avatar = marketAvatarView(peer, if (type == "group") "👥" else name.trim().take(1).ifBlank { "K" }.uppercase(), 48, type == "group")
-        row.addView(avatar, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val avatar = marketAvatarView(peer, if (type == "group") "👥" else name.trim().take(1).ifBlank { "K" }.uppercase(), 54, type == "group")
+        row.addView(avatar, LinearLayout.LayoutParams(dp(54), dp(54)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(11), 0, dp(8), 0) }
         val titleLine = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
         val peerBadge = marketBadge(peer)
@@ -3276,7 +3297,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val frameValue = style?.optJSONObject("frame")?.optString("value").orEmpty()
         val frame = marketFrameColor(frameValue)
         val inset = if (frame != 0) dp(3) else 0
-        val root = FrameLayout(ctx).apply {
+        val circle = FrameLayout(ctx).apply {
             setPadding(inset, inset, inset, inset)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -3307,18 +3328,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.accent) }
             }
         }
-        root.addView(child, FrameLayout.LayoutParams(-1, -1))
+        circle.addView(child, FrameLayout.LayoutParams(-1, -1))
+        val root = FrameLayout(ctx)
+        val boxPx = dp(sizeDp)
+        root.addView(circle, FrameLayout.LayoutParams(-1, -1).apply {
+            if (!group) setMargins((boxPx * 0.07f).toInt(), (boxPx * 0.14f).toInt(), (boxPx * 0.07f).toInt(), 0)
+        })
         if (!group) {
             val santaHat = SantaHatView(ctx).apply {
                 contentDescription = "Новогодняя шапочка"
                 elevation = dp(3).toFloat()
             }
-            val hatWidth = dp((sizeDp * 0.64f).coerceIn(10f, 72f).toInt())
-            val hatHeight = dp((sizeDp * 0.43f).coerceIn(7f, 48f).toInt())
             root.addView(
                 santaHat,
-                FrameLayout.LayoutParams(hatWidth, hatHeight, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                    topMargin = dp(1)
+                FrameLayout.LayoutParams((boxPx * 0.60f).toInt(), (boxPx * 0.50f).toInt(), Gravity.TOP or Gravity.START).apply {
+                    leftMargin = (boxPx * 0.02f).toInt()
+                    topMargin = (boxPx * 0.01f).toInt()
                 }
             )
         }
@@ -3330,7 +3355,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     setStroke(dp(3), Color.rgb(34, 211, 238))
                 }
             }
-            root.addView(glow, FrameLayout.LayoutParams(-1, -1))
+            circle.addView(glow, FrameLayout.LayoutParams(-1, -1))
             animateMarketPulse(glow, 620L)
         }
         return root
