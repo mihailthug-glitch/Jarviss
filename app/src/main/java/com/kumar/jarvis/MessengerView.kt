@@ -156,6 +156,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var chatsTitleTapCount = 0
     private var chatsTitleLastTapAt = 0L
     private var pendingAdminAvatarPick = false
+    private var pendingGroupAvatarConvId: String? = null
     private val snowmanAnimations = mutableSetOf<String>()
     private var listRefreshStartedAt = 0L
     private val callActionReceiver = object : BroadcastReceiver() {
@@ -2174,6 +2175,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
         }
 
+        var groupAvatarEdit: TextView? = null
         if (type == "group") {
             card.addView(tv("✎  Изменить название группы", 12.5f, pal.accent, true).apply {
                 gravity = Gravity.CENTER
@@ -2182,6 +2184,28 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setOnClickListener { showRenameGroupDialog(convId, title) }
             }, LinearLayout.LayoutParams(-1, -2).apply {
                 topMargin = dp(12)
+                leftMargin = dp(4)
+                rightMargin = dp(4)
+            })
+            groupAvatarEdit = tv("📷  Изменить аватар группы", 12.5f, pal.accent, true).apply {
+                gravity = Gravity.CENTER
+                background = round(pal.panel, 12, pal.hair)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                visibility = View.GONE
+                setOnClickListener {
+                    pendingGroupAvatarConvId = convId
+                    try {
+                        (ctx as? Activity)?.startActivityForResult(
+                            Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQUEST_PICK_PROFILE_IMAGE
+                        )
+                    } catch (_: Exception) {
+                        pendingGroupAvatarConvId = null
+                        toast("Не удалось открыть выбор изображения.")
+                    }
+                }
+            }
+            card.addView(groupAvatarEdit, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(7)
                 leftMargin = dp(4)
                 rightMargin = dp(4)
             })
@@ -2272,6 +2296,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 apiRequest(JSONObject().put("view", true).put("section", "members").put("conv_id", convId)) { data, error ->
                     memberLoadError = error
                     memberMyRole = data?.optString("my_role", "member") ?: "member"
+                    groupAvatarEdit?.visibility = if (memberMyRole == "owner" || memberMyRole == "admin") View.VISIBLE else View.GONE
                     memberEntries = if (error == null) { val array = data?.optJSONArray("members") ?: JSONArray(); (0 until array.length()).mapNotNull { array.optJSONObject(it) } } else emptyList()
                     renderMembers()
                 }
@@ -4324,10 +4349,42 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }.setNegativeButton("ОТМЕНА", null).show()
     }
 
-    fun onProfileImagePickCancelled() { pendingAdminAvatarPick = false }
+    fun onProfileImagePickCancelled() {
+        pendingAdminAvatarPick = false
+        pendingGroupAvatarConvId = null
+    }
 
     fun onProfileImagePicked(uri: Uri?) {
-        if (uri == null) { pendingAdminAvatarPick = false; return }
+        if (uri == null) {
+            pendingAdminAvatarPick = false
+            pendingGroupAvatarConvId = null
+            return
+        }
+        val groupAvatarCid = pendingGroupAvatarConvId
+        if (groupAvatarCid != null) {
+            pendingGroupAvatarConvId = null
+            toast("Обновляю аватар группы…")
+            io.execute {
+                val bytes = try { shrinkImage(uri) } catch (_: Exception) { null }
+                if (bytes == null) {
+                    handler.post { toast("Не удалось подготовить изображение.") }
+                    return@execute
+                }
+                val avatar = JSONObject().put("mime", "image/jpeg")
+                    .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                apiRequest(JSONObject().put("action", "update_group")
+                    .put("conv_id", groupAvatarCid).put("avatar", avatar)) { data, err ->
+                    if (err != null) {
+                        toast(err)
+                    } else {
+                        data?.optJSONObject("conversation")?.let { activeConversation = it }
+                        loadConversations()
+                        toast("Аватар группы обновлён.")
+                    }
+                }
+            }
+            return
+        }
         if (pendingAdminAvatarPick) {
             pendingAdminAvatarPick = false
             val token = MessengerPrefs.p(ctx).getString("admin_token", "").orEmpty()
