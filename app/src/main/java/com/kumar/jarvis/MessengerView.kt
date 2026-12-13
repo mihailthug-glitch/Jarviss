@@ -2092,87 +2092,79 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
 
         if (isGroupChat) {
-            card.addView(View(ctx).apply { setBackgroundColor(pal.hair) },
-                LinearLayout.LayoutParams(-1, dp(1)).apply {
-                    topMargin = dp(18)
-                    bottomMargin = dp(14)
-                })
-            card.addView(tv("УЧАСТНИКИ", 13f, pal.text, true).apply {
-                gravity = Gravity.START
-                setPadding(dp(12), 0, dp(12), dp(10))
-            })
-            val membersHost = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(4), 0, dp(4), 0)
+            card.addView(View(ctx).apply { setBackgroundColor(pal.hair) }, LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(18); bottomMargin = dp(14) })
+            val titleRow = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+            titleRow.addView(tv("УЧАСТНИКИ", 13f, pal.text, true), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+            titleRow.addView(tv("↻ Обновить", 11.5f, pal.accent, true).apply { setPadding(dp(10), dp(7), dp(10), dp(7)); setOnClickListener { loadMembers() } })
+            card.addView(titleRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
+            if (type == "group") card.addView(tv("＋ Добавить участников", 12f, pal.accent, true).apply {
+                gravity = Gravity.CENTER; background = round(pal.panel, 12, pal.hair); setPadding(dp(12), dp(10), dp(12), dp(10))
+                setOnClickListener { showGroupMemberIdsDialog() }
+            }, LinearLayout.LayoutParams(-1, -2).apply { leftMargin = dp(4); rightMargin = dp(4); bottomMargin = dp(9) })
+            val memberSearch = EditText(ctx).apply {
+                hint = "Найти участника по имени или @username"; setSingleLine(); textSize = sp(12.5f)
+                setTextColor(pal.text); setHintTextColor(pal.muted); background = round(pal.panel, 12, pal.hair)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
             }
+            card.addView(memberSearch, LinearLayout.LayoutParams(-1, -2).apply { leftMargin = dp(4); rightMargin = dp(4); bottomMargin = dp(8) })
+            val membersHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), 0, dp(4), 0) }
             card.addView(membersHost, LinearLayout.LayoutParams(-1, -2))
-            membersHost.addView(tv("Загружаю участников…", 12f, pal.muted).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(18), dp(12), dp(18))
-            })
-            apiRequest(JSONObject().put("view", true).put("section", "members").put("conv_id", convId)) { data, error ->
-                if (error != null) {
-                    membersHost.removeAllViews()
-                    membersHost.addView(tv("Не удалось загрузить участников: $error", 12f, pal.muted).apply {
-                        setPadding(dp(12), dp(12), dp(12), dp(12))
-                    })
-                    return@apiRequest
-                }
-                val members = data?.optJSONArray("members") ?: JSONArray()
+            var memberEntries = emptyList<JSONObject>()
+            var memberLoadError: String? = null
+            fun renderMembers() {
                 membersHost.removeAllViews()
-                if (members.length() == 0) {
-                    membersHost.addView(tv("Участников пока нет.", 12f, pal.muted).apply {
-                        setPadding(dp(12), dp(12), dp(12), dp(12))
-                    })
-                    return@apiRequest
+                if (memberLoadError != null) {
+                    membersHost.addView(tv("Не удалось загрузить участников: " + memberLoadError, 12f, pal.muted).apply { setPadding(dp(12), dp(12), dp(12), dp(12)) }); return
                 }
-                for (index in 0 until members.length()) {
-                    val entry = members.optJSONObject(index) ?: continue
+                if (memberEntries.isEmpty()) {
+                    membersHost.addView(tv("Участников пока нет.", 12f, pal.muted).apply { setPadding(dp(12), dp(12), dp(12), dp(12)) }); return
+                }
+                val needle = memberSearch.text?.toString()?.trim()?.removePrefix("@").orEmpty()
+                val filtered = memberEntries.filter { entry ->
+                    val user = entry.optJSONObject("user") ?: JSONObject()
+                    val name = user.optString("name").ifBlank { user.optString("nickname") }
+                    needle.isBlank() || name.contains(needle, true) || user.optString("username").contains(needle, true)
+                }
+                membersHost.addView(tv("Показано " + filtered.size + " из " + memberEntries.size, 10.5f, pal.muted).apply { setPadding(dp(10), dp(3), dp(10), dp(7)) })
+                if (filtered.isEmpty()) {
+                    membersHost.addView(tv("Никого не нашли. Проверь имя или username.", 12f, pal.muted).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(18), dp(12), dp(18)) }); return
+                }
+                for (entry in filtered) {
                     val user = entry.optJSONObject("user") ?: continue
                     val userId = user.optLong("id", 0L)
-                    val name = user.optString("name").ifBlank {
-                        user.optString("nickname").ifBlank { user.optString("username").ifBlank { "Пользователь" } }
-                    }
+                    val name = user.optString("name").ifBlank { user.optString("nickname").ifBlank { user.optString("username").ifBlank { "Пользователь" } } }
                     val username = user.optString("username").takeIf { it.isNotBlank() }?.let { "@$it" } ?: ""
-                    val role = when (entry.optString("role")) {
-                        "owner" -> "Создатель"
-                        "admin" -> "Администратор"
-                        else -> "Участник"
-                    }
+                    val role = when (entry.optString("role")) { "owner" -> "Создатель"; "admin" -> "Администратор"; else -> "Участник" }
                     val row = LinearLayout(ctx).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(9), dp(8), dp(10), dp(8))
-                        background = android.graphics.drawable.RippleDrawable(
-                            android.content.res.ColorStateList.valueOf(KumarTheme.alpha(pal.accent, 38)),
-                            round(Color.TRANSPARENT, 14),
-                            null
-                        )
-                        isClickable = userId != 0L
-                        isFocusable = userId != 0L
-                        contentDescription = "Открыть профиль $name"
+                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(9), dp(8), dp(10), dp(8))
+                        background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(KumarTheme.alpha(pal.accent, 38)), round(Color.TRANSPARENT, 14), null)
+                        isClickable = userId != 0L; isFocusable = userId != 0L; contentDescription = "Открыть профиль " + name
                         if (userId != 0L) setOnClickListener { showUserProfile(userId) }
                     }
-                    row.addView(marketAvatarView(user, name.trim().take(1).uppercase().ifBlank { "?" }, 42),
-                        LinearLayout.LayoutParams(dp(42), dp(42)))
-                    val labels = LinearLayout(ctx).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(11), 0, 0, 0)
-                    }
-                    labels.addView(tv(name, 13.5f, pal.text, true).apply {
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                    })
-                    val sub = listOf(username, role).filter { it.isNotBlank() }.joinToString(" · ")
-                    labels.addView(tv(sub, 10.5f, pal.muted).apply {
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                    })
-                    row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
-                    row.addView(tv("›", 22f, pal.muted), LinearLayout.LayoutParams(dp(20), dp(32)))
+                    row.addView(marketAvatarView(user, name.trim().take(1).uppercase().ifBlank { "?" }, 42), LinearLayout.LayoutParams(dp(42), dp(42)))
+                    val labels = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(11), 0, 0, 0) }
+                    labels.addView(tv(name, 13.5f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                    labels.addView(tv(listOf(username, role).filter { it.isNotBlank() }.joinToString(" · "), 10.5f, pal.muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                    row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(tv("›", 22f, pal.muted), LinearLayout.LayoutParams(dp(20), dp(32)))
                     membersHost.addView(row, LinearLayout.LayoutParams(-1, -2))
                 }
             }
+            memberSearch.addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) { renderMembers() }
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            })
+            fun loadMembers() {
+                memberLoadError = null
+                membersHost.removeAllViews()
+                membersHost.addView(tv("Загружаю участников…", 12f, pal.muted).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(18), dp(12), dp(18)) })
+                apiRequest(JSONObject().put("view", true).put("section", "members").put("conv_id", convId)) { data, error ->
+                    memberLoadError = error
+                    memberEntries = if (error == null) { val array = data?.optJSONArray("members") ?: JSONArray(); (0 until array.length()).mapNotNull { array.optJSONObject(it) } } else emptyList()
+                    renderMembers()
+                }
+            }
+            loadMembers()
         }
         val scroll = ScrollView(ctx).apply {
             isFillViewport = false
