@@ -4424,110 +4424,75 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    /** Shared compact profile card for peer previews and profile overlays. */
     private fun profileCard(user: JSONObject, own: Boolean): LinearLayout {
-            val name = user.optString("name", "Пользователь")
-            val username = user.optString("username").ifBlank { "не задан" }
-            val id = user.optString("kumar_id").ifBlank { "—" }
-            val card = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(18), dp(14), dp(18), dp(14))
-                background = round(pal.panel, 20, pal.stroke)
+        val name = user.optString("name", "Пользователь").ifBlank { "Пользователь" }
+        val username = user.optString("username").ifBlank { "не задан" }
+        val id = user.optString("kumar_id").ifBlank { "—" }
+        val style = user.optJSONObject("market")
+        val theme = when (style?.optJSONObject("theme")?.optString("value")) {
+            "blood" -> KumarTheme.primary
+            "ice" -> Color.rgb(56, 189, 248)
+            "gold" -> Color.rgb(245, 196, 81)
+            else -> pal.stroke
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(15), dp(16), dp(15))
+            background = round(pal.panel, 22, theme)
+        }
+        val cover = profilePhoto(user.optJSONObject("cover_photo"))
+        if (cover != null) card.addView(ImageView(ctx).apply {
+            setImageBitmap(cover)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = round(pal.bg, 16)
+            clipToOutline = true
+        }, LinearLayout.LayoutParams(-1, dp(112)).apply { bottomMargin = dp(13) })
+
+        val identity = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val avatar = marketAvatarView(user, name.take(1).uppercase().ifBlank { "K" }, 76)
+        identity.addView(avatar, LinearLayout.LayoutParams(dp(76), dp(76)))
+        val details = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+        val marks = listOf(style?.optJSONObject("badge")?.optString("value").orEmpty(),
+            style?.optJSONObject("exclusive")?.optString("value")?.let { "👑 $it" }.orEmpty())
+            .filter { it.isNotBlank() }.joinToString(" ")
+        details.addView(tv(name + if (marks.isNotBlank()) " $marks" else "", 18f, marketNameColor(user), true).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        details.addView(tv("@$username", 12f, pal.muted))
+        details.addView(tv(if (user.optBoolean("online")) "● В сети" else "Kumar ID · $id",
+            10.5f, if (user.optBoolean("online")) pal.ok else pal.muted))
+        identity.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(identity)
+
+        style?.optJSONObject("effect")?.optString("value")?.takeIf { it.isNotBlank() }?.let {
+            card.addView(marketEffectView(it), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(9) })
+        }
+        val bio = user.optString("bio").ifBlank { "Описание пока не добавлено." }
+        card.addView(tv(bio, 13f, pal.text).apply { setPadding(0, dp(12), 0, dp(10)) })
+        val divider = View(ctx).apply { setBackgroundColor(pal.hair) }
+        card.addView(divider, LinearLayout.LayoutParams(-1, dp(1)).apply { bottomMargin = dp(9) })
+        val idRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        idRow.addView(tv("Kumar ID", 11f, pal.muted), LinearLayout.LayoutParams(0, -2, 1f))
+        idRow.addView(tv(id, 12f, pal.accent, true).apply {
+            setOnClickListener {
+                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                    ?.setPrimaryClip(ClipData.newPlainText("Kumar ID", id))
+                toast("Kumar ID скопирован")
             }
-            val avatar = marketAvatarView(
-                user,
-                name.trim().take(1).ifBlank { "K" }.uppercase(),
-                112
-            )
-            val cover = profilePhoto(user.optJSONObject("cover_photo"))
-            if (cover != null) card.addView(ImageView(ctx).apply {
-                setImageBitmap(cover)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                clipToOutline = true
-                background = round(pal.bg, 18, pal.stroke)
-            }, LinearLayout.LayoutParams(-1, dp(144)).apply { bottomMargin = dp(14) })
-            // Купленные в Kumar Market предметы, надетые владельцем профиля.
-            val style = user.optJSONObject("market")
-            fun styleValue(slot: String) = style?.optJSONObject(slot)?.optString("value").orEmpty()
-            val themeColor = when (styleValue("theme")) {
-                "blood" -> KumarTheme.primary; "ice" -> Color.rgb(56, 189, 248); "gold" -> Color.rgb(245, 196, 81); else -> 0
-            }
-            if (themeColor != 0) card.background = round(pal.panel, 20, themeColor)
-            val nameColor = styleValue("color").let { c -> try { if (c.startsWith("#")) Color.parseColor(c) else pal.text } catch (_: Exception) { pal.text } }
-            card.addView(avatar, LinearLayout.LayoutParams(dp(112), dp(112)).apply { bottomMargin = dp(12) })
-            val profileMarks = listOf(styleValue("badge"), styleValue("exclusive").takeIf { it.isNotBlank() }?.let { "👑 $it" }.orEmpty())
-                .filter { it.isNotBlank() }.joinToString(" ")
-            card.addView(tv(name + (if (profileMarks.isNotBlank()) " $profileMarks" else ""), 21f, nameColor, true))
-            styleValue("effect").takeIf { it.isNotBlank() }?.let { fx ->
-                card.addView(marketEffectView(fx), LinearLayout.LayoutParams(-2, -2).apply {
-                    topMargin = dp(7); bottomMargin = dp(3)
-                })
-            }
-            styleValue("music").takeIf { it.isNotBlank() }?.let { card.addView(tv("♪ $it", 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER }) }
-            style?.optJSONArray("stickers")?.let { packs ->
-                if (packs.length() > 0) {
-                    val packText = (0 until packs.length()).joinToString("  ") { packs.optString(it) }
-                    card.addView(tv("Стикеры Market: $packText", 12f, pal.muted).apply {
-                        gravity = Gravity.CENTER
-                        setPadding(0, dp(6), 0, dp(2))
-                    })
-                }
-            }
-            card.addView(tv("@$username", 13f, pal.muted))
-            card.addView(tv("Kumar ID: $id", 13f, pal.accent, true).apply {
-                setPadding(0, dp(8), 0, dp(8))
-                setOnClickListener {
-                    (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
-                        ?.setPrimaryClip(ClipData.newPlainText("Kumar ID", id))
-                    toast("Kumar ID скопирован")
-                }
-            })
-            val bio = user.optString("bio").ifBlank { "Описание пока не добавлено." }
-            card.addView(tv(bio, 13f, pal.text).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(4), dp(4), dp(4), dp(10))
-            })
-            if (id != "—") {
-                try {
-                    val matrix = QRCodeWriter().encode("kumar://id/$id", BarcodeFormat.QR_CODE, 220, 220)
-                    val bitmap = Bitmap.createBitmap(220, 220, Bitmap.Config.ARGB_8888)
-                    for (x in 0 until 220) for (y in 0 until 220)
-                        bitmap.setPixel(x, y, if (matrix[x, y]) Color.rgb(16, 10, 13) else Color.WHITE)
-                    card.addView(ImageView(ctx).apply {
-                        setImageBitmap(bitmap)
-                        contentDescription = "QR-код профиля Kumar"
-                        setPadding(dp(8), dp(8), dp(8), dp(8))
-                        background = round(Color.WHITE, 14)
-                    }, LinearLayout.LayoutParams(dp(176), dp(176)))
-                } catch (_: Exception) { }
-            }
-            if (own) {
-            val music = user.optJSONObject("intro_music")
-            card.addView(tv(
-                if (music != null) "♫ Музыкальное приветствие: " + if (music.optBoolean("enabled", true)) "включено" else "выключено"
-                else "♫ Музыкальное приветствие не задано",
-                12f, pal.muted
-            ).apply { setPadding(0, dp(12), 0, dp(4)) })
-            card.addView(tv("♫ ДОБАВИТЬ / СМЕНИТЬ МУЗЫКУ", 12f, pal.accent, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(12), dp(8), dp(8))
-                setOnClickListener { pickProfileMusic() }
-            })
-            if (music != null) card.addView(tv("УДАЛИТЬ МУЗЫКУ", 11f, pal.warn, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                setOnClickListener {
-                    apiRequest(JSONObject().put("action", "profile_music_update").put("remove", true)) { _, err ->
-                        if (err != null) toast(err) else { toast("Музыка профиля удалена."); loadProfile() }
-                    }
-                }
-            })
-            }
-            card.addView(tv("Отсканируй QR-код или скопируй Kumar ID, чтобы поделиться профилем.", 10.5f, pal.muted).apply {
-                gravity = Gravity.CENTER
+        })
+        card.addView(idRow)
+        val music = user.optJSONObject("intro_music")
+        if (music != null) {
+            card.addView(tv(if (music.optBoolean("enabled", true)) "♫ Музыкальное приветствие включено"
+                else "♫ Музыкальное приветствие выключено", 11f, pal.muted).apply {
                 setPadding(0, dp(8), 0, 0)
             })
-            return card
+        }
+        if (own) card.addView(profileAction("Изменить музыку") { pickProfileMusic() },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        return card
     }
 
     /** Opens the bottom "Профиль" tab; set by MainActivity. */
