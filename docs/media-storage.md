@@ -31,10 +31,10 @@ API and database metadata.
 
 The signed release workflow expects these GitHub Actions repository secrets:
 
-- `ANDROID_KEYSTORE_BASE64`: base64-encoded existing release keystore
-- `ANDROID_KEYSTORE_PASSWORD`
-- `ANDROID_KEY_ALIAS`
-- `ANDROID_KEY_PASSWORD`
+- `KEYSTORE_BASE64`: base64-encoded existing release keystore
+- `KEYSTORE_PASSWORD`
+- `KEY_ALIAS`
+- `KEY_PASSWORD`
 
 The keystore must be the same signing identity used for existing public installs,
 otherwise Android will reject the APK as an update. After adding the secrets and
