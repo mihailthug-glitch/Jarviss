@@ -219,7 +219,7 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                 setTextColor(if (verified) Color.rgb(105, 174, 255) else Color.WHITE)
                 if (verified) setOnClickListener {
                     android.app.AlertDialog.Builder(ctx)
-                        .setMessage("Синяя галочка означает что аккаунт верифицирован и подлинность аккаунта подтверждена")
+                        .setMessage("Синяя галочка означает, что аккаунт верифицирован и подлинность аккаунта подтверждена")
                         .setPositiveButton("Понятно", null).show()
                 }
             })
