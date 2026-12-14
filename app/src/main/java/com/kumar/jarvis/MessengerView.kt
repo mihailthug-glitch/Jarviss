@@ -125,6 +125,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var serverOk: Boolean? = null
     private var conversations = JSONArray()
     private var activeConvId: String? = null
+    private var activeKumarAi = false
+    private var kumarAiMessages = JSONArray()
+    private var kumarAiHost: LinearLayout? = null
+    private var kumarAiScroll: ScrollView? = null
+    private var kumarAiInput: EditText? = null
     private var activeConversation: JSONObject? = null
     private var messages = JSONArray()
     private var listHost: LinearLayout? = null
@@ -949,6 +954,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     /** Back first collapses an active call, then returns from a chat to the conversation list. */
     fun handleBackPressed(): Boolean {
         if (peerProfileOverlay != null) { closeUserProfile(); return true }
+        if (activeKumarAi) { closeKumarAiChat(); return true }
         if (activeConvId == null && searchBox?.visibility == View.VISIBLE) { toggleSearch(); return true }
         if (musicPanel != null) {
             musicPanel?.closePanel()
@@ -1129,7 +1135,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var fallbackRefreshCount = 0
 
     private fun loadCurrentScreen() {
-        if (activeConvId == null) {
+        if (activeKumarAi) {
+            loadKumarAiHistory()
+        } else if (activeConvId == null) {
             loadConversations()
         } else {
             fallbackRefreshCount++
@@ -1150,7 +1158,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         persistentPeer?.let { (it.parent as? ViewGroup)?.removeView(it) }
         removeAllViews()
         setBackgroundColor(pal.bg)
-        if (activeConvId == null) buildHomeScreen() else buildChatScreen()
+        if (activeKumarAi) buildKumarAiScreen() else if (activeConvId == null) buildHomeScreen() else buildChatScreen()
         callScreen?.let { screen ->
             if (activeCallId != null && screen.parent == null && miniCallHost == null) attachCallView(screen)
         }
@@ -1404,6 +1412,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         lastListRenderHost = host
         lastListRenderSignature = signature
         host.removeAllViews()
+        if (query.isBlank() && filter == "all") host.addView(kumarAiRow(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         val visible = mutableListOf<JSONObject>()
         for (i in 0 until conversations.length()) {
             val c = conversations.optJSONObject(i) ?: continue
@@ -1471,6 +1480,219 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(0, dp(14), 0, dp(10))
             setOnClickListener { checkServer() }
         })
+    }
+
+
+    private fun kumarAiRow(): View {
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(12), dp(14), dp(12))
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(KumarTheme.alpha(pal.accent, 55)),
+                round(pal.cardFill, 18, pal.accent), null)
+            setOnClickListener { openKumarAiChat() }
+        }
+        val avatar = FrameLayout(ctx).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(255, 54, 75), Color.rgb(115, 7, 28))).apply { cornerRadius = dp(17).toFloat() }
+            addView(tv("K", 27f, Color.WHITE, true).apply { gravity = Gravity.CENTER },
+                FrameLayout.LayoutParams(-1, -1))
+        }
+        row.addView(avatar, LinearLayout.LayoutParams(dp(52), dp(52)))
+        val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
+        info.addView(tv("Кумар ИИ", 15f, pal.text, true))
+        info.addView(tv("Личный диалог • история хранится на сервере", 11.5f, pal.muted).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(tv("›", 26f, pal.accent, true))
+        return row
+    }
+
+    private fun openKumarAiChat() {
+        activeKumarAi = true
+        activeConvId = null
+        activeConversation = null
+        kumarAiMessages = JSONArray()
+        build()
+        loadKumarAiHistory()
+    }
+
+    private fun closeKumarAiChat() {
+        activeKumarAi = false
+        kumarAiInput = null
+        kumarAiHost = null
+        kumarAiScroll = null
+        build()
+        loadConversations()
+    }
+
+    private fun buildKumarAiScreen() {
+        val root = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(pal.bg) }
+        addView(root, LayoutParams(-1, -1))
+        val top = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(14), dp(8))
+            background = round(pal.panel, 0)
+            elevation = dp(3).toFloat()
+        }
+        top.addView(flatIcon(R.drawable.ic_back, "Назад к чатам") { closeKumarAiChat() },
+            LinearLayout.LayoutParams(dp(44), dp(44)))
+        val avatar = FrameLayout(ctx).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(255, 54, 75), Color.rgb(115, 7, 28))).apply { cornerRadius = dp(14).toFloat() }
+            addView(tv("K", 24f, Color.WHITE, true).apply { gravity = Gravity.CENTER },
+                FrameLayout.LayoutParams(-1, -1))
+        }
+        top.addView(avatar, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val title = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
+        title.addView(tv("Кумар ИИ", 15f, pal.text, true))
+        title.addView(tv("Личный чат", 11f, pal.muted))
+        top.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(tv("⋮", 22f, pal.muted, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(4), dp(4), dp(4))
+            setOnClickListener {
+                AlertDialog.Builder(ctx).setItems(arrayOf("Очистить историю")) { _, _ ->
+                    kumarChatRequest(JSONObject().put("action", "clear")) { data, error ->
+                        if (error != null) toast(error) else {
+                            kumarAiMessages = data?.optJSONArray("messages") ?: JSONArray()
+                            renderKumarAiMessages()
+                        }
+                    }
+                }.show()
+            }
+        })
+        root.addView(top)
+
+        val host = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        kumarAiHost = host
+        val scroll = ScrollView(ctx).apply { isFillViewport = true; addView(host) }
+        kumarAiScroll = scroll
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val composer = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            background = round(pal.glass, 26, pal.hair)
+        }
+        val input = EditText(ctx).apply {
+            hint = "Напиши Кумару…"
+            setTextColor(pal.text); setHintTextColor(pal.muted); textSize = sp(14f)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            minLines = 1; maxLines = 4
+            background = round(pal.bg, 20, pal.stroke)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+        kumarAiInput = input
+        composer.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+        composer.addView(tv("➤", 21f, pal.onAccent, true).apply {
+            gravity = Gravity.CENTER
+            background = round(pal.accent, 22)
+            setPadding(dp(13), dp(9), dp(13), dp(9))
+            setOnClickListener { sendKumarAiMessage() }
+            Glass.pressable(this)
+        }, LinearLayout.LayoutParams(dp(46), dp(46)).apply { leftMargin = dp(8) })
+        root.addView(composer, LinearLayout.LayoutParams(-1, -2).apply {
+            leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(8)
+        })
+        renderKumarAiMessages()
+    }
+
+    private fun renderKumarAiMessages() {
+        val host = kumarAiHost ?: return
+        host.removeAllViews()
+        if (kumarAiMessages.length() == 0) {
+            host.addView(tv("Я Кумар. Пиши сюда, история нашего диалога будет доступна после повторного входа.", 13f, pal.muted).apply {
+                gravity = Gravity.CENTER; setPadding(dp(24), dp(28), dp(24), dp(28))
+            })
+        }
+        for (i in 0 until kumarAiMessages.length()) {
+            val item = kumarAiMessages.optJSONObject(i) ?: continue
+            val mine = item.optString("role") == "user"
+            val line = LinearLayout(ctx).apply {
+                gravity = if (mine) Gravity.END else Gravity.START
+                setPadding(0, dp(3), 0, dp(3))
+            }
+            val bubble = TextView(ctx).apply {
+                text = item.optString("text")
+                textSize = sp(14f); setTextColor(pal.text)
+                setPadding(dp(13), dp(10), dp(13), dp(10))
+                background = round(if (mine) pal.bubbleOut else pal.cardFill, 17,
+                    if (mine) pal.accent else pal.hair)
+                maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
+            }
+            line.addView(bubble)
+            host.addView(line, LinearLayout.LayoutParams(-1, -2))
+        }
+        kumarAiScroll?.post { kumarAiScroll?.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun loadKumarAiHistory() {
+        kumarChatRequest(JSONObject().put("action", "history")) { data, error ->
+            if (!activeKumarAi) return@kumarChatRequest
+            if (data != null) {
+                kumarAiMessages = data.optJSONArray("messages") ?: JSONArray()
+                renderKumarAiMessages()
+            } else if (error != null) toast(error)
+        }
+    }
+
+    private fun sendKumarAiMessage() {
+        val input = kumarAiInput ?: return
+        val value = input.text.toString().trim()
+        if (value.isBlank()) return
+        if (value.length > 2000) { toast("Максимум 2000 символов."); return }
+        input.setText("")
+        val pending = JSONObject().put("role", "user").put("text", value).put("ts", System.currentTimeMillis() / 1000.0)
+        kumarAiMessages.put(pending)
+        renderKumarAiMessages()
+        kumarChatRequest(JSONObject().put("action", "send").put("text", value)) { data, error ->
+            if (!activeKumarAi) return@kumarChatRequest
+            if (data != null) {
+                kumarAiMessages = data.optJSONArray("messages") ?: kumarAiMessages
+                renderKumarAiMessages()
+            } else {
+                toast(error ?: "Кумар пока не ответил. Сообщение сохранено на сервере.")
+                loadKumarAiHistory()
+            }
+        }
+    }
+
+    private fun kumarChatRequest(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
+        if (!Auth.isLoggedIn(ctx)) { callback(null, "Сначала войди в аккаунт."); return }
+        io.execute {
+            var connection: HttpURLConnection? = null
+            try {
+                val token = Auth.accessToken(ctx)
+                if (token.isBlank()) throw IllegalStateException("Сессия истекла. Войди снова.")
+                val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
+                if (!base.startsWith("https://")) throw IllegalStateException("Для чата требуется HTTPS.")
+                connection = (URL("$base/jarvis/kumar-chat").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"; connectTimeout = 10000; readTimeout = 60000; doOutput = true
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Accept", "application/json")
+                }
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val json = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                if (status in 200..299 && json.optBoolean("ok")) {
+                    handler.post { callback(json, null) }
+                } else {
+                    val message = json.optString("msg").ifBlank { "Ошибка чата: HTTP $status" }
+                    handler.post { callback(null, message) }
+                }
+            } catch (e: Exception) {
+                val message = e.message ?: "Нет связи с сервером."
+                handler.post { callback(null, message) }
+            } finally { connection?.disconnect() }
+        }
     }
 
     private fun conversationRow(conv: JSONObject): View {
