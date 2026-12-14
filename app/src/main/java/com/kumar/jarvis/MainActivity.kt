@@ -301,8 +301,13 @@ class MainActivity : Activity() {
             if (intent?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) == true) return // never cover an incoming call
             val updatePrefs = getSharedPreferences("kumar_update_prompt", MODE_PRIVATE)
             val deferredBuild = updatePrefs.getInt("deferred_build", 0)
+            val deferredUntil = updatePrefs.getLong("deferred_until", 0L)
             if (deferredBuild > 0 && Updater.currentBuild(this) >= deferredBuild) {
-                updatePrefs.edit().remove("deferred_build").apply()
+                updatePrefs.edit().remove("deferred_build").remove("deferred_until").apply()
+            } else if (deferredBuild == info.build && System.currentTimeMillis() < deferredUntil) {
+                return
+            } else if (deferredBuild == info.build) {
+                updatePrefs.edit().remove("deferred_build").remove("deferred_until").apply()
             }
             if (promptedBuild >= info.build) return
             promptedBuild = info.build
@@ -319,13 +324,22 @@ class MainActivity : Activity() {
                     downloadAndInstall(info) { openUpdate(info) }
                 }
                 .setNegativeButton("Напомнить позже") { _, _ ->
-                    updatePrefs.edit().putInt("deferred_build", info.build).apply()
+                    updatePrefs.edit().putInt("deferred_build", info.build).putLong("deferred_until", System.currentTimeMillis() + 24 * 3600_000L).apply()
                 }
                 .show()
         }
-        Updater.check(this, true) { info, _ ->
-            showUpdate(info, false)
-            if (info != null) promptUpdate(info)
+        // Wait until the Activity content is attached before showing GlassDialog.
+        // The previous callback could beat setContentView() on a fast network and lose the popup.
+        root.post {
+            if (!isFinishing && !isDestroyed) {
+                Updater.check(this, true) { info, _ ->
+                    root.post {
+                        if (isFinishing || isDestroyed) return@post
+                        showUpdate(info, false)
+                        if (info != null) promptUpdate(info)
+                    }
+                }
+            }
         }
 
         val hero = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(4), dp(8), dp(4), dp(4)) }
