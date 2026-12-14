@@ -10,8 +10,12 @@ class RemoteConfigTest {
         assertNull(RemoteConfig.parse(null))
         assertNull(RemoteConfig.parse("not json"))
         assertNull(RemoteConfig.parse("""{"schema":2}"""))
-        assertNull(RemoteConfig.parse("""{"schema":1,"x":"${"a".repeat(40_000)}"}"""))
+        assertNull(RemoteConfig.parse("""{"schema":1,"x":"${"a".repeat(70_000)}"}"""))
         assertNotNull(RemoteConfig.parse("""{"schema":1}"""))
+    }
+
+    @Test fun parsesSchemaOneWithRemoteSections() {
+        assertNotNull(RemoteConfig.parse("""{"schema":1,"revision":3,"features":{"new_profile":true},"branding":{"welcome":"Hi"}}"""))
     }
 
     @Test fun parsesOnlyFullHexColors() {

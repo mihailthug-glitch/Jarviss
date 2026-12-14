@@ -30,6 +30,7 @@ import android.widget.TextView
 
 class MainActivity : Activity() {
     private var messengerView: MessengerView? = null
+    private var feedView: KumarFeedView? = null
     private var authGate: AuthGateView? = null
     private var lockView: View? = null
     private var backHandler: (() -> Boolean)? = null
@@ -301,8 +302,13 @@ class MainActivity : Activity() {
             if (intent?.getBooleanExtra(KumarFirebaseMessagingService.EXTRA_CALL_PUSH, false) == true) return // never cover an incoming call
             val updatePrefs = getSharedPreferences("kumar_update_prompt", MODE_PRIVATE)
             val deferredBuild = updatePrefs.getInt("deferred_build", 0)
+            val deferredUntil = updatePrefs.getLong("deferred_until", 0L)
             if (deferredBuild > 0 && Updater.currentBuild(this) >= deferredBuild) {
-                updatePrefs.edit().remove("deferred_build").apply()
+                updatePrefs.edit().remove("deferred_build").remove("deferred_until").apply()
+            } else if (deferredBuild == info.build && System.currentTimeMillis() < deferredUntil) {
+                return
+            } else if (deferredBuild == info.build) {
+                updatePrefs.edit().remove("deferred_build").remove("deferred_until").apply()
             }
             if (promptedBuild >= info.build) return
             promptedBuild = info.build
@@ -315,17 +321,26 @@ class MainActivity : Activity() {
                     (if (notes.isNotBlank()) "\n\n$notes" else "") +
                     "\n\nПриложение скачает обновление и предложит установить его поверх.")
                 .setPositiveButton("Скачать и установить") { _, _ ->
-                    updatePrefs.edit().remove("deferred_build").apply()
+                    updatePrefs.edit().remove("deferred_build").remove("deferred_until").apply()
                     downloadAndInstall(info) { openUpdate(info) }
                 }
                 .setNegativeButton("Напомнить позже") { _, _ ->
-                    updatePrefs.edit().putInt("deferred_build", info.build).apply()
+                    updatePrefs.edit().putInt("deferred_build", info.build).putLong("deferred_until", System.currentTimeMillis() + 24 * 3600_000L).apply()
                 }
                 .show()
         }
-        Updater.check(this, true) { info, _ ->
-            showUpdate(info, false)
-            if (info != null) promptUpdate(info)
+        // Wait until the Activity content is attached before showing GlassDialog.
+        // The previous callback could beat setContentView() on a fast network and lose the popup.
+        root.post outer@{
+            if (!isFinishing && !isDestroyed) {
+                Updater.check(this, true) { info, _ ->
+                    root.post inner@{
+                        if (isFinishing || isDestroyed) return@inner
+                        showUpdate(info, false)
+                        if (info != null) promptUpdate(info)
+                    }
+                }
+            }
         }
 
         val hero = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(4), dp(8), dp(4), dp(4)) }
@@ -599,17 +614,23 @@ class MainActivity : Activity() {
         look.visibility = View.GONE
         setup.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
         permissions.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
-        // --- Нижняя навигация: ИИ Kumar / Messenger. Обе вкладки живут постоянно, сервис помощника не затрагивается. ---
+        // Главная лента Kumar и остальные разделы приложения.
         val messenger = MessengerView(this).also { messengerView = it }
+        val feed = KumarFeedView(this).also { view ->
+            feedView = view
+            view.onForwardPost = { author, body -> messenger.forwardFeedPost(author, body) }
+        }
         val content = FrameLayout(this)
-        content.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        content.addView(feed, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(messenger, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val profile = messenger.profilePage()
-        content.addView(profile, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val market = KumarMarketView(this)
-        content.addView(market, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val christmasTree = ChristmasTreeView(this)
         content.addView(christmasTree, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val market = KumarMarketView(this)
+        content.addView(market, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val profile = messenger.profilePage()
+        content.addView(profile, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // Старый AI dashboard сохраняем как Settings: переключатели, диагностика и разрешения не теряются.
+        content.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val snowOverlay = ChristmasSnowView(this)
         content.addView(snowOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val bar = LinearLayout(this).apply { setPadding(dp(10), dp(6), dp(10), dp(8)) }
@@ -619,32 +640,28 @@ class MainActivity : Activity() {
             addView(TextView(this@MainActivity).apply { text = name; textSize = 11f; gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD); tag = "name"; setPadding(0, dp(2), 0, 0) })
             Glass.pressable(this)
         }
-        val tabAi = tab(R.drawable.ic_ai, "ИИ Kumar")
-        // Keep the bottom navigation identical to the original icon + label layout.
-        // The account avatar belongs in the Messenger screen header next to "Чаты".
-        val tabMsg = tab(R.drawable.ic_chat, "Messenger")
+        val tabHome = tab(R.drawable.ic_home_feed, "Главная")
+        val tabMsg = tab(R.drawable.ic_chat, "Чаты")
         val tabTree = tab(R.drawable.ic_christmas_tree, "Ёлочка").apply { getChildAt(0).setTag("christmas") }
         val tabWallet = tab(R.drawable.ic_wallet, "Market")
         val tabProfile = tab(R.drawable.ic_person, "Профиль")
-        bar.addView(tabAi, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        bar.addView(tabTree, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        bar.addView(tabMsg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        bar.addView(tabWallet, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) })
-        bar.addView(tabProfile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val tabSettings = tab(R.drawable.ic_settings, "Настройки")
+        for (item in listOf(tabHome, tabMsg, tabTree, tabWallet, tabProfile, tabSettings)) {
+            bar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (item !== tabSettings) rightMargin = dp(3)
+            })
+        }
         val frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         frame.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         frame.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        // Kumar always opens on Messenger, regardless of the tab used in the previous session.
-        var current = 1
+        var current = 0
         fun paint() {
             val mp = messenger.palette()
-            val themed = current != 0
-            val accent = if (themed) mp.accent else cyan
-            val dim = if (themed) mp.muted else muted
-            // Translucent wine bar; the active tab is tinted with the accent, not filled with it.
-            bar.setBackgroundColor(if (themed) mp.glass else KumarTheme.alpha(KumarTheme.surface, 238))
-            window.navigationBarColor = if (themed) mp.panel else KumarTheme.surface
-            val navItems = listOf(tabAi to 0, tabTree to 2, tabMsg to 1, tabWallet to 3, tabProfile to 4)
+            val accent = mp.accent
+            val dim = mp.muted
+            bar.setBackgroundColor(mp.glass)
+            window.navigationBarColor = mp.panel
+            val navItems = listOf(tabHome to 0, tabMsg to 1, tabTree to 2, tabWallet to 3, tabProfile to 4, tabSettings to 5)
             for ((t, pageIndex) in navItems) {
                 val on = pageIndex == current
                 val tint = if (on) accent else dim
@@ -657,10 +674,10 @@ class MainActivity : Activity() {
             }
         }
         fun select(idx: Int, animate: Boolean) {
-            val pages = listOf<View>(scroll, messenger, christmasTree, market, profile)
+            val pages = listOf<View>(feed, messenger, christmasTree, market, profile, scroll)
             val forward = idx > current
             current = idx
-            p.edit().putString("nav_tab", listOf("ai", "msg", "tree", "market", "profile")[idx]).apply()
+            p.edit().putString("nav_tab", listOf("home", "msg", "tree", "market", "profile", "settings")[idx]).apply()
             for ((i, page) in pages.withIndex()) {
                 page.animate().cancel()
                 page.alpha = 1f; page.translationX = 0f
@@ -676,9 +693,14 @@ class MainActivity : Activity() {
             if (idx == 2) christmasTree.refresh()
             if (idx == 3) market.onSelected()
             if (idx == 4) messenger.loadProfile()
-            window.statusBarColor = if (idx == 0) bg else messenger.palette().bg
+            if (idx == 5) refreshDashboard()
+            window.statusBarColor = messenger.palette().bg
         }
         messenger.onOpenProfile = { if (current != 4) select(4, true) }
+        messenger.onOpenFeedPost = { postId ->
+            if (current != 0) select(0, true)
+            feedView?.openPost(postId)
+        }
         messenger.onOpenMarket = { if (current != 3) select(3, true) }
         messenger.ensureOwnProfile()
         market.onOpenProfile = { if (current != 4) select(4, true) }
@@ -686,22 +708,22 @@ class MainActivity : Activity() {
         openMessengerTab = { if (current != 1) select(1, false) }
         backHandler = {
             if (current == 1) {
-                if (messenger.handleBackPressed()) true
-                else { select(0, true); true }
-            } else if (current == 2 || current == 3 || current == 4) {
-                select(0, true)
-                true
-            } else if (currentPanel != "home") {
+                messenger.handleBackPressed()
+            } else if (current == 5 && currentPanel != "home") {
                 showPanel("home")
                 true
-            } else false
+            } else {
+                select(1, true)
+                true
+            }
         }
-        messenger.onPalette = { paint(); if (current != 0) window.statusBarColor = it.bg }
-        tabAi.setOnClickListener { if (current != 0) select(0, true) }
+        messenger.onPalette = { paint(); window.statusBarColor = it.bg }
+        tabHome.setOnClickListener { if (current != 0) select(0, true) }
         tabMsg.setOnClickListener { if (current != 1) select(1, true) }
         tabTree.setOnClickListener { if (current != 2) select(2, true) }
-        tabProfile.setOnClickListener { if (current != 4) select(4, true) }
         tabWallet.setOnClickListener { if (current != 3) select(3, true) }
+        tabProfile.setOnClickListener { if (current != 4) select(4, true) }
+        tabSettings.setOnClickListener { if (current != 5) select(5, true) }
         setContentView(frame)
         select(current, false)
         consumeIncomingCallIntent(intent)
@@ -908,6 +930,7 @@ class MainActivity : Activity() {
             if (resultCode == Activity.RESULT_OK) { (lockView?.parent as? ViewGroup)?.removeView(lockView); lockView = null; leftAt = 0L }
             return
         }
+        if (requestCode == KumarFeedView.REQUEST_PICK_FEED_MEDIA && resultCode == Activity.RESULT_OK) feedView?.onMediaPicked(data?.data)
         if (requestCode == MessengerView.REQUEST_PICK_IMAGE && resultCode == Activity.RESULT_OK) messengerView?.onImagePicked(data?.data)
         if (requestCode == MessengerView.REQUEST_PICK_VIDEO && resultCode == Activity.RESULT_OK) messengerView?.onVideoPicked(data?.data)
         if (requestCode == MessengerView.REQUEST_PICK_PROFILE_IMAGE) {

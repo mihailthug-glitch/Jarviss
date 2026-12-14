@@ -1,0 +1,537 @@
+package com.kumar.jarvis
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Base64
+import android.graphics.BitmapFactory
+import android.widget.ImageView
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import java.io.File
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
+
+/** Главная: лента Kumar с серверными публикациями, лайками и комментариями. */
+class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
+    private val ui = Handler(Looper.getMainLooper())
+    private val list = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val accountStatus = TextView(ctx).apply {
+        textSize = 11f
+        setTextColor(Color.rgb(178, 157, 170))
+        setPadding(dp(2), 0, dp(2), dp(10))
+    }
+    private var attachedMedia: JSONObject? = null
+    private val mediaStatus = TextView(ctx).apply { textSize = 11f; setTextColor(Color.rgb(255, 145, 170)); visibility = GONE }
+    private val composer = EditText(ctx).apply {
+        hint = "Что нового?"
+        setTextColor(Color.WHITE)
+        setHintTextColor(Color.LTGRAY)
+        minLines = 2
+        maxLines = 5
+        background = panel()
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+    }
+    private val officialToggle = TextView(ctx).apply {
+        text = "◯  Опубликовать от Kumar-Redaction"
+        setTextColor(Color.LTGRAY)
+        textSize = 12f
+        visibility = GONE
+        tag = false
+        setOnClickListener {
+            tag = tag != true
+            text = if (tag == true) "🔴  Опубликовать от Kumar-Redaction" else "◯  Опубликовать от Kumar-Redaction"
+        }
+    }
+    var onForwardPost: ((String, String) -> Unit)? = null
+    private var cursor = 0L
+    private var busy = false
+
+    init {
+        setBackgroundColor(Color.rgb(17, 10, 15))
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(15), dp(14), dp(15), dp(8))
+        }
+        addView(root, LayoutParams(-1, -1))
+        root.addView(LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(ctx).apply {
+                text = "Главная"
+                textSize = 25f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(button("↻") { refresh() })
+        })
+        root.addView(TextView(ctx).apply {
+            text = "Новости Kumar и публикации сообщества"
+            textSize = 12f
+            setTextColor(Color.LTGRAY)
+            setPadding(0, dp(3), 0, dp(12))
+        })
+        root.addView(accountStatus)
+        val compose = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = panel()
+            setPadding(dp(11), dp(11), dp(11), dp(10))
+        }
+        compose.addView(composer, LinearLayout.LayoutParams(-1, -2))
+        compose.addView(mediaStatus)
+        compose.addView(LinearLayout(ctx).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            addView(button("＋ Фото / видео") { pickMedia() })
+            addView(button("✕ Убрать") { attachedMedia = null; mediaStatus.visibility = GONE })
+        })
+        compose.addView(officialToggle)
+        compose.addView(LinearLayout(ctx).apply {
+            gravity = Gravity.END
+            addView(button("Опубликовать", true) { publish() })
+        })
+        root.addView(compose)
+        val scroll = ScrollView(ctx)
+        scroll.addView(list)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(12) })
+        scroll.setOnScrollChangeListener { _, _, y, _, old ->
+            if (y > old && y + scroll.height >= list.height - dp(180)) more()
+        }
+        refresh()
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun panel() = GradientDrawable().apply {
+        setColor(Color.rgb(35, 22, 30))
+        cornerRadius = dp(16).toFloat()
+        setStroke(dp(1), Color.rgb(76, 43, 58))
+    }
+    private fun button(label: String, primary: Boolean = false, click: () -> Unit) =
+        TextView(ctx).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = if (primary) 12f else 17f
+            setTextColor(if (primary) Color.WHITE else Color.rgb(255, 105, 140))
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            if (primary) background = GradientDrawable().apply {
+                setColor(Color.rgb(183, 34, 73)); cornerRadius = dp(12).toFloat()
+            }
+            setOnClickListener { click() }
+        }
+
+    private fun call(data: JSONObject): JSONObject {
+        val token = Auth.accessToken(ctx)
+        if (token.isBlank()) return JSONObject().put("ok", false).put("msg", "Войди в аккаунт.")
+        val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
+            ?: "https://kumar-os.duckdns.org").trimEnd('/')
+        val c = URL(base + "/jarvis/feed").openConnection() as HttpURLConnection
+        return try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 10000
+            c.readTimeout = 20000
+            c.doOutput = true
+            c.setRequestProperty("Authorization", "Bearer " + token)
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            c.outputStream.use { it.write(data.toString().toByteArray(Charsets.UTF_8)) }
+            val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
+            JSONObject(stream?.bufferedReader()?.use { it.readText() } ?: "{}")
+        } finally { c.disconnect() }
+    }
+
+    private fun uploadMedia(bytes: ByteArray, mime: String): JSONObject {
+        val token = Auth.accessToken(ctx)
+        require(token.isNotBlank()) { "Войди в аккаунт." }
+        val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
+            ?: "https://kumar-os.duckdns.org").trimEnd('/')
+        val c = URL(base + "/jarvis/media/upload").openConnection() as HttpURLConnection
+        return try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 15000
+            c.readTimeout = 90000
+            c.doOutput = true
+            c.setFixedLengthStreamingMode(bytes.size)
+            c.setRequestProperty("Authorization", "Bearer " + token)
+            c.setRequestProperty("Content-Type", mime)
+            c.outputStream.use { it.write(bytes) }
+            val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
+            val response = JSONObject(stream?.bufferedReader()?.use { it.readText() } ?: "{}")
+            if (!response.optBoolean("ok")) error(response.optString("msg", "Не удалось загрузить файл"))
+            response.optJSONObject("media") ?: error("Сервер не вернул данные файла")
+        } finally { c.disconnect() }
+    }
+
+    private fun downloadMedia(media: JSONObject, postId: Long): File {
+        val mediaId = media.optString("id")
+        val mime = media.optString("mime", "application/octet-stream")
+        val ext = when (mime) {
+            "image/jpeg" -> ".jpg"
+            "image/png" -> ".png"
+            "image/webp" -> ".webp"
+            "image/gif" -> ".gif"
+            "video/webm" -> ".webm"
+            "video/quicktime" -> ".mov"
+            "video/3gpp" -> ".3gp"
+            else -> ".mp4"
+        }
+        val target = File(ctx.cacheDir, if (mediaId.isNotBlank()) "feed-media-$mediaId$ext" else "feed-legacy-$postId$ext")
+        if (target.isFile && target.length() > 0) return target
+        val legacy = media.optString("data")
+        if (legacy.isNotBlank()) {
+            val bytes = Base64.decode(legacy, Base64.DEFAULT)
+            require(bytes.isNotEmpty() && bytes.size <= MAX_MEDIA_BYTES) { "Файл недоступен" }
+            target.writeBytes(bytes)
+            return target
+        }
+        require(mediaId.matches(Regex("^[0-9a-f]{32}$"))) { "Некорректный файл" }
+        val token = Auth.accessToken(ctx)
+        require(token.isNotBlank()) { "Войди в аккаунт." }
+        val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
+            ?: "https://kumar-os.duckdns.org").trimEnd('/')
+        val c = URL(base + "/jarvis/media/" + mediaId).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "GET"
+            c.connectTimeout = 15000
+            c.readTimeout = 90000
+            c.setRequestProperty("Authorization", "Bearer " + token)
+            if (c.responseCode !in 200..299) error("Не удалось скачать медиа (" + c.responseCode + ")")
+            val temp = File(target.parentFile, target.name + ".tmp")
+            c.inputStream.use { input ->
+                temp.outputStream().use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    var total = 0
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= MAX_MEDIA_BYTES) { "Файл превышает лимит 30 МБ" }
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            if (temp.length() <= 0) error("Пустой файл")
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            return target
+        } finally { c.disconnect() }
+    }
+
+    private fun refresh() {
+        if (busy) return
+        busy = true
+        cursor = 0
+        list.removeAllViews()
+        thread {
+            val snap = runCatching { call(JSONObject().put("action", "snapshot")) }.getOrNull()
+            val result = runCatching { call(JSONObject().put("action", "feed").put("limit", 20)) }.getOrNull()
+            ui.post {
+                busy = false
+                val isAdmin = snap?.optBoolean("admin") == true
+                officialToggle.visibility = if (isAdmin) VISIBLE else GONE
+                val linked = snap?.optBoolean("linked") == true
+                val donor = snap?.optInt("donor_tier") ?: 0
+                val prefix = snap?.optString("prefix").orEmpty()
+                accountStatus.text = if (linked) {
+                    "Telegram синхронизирован" + (if (isAdmin) "  ·  ADMIN" else "") +
+                        (if (donor > 0) "  ·  Донат " + donor else "") +
+                        (if (prefix.isNotBlank()) "  ·  " + prefix else "")
+                } else "Привяжи Telegram в Kumar Market, чтобы синхронизировать привилегии"
+                list.removeAllViews()
+                if (result?.optBoolean("ok") != true) {
+                    empty(result?.optString("msg") ?: "Не удалось загрузить ленту")
+                    return@post
+                }
+                render(result.optJSONArray("posts") ?: JSONArray())
+                cursor = result.optLong("next_before")
+                if (list.childCount == 0) empty("Пока тихо. Опубликуй первую запись.")
+            }
+        }
+    }
+
+    private fun more() {
+        if (busy || cursor <= 0) return
+        busy = true
+        val before = cursor
+        thread {
+            val result = runCatching { call(JSONObject().put("action", "feed").put("before", before).put("limit", 20)) }.getOrNull()
+            ui.post {
+                busy = false
+                if (result?.optBoolean("ok") == true) {
+                    render(result.optJSONArray("posts") ?: JSONArray())
+                    cursor = result.optLong("next_before")
+                }
+            }
+        }
+    }
+
+    private fun pickMedia() {
+        try {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            (ctx as? android.app.Activity)?.startActivityForResult(intent, REQUEST_PICK_FEED_MEDIA)
+                ?: empty("Не удалось открыть галерею")
+        } catch (_: Exception) { empty("Не удалось открыть галерею") }
+    }
+
+    fun onMediaPicked(uri: Uri?) {
+        if (uri == null) return
+        mediaStatus.text = "Загружаю файл на сервер…"
+        mediaStatus.visibility = VISIBLE
+        thread {
+            val result = runCatching {
+                val resolver = ctx.contentResolver
+                val mime = resolver.getType(uri) ?: "application/octet-stream"
+                require(mime.startsWith("image/") || mime.startsWith("video/")) { "Выбери фото или видео." }
+                val bytes = resolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(32 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        require(total <= MAX_MEDIA_BYTES) { "Файл больше 30 МБ." }
+                        out.write(buffer, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: error("Не удалось прочитать файл")
+                require(bytes.isNotEmpty()) { "Файл пустой" }
+                uploadMedia(bytes, mime)
+            }.fold({ it }, { JSONObject().put("error", it.message ?: "Ошибка загрузки файла") })
+            ui.post {
+                if (result.has("error")) {
+                    attachedMedia = null
+                    mediaStatus.text = result.optString("error")
+                } else {
+                    attachedMedia = result
+                    mediaStatus.text = if (result.optString("kind") == "video") "🎬 Видео загружено в хранилище" else "🖼 Фото загружено в хранилище"
+                }
+                mediaStatus.visibility = VISIBLE
+            }
+        }
+    }
+
+    private fun publish() {
+        val text = composer.text.toString().trim()
+        if (text.isBlank() && attachedMedia == null) { composer.error = "Напиши текст или прикрепи медиа"; return }
+        val asKumar = officialToggle.tag == true
+        thread {
+            val result = runCatching {
+                call(JSONObject().put("action", "create").put("text", text).put("as_kumar", asKumar).apply { attachedMedia?.let { put("media", it) } })
+            }.getOrNull()
+            ui.post {
+                if (result?.optBoolean("ok") == true) {
+                    composer.setText("")
+                    attachedMedia = null
+                    mediaStatus.visibility = GONE
+                    officialToggle.tag = false
+                    officialToggle.text = "◯  Опубликовать от Kumar-Redaction"
+                    refresh()
+                } else empty(result?.optString("msg") ?: "Не удалось опубликовать")
+            }
+        }
+    }
+
+    private fun render(rows: JSONArray) {
+        for (i in 0 until rows.length()) {
+            val p = rows.optJSONObject(i) ?: continue
+            val a = p.optJSONObject("author") ?: JSONObject()
+            val official = p.optBoolean("official")
+            val verified = a.optBoolean("verified") || official
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = panel()
+                setPadding(dp(13), dp(12), dp(13), dp(10))
+            }
+            card.addView(TextView(ctx).apply {
+                text = (if (official) "🔴  " else "") + a.optString("name", "Пользователь") +
+                    (if (verified) "  ✓" else "")
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (verified) Color.rgb(105, 174, 255) else Color.WHITE)
+                if (verified) setOnClickListener {
+                    android.app.AlertDialog.Builder(ctx)
+                        .setMessage("Синяя галочка означает, что аккаунт верифицирован и подлинность аккаунта подтверждена")
+                        .setPositiveButton("Понятно", null).show()
+                }
+            })
+            if (official) card.addView(TextView(ctx).apply {
+                text = "Официальный аккаунт Kumar"
+                textSize = 10f
+                setTextColor(Color.LTGRAY)
+            })
+            val media = p.optJSONObject("media")
+            if (media != null) {
+                if (media.optString("kind") == "image") {
+                    val imageView = ImageView(ctx).apply {
+                        adjustViewBounds = true
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        maxHeight = dp(340)
+                    }
+                    card.addView(imageView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                    thread {
+                        val bitmap = runCatching {
+                            val file = downloadMedia(media, p.optLong("id"))
+                            BitmapFactory.decodeFile(file.absolutePath)
+                        }.getOrNull()
+                        ui.post { if (bitmap != null && imageView.parent != null) imageView.setImageBitmap(bitmap) }
+                    }
+                } else {
+                    val videoBox = FrameLayout(ctx).apply {
+                        background = panel()
+                        minimumHeight = dp(210)
+                    }
+                    card.addView(videoBox, LinearLayout.LayoutParams(-1, dp(230)).apply {
+                        bottomMargin = dp(10)
+                    })
+                    thread {
+                        val videoFile = runCatching { downloadMedia(media, p.optLong("id")) }.getOrNull()
+                        ui.post {
+                            if (videoBox.parent == null) return@post
+                            if (videoFile == null) {
+                                videoBox.addView(TextView(ctx).apply {
+                                    text = "Не удалось загрузить видео"
+                                    gravity = Gravity.CENTER
+                                    setTextColor(Color.WHITE)
+                                }, FrameLayout.LayoutParams(-1, -1))
+                            } else {
+                                val player = ExoPlayer.Builder(ctx).build()
+                                val playerView = PlayerView(ctx).apply {
+                                    this.player = player
+                                    useController = true
+                                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                                }
+                                player.setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
+                                player.prepare()
+                                videoBox.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+                                playerView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                                    override fun onViewAttachedToWindow(v: View) = Unit
+                                    override fun onViewDetachedFromWindow(v: View) {
+                                        player.release()
+                                        playerView.player = null
+                                        playerView.removeOnAttachStateChangeListener(this)
+                                    }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            card.addView(TextView(ctx).apply {
+                text = p.optString("body")
+                textSize = 14f
+                setTextColor(Color.rgb(245, 236, 241))
+                setPadding(0, dp(10), 0, dp(12))
+            })
+            card.addView(LinearLayout(ctx).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(button((if (p.optBoolean("liked")) "♥ " else "♡ ") + p.optInt("likes"), false) {
+                    thread {
+                        runCatching { call(JSONObject().put("action", "like").put("post_id", p.optLong("id"))) }
+                        ui.post { refresh() }
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(button("Комментарии · " + p.optInt("comments")) {
+                    comments(p.optLong("id"))
+                })
+                addView(button("↗") {
+                    val author = a.optString("name", "Пользователь Kumar")
+                    val body = p.optString("body")
+                    val forward = onForwardPost
+                    if (forward == null) {
+                        android.app.AlertDialog.Builder(ctx)
+                            .setMessage("Чаты ещё не готовы. Открой Messenger и попробуй снова.")
+                            .setPositiveButton("ОК", null).show()
+                    } else {
+                        forward(author, body)
+                    }
+                })
+            })
+            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
+    }
+
+    fun openPost(postId: Long) {
+        if (postId <= 0) return
+        busy = true
+        list.removeAllViews()
+        empty("Открываю публикацию…")
+        thread {
+            val result = runCatching { call(JSONObject().put("action", "post").put("post_id", postId)) }.getOrNull()
+            ui.post {
+                busy = false
+                list.removeAllViews()
+                if (result?.optBoolean("ok") == true) {
+                    val rows = JSONArray().put(result.optJSONObject("post") ?: JSONObject())
+                    render(rows)
+                } else {
+                    empty(result?.optString("msg") ?: "Не удалось открыть публикацию.")
+                }
+            }
+        }
+    }
+
+    private fun comments(id: Long) {
+        thread {
+            val result = runCatching { call(JSONObject().put("action", "comments").put("post_id", id)) }.getOrNull()
+            ui.post {
+                val rows = result?.optJSONArray("comments") ?: JSONArray()
+                val text = StringBuilder()
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    val name = row.optJSONObject("author")?.optString("name") ?: "Пользователь"
+                    text.append(name).append(": ").append(row.optString("text")).append("\n\n")
+                }
+                val input = EditText(ctx).apply { hint = "Комментарий"; setTextColor(Color.WHITE) }
+                val box = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), dp(8), dp(14), dp(4))
+                    addView(TextView(ctx).apply {
+                        this.text = text.toString().ifBlank { "Комментариев пока нет." }
+                        setTextColor(Color.WHITE); textSize = 13f
+                    })
+                    addView(input)
+                }
+                android.app.AlertDialog.Builder(ctx).setTitle("Комментарии").setView(box)
+                    .setNegativeButton("Закрыть", null)
+                    .setPositiveButton("Отправить") { _, _ ->
+                        val comment = input.text.toString().trim()
+                        if (comment.isNotBlank()) thread {
+                            runCatching { call(JSONObject().put("action", "comment").put("post_id", id).put("text", comment)) }
+                            ui.post { refresh() }
+                        }
+                    }.show()
+            }
+        }
+    }
+
+    companion object {
+        const val REQUEST_PICK_FEED_MEDIA = 7412
+        private const val MAX_MEDIA_BYTES = 30 * 1024 * 1024
+    }
+
+    private fun empty(message: String) {
+        list.addView(TextView(ctx).apply {
+            text = message; gravity = Gravity.CENTER
+            setTextColor(Color.LTGRAY); setPadding(dp(12), dp(30), dp(12), dp(30))
+        })
+    }
+}
