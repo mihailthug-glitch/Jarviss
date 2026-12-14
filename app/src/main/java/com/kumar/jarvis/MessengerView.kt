@@ -22,8 +22,6 @@ import android.util.Base64
 import android.util.LruCache
 import android.animation.ObjectAnimator
 import android.view.animation.AccelerateDecelerateInterpolator
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.MediaMetadataRetriever
@@ -118,14 +116,14 @@ object MessengerPrefs {
 
 /** Настоящий клиент Kumar Messenger. REST хранит состояние, WebSocket сообщает об изменениях. */
 class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
-    private var pal = MPalette(MessengerPrefs.isDark(ctx), MessengerPrefs.scheme(ctx))
+    internal var pal = MPalette(MessengerPrefs.isDark(ctx), MessengerPrefs.scheme(ctx))
     private var filter = "all"
     private var query = ""
     private var serverState = "Подключаюсь к Kumar…"
     private var serverOk: Boolean? = null
-    private var conversations = JSONArray()
+    internal var conversations = JSONArray()
     private var activeConvId: String? = null
-    private var activeConversation: JSONObject? = null
+    internal var activeConversation: JSONObject? = null
     private var messages = JSONArray()
     private var listHost: LinearLayout? = null
     private var searchBox: EditText? = null
@@ -260,15 +258,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     var onPalette: (MPalette) -> Unit = {}
     var onOwnProfileUpdated: (() -> Unit)? = null
     var onOpenMarket: (() -> Unit)? = null
-    private var ownProfile: JSONObject? = null
+    var openMessengerTab: (() -> Unit)? = null
+    internal val profileActionsInFlight = HashSet<String>()
+    internal var ownProfileTab = 0
+    internal var ownProfile: JSONObject? = null
     private var ownProfileLoaded = false
     private var ownProfileLoading = false
     private var ownProfileRefreshPending = false
     private var ownAvatarHost: FrameLayout? = null
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    internal fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun sp(base: Float) = base * MessengerPrefs.textScale(ctx)
-    private fun round(color: Int, r: Int, stroke: Int? = null) = GradientDrawable().apply {
+    internal fun round(color: Int, r: Int, stroke: Int? = null) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(r).toFloat()
         if (stroke != null) setStroke(dp(1), stroke)
@@ -292,14 +293,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun shadeColor(c: Int, f: Float) = Color.rgb((Color.red(c) * f).toInt(), (Color.green(c) * f).toInt(), (Color.blue(c) * f).toInt())
 
-    private fun tv(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
+    internal fun tv(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
         text = s
         textSize = sp(size)
         setTextColor(color)
         if (bold) setTypeface(null, Typeface.BOLD)
     }
     /** Flat vector icon button without a frame: the minimal look used in headers and the composer. */
-    private fun flatIcon(res: Int, desc: String, tint: Int = pal.text, action: () -> Unit) = ImageView(ctx).apply {
+    internal fun flatIcon(res: Int, desc: String, tint: Int = pal.text, action: () -> Unit) = ImageView(ctx).apply {
         setImageResource(res)
         setColorFilter(tint)
         setPadding(dp(10), dp(10), dp(10), dp(10))
@@ -417,83 +418,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     // ---- profile of another user, same card as the bottom "Профиль" tab ----
-    private var peerProfileOverlay: FrameLayout? = null
+    internal var peerProfileOverlay: FrameLayout? = null
 
-    private fun closeUserProfile() {
+    internal fun closeUserProfile() {
+        if (peerProfileOverlay != null) stopIntroGreeting()
         peerProfileOverlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
         peerProfileOverlay = null
-    }
-
-    private fun loadPeerRelationship(targetId: Long, host: LinearLayout) {
-        host.removeAllViews()
-        host.addView(tv("Загружаю действия профиля…", 12f, pal.muted))
-        apiRequest(JSONObject().put("view", true).put("section", "relation").put("target", targetId)) { data, error ->
-            if (error != null) {
-                host.removeAllViews()
-                host.addView(tv("Не удалось загрузить связь: $error", 12f, pal.muted))
-                return@apiRequest
-            }
-            val relation = data?.optJSONObject("relation") ?: JSONObject()
-            host.removeAllViews()
-            val card = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = round(pal.panel, 18, pal.stroke)
-            }
-            card.addView(tv("СВЯЗЬ", 10.5f, pal.accent, true))
-            fun action(label: String, primary: Boolean = false, callback: () -> Unit) =
-                Glass.pillButton(ctx, label, primary, callback).apply { textSize = 11f }
-            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            val friends = relation.optBoolean("friends")
-            val pendingOut = relation.optBoolean("pending_out")
-            val pendingIn = relation.optBoolean("pending_in")
-            val blockedByMe = relation.optBoolean("blocked_by_me")
-            val blocked = relation.optBoolean("blocked")
-            when {
-                friends -> {
-                    row.addView(action("✓ Вы друзья", false) { toast("Вы уже друзья.") },
-                        LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
-                    row.addView(action("Удалить", false) {
-                        apiRequest(JSONObject().put("action", "friend_remove").put("target", targetId)) { _, err ->
-                            if (err != null) toast(err) else { toast("Пользователь удалён из друзей."); loadPeerRelationship(targetId, host) }
-                        }
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
-                }
-                pendingOut -> row.addView(action("Заявка отправлена", false) { toast("Заявка уже ожидает ответа.") }, LinearLayout.LayoutParams(-1, -2))
-                pendingIn -> row.addView(action("Принять заявку", true) {
-                    val requestId = relation.optString("request_id")
-                    apiRequest(JSONObject().put("action", "friend_accept").put("target", targetId)
-                        .put("request_id", requestId)) { _, err ->
-                        if (err != null) toast(err) else { toast("Теперь вы друзья!"); loadPeerRelationship(targetId, host) }
-                    }
-                }, LinearLayout.LayoutParams(-1, -2))
-                blocked -> row.addView(action("Взаимодействие ограничено", false) { toast("Между аккаунтами есть блокировка.") }, LinearLayout.LayoutParams(-1, -2))
-                else -> row.addView(action("＋ Добавить в друзья", true) {
-                    apiRequest(JSONObject().put("action", "friend_request").put("target", targetId)) { _, err ->
-                        if (err != null) toast(err) else { toast("Заявка отправлена."); loadPeerRelationship(targetId, host) }
-                    }
-                }, LinearLayout.LayoutParams(-1, -2))
-            }
-            card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
-            if (!blocked || blockedByMe) {
-                val secondary = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-                val following = relation.optBoolean("following")
-                secondary.addView(action(if (following) "Отписаться" else "Подписаться", false) {
-                    val verb = if (following) "unfollow" else "follow"
-                    apiRequest(JSONObject().put("action", verb).put("target", targetId)) { _, err ->
-                        if (err != null) toast(err) else { toast(if (following) "Подписка отменена." else "Подписка оформлена."); loadPeerRelationship(targetId, host) }
-                    }
-                }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
-                secondary.addView(action(if (blockedByMe) "Разблокировать" else "Заблокировать", false) {
-                    val verb = if (blockedByMe) "unblock" else "block"
-                    apiRequest(JSONObject().put("action", verb).put("target", targetId)) { _, err ->
-                        if (err != null) toast(err) else { toast(if (blockedByMe) "Пользователь разблокирован." else "Пользователь заблокирован."); loadPeerRelationship(targetId, host) }
-                    }
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-                card.addView(secondary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
-            }
-            host.addView(card)
-        }
     }
 
     private fun resolveSharedMediaMessage(message: JSONObject, conversationId: String, peerPublicKey: String): JSONObject? {
@@ -508,15 +438,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         return copy
     }
 
-    private fun loadSharedMedia(targetId: Long, host: LinearLayout) {
-        host.removeAllViews()
-        host.addView(tv("Ищу фото и видео из вашей переписки…", 12f, pal.muted))
+    internal fun loadSharedMedia(targetId: Long, done: (List<JSONObject>, String) -> Unit) {
         fun findConversation(list: JSONArray) {
             val conversation = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
                 .firstOrNull { it.optString("type") == "dm" && it.optJSONObject("peer")?.optLong("id", 0L) == targetId }
             val convId = conversation?.optString("id").orEmpty()
             if (convId.isBlank()) {
-                renderSharedMedia(host, emptyList(), "У вас пока нет личной переписки с этим пользователем.")
+                done(emptyList(), "У вас пока нет личной переписки с этим пользователем.")
                 return
             }
             apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", targetId)) { keyData, keyError ->
@@ -528,12 +456,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     beforeId?.takeIf { it.isNotBlank() }?.let { request.put("before_id", it) }
                     apiRequest(request) { pageData, pageError ->
                         if (pageError != null) {
-                            renderSharedMedia(host, found, "Не удалось дочитать историю: $pageError")
+                            done(found, "Не удалось дочитать историю: $pageError")
                             return@apiRequest
                         }
                         val rows = pageData?.optJSONArray("messages") ?: JSONArray()
                         for (i in 0 until rows.length()) {
-                            if (found.size >= 24) break
+                            if (found.size >= 60) break
                             val raw = rows.optJSONObject(i) ?: continue
                             if (raw.optBoolean("deleted")) continue
                             val decoded = resolveSharedMediaMessage(raw, convId, peerKey) ?: continue
@@ -542,18 +470,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             val mime = media.optString("mime").lowercase()
                             val isPhoto = type == "image" || mime.startsWith("image/")
                             val isVideo = mime.startsWith("video/")
-                            if (isPhoto || isVideo) {
-                                decoded.put("_gallery_kind", if (isVideo) "video" else "image")
+                            if (isPhoto || isVideo || type == "file") {
+                                decoded.put("_gallery_kind", if (type == "file") "file" else if (isVideo) "video" else "image")
                                 found += decoded
                             }
                         }
                         val firstId = rows.optJSONObject(0)?.optString("id").orEmpty()
                         val hasMore = pageData?.optBoolean("has_more") == true
-                        if (hasMore && firstId.isNotBlank() && pageNumber < 12 && found.size < 24) {
+                        if (hasMore && firstId.isNotBlank() && pageNumber < 12 && found.size < 60) {
                             page(firstId, pageNumber + 1)
                         } else {
                             found.sortByDescending { it.optDouble("created", 0.0) }
-                            renderSharedMedia(host, found,
+                            done(found,
                                 if (peerKey.isBlank()) "Часть защищённых вложений нельзя показать без ключа собеседника на этом устройстве." else "")
                         }
                     }
@@ -564,7 +492,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val cached = conversations
         if (cached.length() > 0) findConversation(cached)
         else apiRequest(JSONObject().put("view", true).put("section", "list")) { listData, error ->
-            if (error != null) renderSharedMedia(host, emptyList(), "Не удалось загрузить список диалогов: $error")
+            if (error != null) done(emptyList(), "Не удалось загрузить список диалогов: $error")
             else {
                 val list = listData?.optJSONArray("conversations") ?: JSONArray()
                 conversations = list
@@ -573,78 +501,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun renderSharedMedia(host: LinearLayout, items: List<JSONObject>, note: String) {
-        host.removeAllViews()
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = round(pal.panel, 18, pal.stroke)
+    internal fun decodeThumbnail(encoded: String, into: ImageView) {
+        if (encoded.isBlank()) return
+        io.execute {
+            val bitmap = try {
+                val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 420) sample *= 2
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            } catch (_: Exception) { null }
+            if (bitmap != null) handler.post { into.setImageBitmap(bitmap) }
         }
-        card.addView(tv("ОБЩИЕ ВЛОЖЕНИЯ", 10.5f, pal.accent, true))
-        card.addView(tv("Фото и видео из личного чата · ${items.size}", 12f, pal.muted).apply {
-            setPadding(0, dp(4), 0, dp(9))
-        })
-        if (items.isEmpty()) {
-            card.addView(tv(note.ifBlank { "Фото и видео пока не отправляли." }, 12f, pal.muted))
-        } else {
-            var index = 0
-            while (index < items.size) {
-                val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-                for (offset in 0..1) {
-                    val item = items.getOrNull(index + offset) ?: continue
-                    val video = item.optString("_gallery_kind") == "video"
-                    val media = item.optJSONObject("media") ?: JSONObject()
-                    val tile = FrameLayout(ctx).apply {
-                        background = round(pal.bg, 13, pal.stroke)
-                        isClickable = true
-                        isFocusable = true
-                        setOnClickListener { showSharedMediaItem(item) }
-                    }
-                    if (video) {
-                        val videoInfo = LinearLayout(ctx).apply {
-                            orientation = LinearLayout.VERTICAL
-                            gravity = Gravity.CENTER
-                            addView(tv("▶", 27f, pal.accent, true))
-                            addView(tv("ВИДЕО", 10f, pal.text, true))
-                            addView(tv(media.optString("name").ifBlank { "Видео" }, 9.5f, pal.muted).apply {
-                                maxLines = 1
-                                ellipsize = android.text.TextUtils.TruncateAt.END
-                            })
-                        }
-                        tile.addView(videoInfo, FrameLayout.LayoutParams(-1, dp(112)))
-                    } else {
-                        try {
-                            val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
-                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                            var sample = 1
-                            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 420) sample *= 2
-                            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
-                                BitmapFactory.Options().apply { inSampleSize = sample })
-                            if (bitmap != null) tile.addView(ImageView(ctx).apply {
-                                setImageBitmap(bitmap)
-                                scaleType = ImageView.ScaleType.CENTER_CROP
-                            }, FrameLayout.LayoutParams(-1, dp(112)))
-                            else tile.addView(tv("📷 Фото", 13f, pal.muted).apply { gravity = Gravity.CENTER },
-                                FrameLayout.LayoutParams(-1, dp(112)))
-                        } catch (_: Exception) {
-                            tile.addView(tv("📷 Фото", 13f, pal.muted).apply { gravity = Gravity.CENTER },
-                                FrameLayout.LayoutParams(-1, dp(112)))
-                        }
-                    }
-                    row.addView(tile, LinearLayout.LayoutParams(0, dp(112), 1f).apply {
-                        if (offset == 0) rightMargin = dp(5) else leftMargin = dp(5)
-                        bottomMargin = dp(8)
-                    })
-                }
-                card.addView(row)
-                index += 2
-            }
-        }
-        host.addView(card)
     }
 
-    private fun showSharedMediaItem(item: JSONObject) {
+    internal fun showSharedMediaItem(item: JSONObject) {
         val media = item.optJSONObject("media") ?: return
         val kind = item.optString("_gallery_kind")
         val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
@@ -683,46 +555,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             GlassDialog.Builder(ctx).setTitle("Фото из переписки · $date").setView(preview)
                 .setPositiveButton("Закрыть").show()
-        }
-    }
-
-    private fun showUserProfile(userId: Long) {
-        if (userId == 0L) return
-        closeUserProfile()
-        val overlay = FrameLayout(ctx).apply { setBackgroundColor(pal.bg); isClickable = true }
-        val column = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(20)) }
-        overlay.addView(ScrollView(ctx).apply { isFillViewport = true; addView(column) }, FrameLayout.LayoutParams(-1, -1))
-        val header = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(flatIcon(R.drawable.ic_back, "Назад") { closeUserProfile() }, LinearLayout.LayoutParams(dp(44), dp(44)))
-        header.addView(tv("Профиль", 18f, pal.text, true).apply { setPadding(dp(6), 0, 0, 0) })
-        column.addView(header)
-        column.addView(tv("Загружаю профиль…", 14f, pal.muted).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(80), dp(16), dp(16)) })
-        peerProfileOverlay = overlay
-        addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        overlay.bringToFront()
-        Glass.appear(overlay, 24)
-        apiRequest(JSONObject().put("view", true).put("section", "profile").put("user_id", userId)) { data, error ->
-            if (peerProfileOverlay !== overlay) return@apiRequest
-            column.removeAllViews()
-            column.addView(header)
-            if (error != null) {
-                column.addView(tv(error, 14f, pal.muted).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(60), dp(16), dp(16)) })
-                column.addView(Glass.pillButton(ctx, "Повторить", true) { showUserProfile(userId) }, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
-                return@apiRequest
-            }
-            val user = data?.optJSONObject("user") ?: JSONObject()
-            column.addView(profileCard(user, false), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-            val relationHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-            column.addView(relationHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-            loadPeerRelationship(userId, relationHost)
-            val mediaHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-            column.addView(mediaHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-            loadSharedMedia(userId, mediaHost)
-            val inThisChat = activeConversation?.optJSONObject("peer")?.optLong("id", 0L) == userId
-            column.addView(Glass.pillButton(ctx, if (inThisChat) "Вернуться в чат" else "Написать", true) {
-                closeUserProfile()
-                if (!inThisChat) openDm(userId)
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         }
     }
 
@@ -1983,7 +1815,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun openDm(target: Long) {
+    internal fun openDm(target: Long) {
         if (target == 0L || target == Long.MIN_VALUE || kotlin.math.abs(target) > 1_000_000_000_000_000L) {
             toast("У пользователя некорректный Kumar ID.")
             return
@@ -3171,7 +3003,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     /** Paints a saved read response first, then refreshes it from the server. */
-    private fun apiRequestCached(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
+    internal fun apiRequestCached(body: JSONObject, callback: (JSONObject?, String?) -> Unit) {
         val cacheKey = MessengerDataCache.keyFor(body)
         if (cacheKey == null) { apiRequest(body, callback = callback); return }
         val accountKey = MessengerLocalCache.accountKey(ctx)
@@ -3188,7 +3020,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun apiRequest(body: JSONObject, retried: Boolean = false, callback: (JSONObject?, String?) -> Unit) {
+    internal fun apiRequest(body: JSONObject, retried: Boolean = false, callback: (JSONObject?, String?) -> Unit) {
         if (!Auth.isLoggedIn(ctx)) {
             handler.post { callback(null, "Сессия отсутствует.\nВойди в аккаунт в настройках приложения.") }
             return
@@ -4287,12 +4119,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         else -> try { if (value.startsWith("#")) Color.parseColor(value) else 0 } catch (_: Exception) { 0 }
     }
 
-    private fun marketNameColor(user: JSONObject?): Int {
+    internal fun marketNameColor(user: JSONObject?): Int {
         val value = user?.optJSONObject("market")?.optJSONObject("color")?.optString("value").orEmpty()
         return try { if (value.startsWith("#")) Color.parseColor(value) else pal.text } catch (_: Exception) { pal.text }
     }
 
-    private fun marketBadge(user: JSONObject?): String {
+    internal fun marketBadge(user: JSONObject?): String {
         val style = user?.optJSONObject("market")
         val badge = style?.optJSONObject("badge")?.optString("value").orEmpty()
         val exclusive = style?.optJSONObject("exclusive")?.optString("value").orEmpty()
@@ -4319,7 +4151,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (view.isAttachedToWindow) pulse.start()
     }
 
-    private fun marketEffectView(value: String): View {
+    internal fun marketEffectView(value: String): View {
         val (label, foreground, bgColor) = when (value.lowercase()) {
             "flame" -> Triple("🔥  ПЛАМЯ  🔥", Color.rgb(255, 190, 110), Color.rgb(74, 20, 7))
             "sparks" -> Triple("✦  ИСКРЫ  ✨", Color.rgb(255, 190, 230), Color.rgb(70, 13, 43))
@@ -4333,7 +4165,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun marketAvatarView(user: JSONObject?, fallback: String, sizeDp: Int, group: Boolean = false): View {
+    internal fun marketAvatarView(user: JSONObject?, fallback: String, sizeDp: Int, group: Boolean = false): View {
         val style = user?.optJSONObject("market")
         val avatarValue = style?.optJSONObject("avatar")?.optString("value").orEmpty()
         val photo = user?.optJSONObject("avatar_photo")
@@ -4424,118 +4256,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun profileCard(user: JSONObject, own: Boolean): LinearLayout {
-            val name = user.optString("name", "Пользователь")
-            val username = user.optString("username").ifBlank { "не задан" }
-            val id = user.optString("kumar_id").ifBlank { "—" }
-            val card = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(18), dp(14), dp(18), dp(14))
-                background = round(pal.panel, 20, pal.stroke)
-            }
-            val avatar = marketAvatarView(
-                user,
-                name.trim().take(1).ifBlank { "K" }.uppercase(),
-                112
-            )
-            val cover = profilePhoto(user.optJSONObject("cover_photo"))
-            if (cover != null) card.addView(ImageView(ctx).apply {
-                setImageBitmap(cover)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                clipToOutline = true
-                background = round(pal.bg, 18, pal.stroke)
-            }, LinearLayout.LayoutParams(-1, dp(144)).apply { bottomMargin = dp(14) })
-            // Купленные в Kumar Market предметы, надетые владельцем профиля.
-            val style = user.optJSONObject("market")
-            fun styleValue(slot: String) = style?.optJSONObject(slot)?.optString("value").orEmpty()
-            val themeColor = when (styleValue("theme")) {
-                "blood" -> KumarTheme.primary; "ice" -> Color.rgb(56, 189, 248); "gold" -> Color.rgb(245, 196, 81); else -> 0
-            }
-            if (themeColor != 0) card.background = round(pal.panel, 20, themeColor)
-            val nameColor = styleValue("color").let { c -> try { if (c.startsWith("#")) Color.parseColor(c) else pal.text } catch (_: Exception) { pal.text } }
-            card.addView(avatar, LinearLayout.LayoutParams(dp(112), dp(112)).apply { bottomMargin = dp(12) })
-            val profileMarks = listOf(styleValue("badge"), styleValue("exclusive").takeIf { it.isNotBlank() }?.let { "👑 $it" }.orEmpty())
-                .filter { it.isNotBlank() }.joinToString(" ")
-            card.addView(tv(name + (if (profileMarks.isNotBlank()) " $profileMarks" else ""), 21f, nameColor, true))
-            styleValue("effect").takeIf { it.isNotBlank() }?.let { fx ->
-                card.addView(marketEffectView(fx), LinearLayout.LayoutParams(-2, -2).apply {
-                    topMargin = dp(7); bottomMargin = dp(3)
-                })
-            }
-            styleValue("music").takeIf { it.isNotBlank() }?.let { card.addView(tv("♪ $it", 12.5f, pal.accent, true).apply { gravity = Gravity.CENTER }) }
-            style?.optJSONArray("stickers")?.let { packs ->
-                if (packs.length() > 0) {
-                    val packText = (0 until packs.length()).joinToString("  ") { packs.optString(it) }
-                    card.addView(tv("Стикеры Market: $packText", 12f, pal.muted).apply {
-                        gravity = Gravity.CENTER
-                        setPadding(0, dp(6), 0, dp(2))
-                    })
-                }
-            }
-            card.addView(tv("@$username", 13f, pal.muted))
-            card.addView(tv("Kumar ID: $id", 13f, pal.accent, true).apply {
-                setPadding(0, dp(8), 0, dp(8))
-                setOnClickListener {
-                    (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
-                        ?.setPrimaryClip(ClipData.newPlainText("Kumar ID", id))
-                    toast("Kumar ID скопирован")
-                }
-            })
-            val bio = user.optString("bio").ifBlank { "Описание пока не добавлено." }
-            card.addView(tv(bio, 13f, pal.text).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(4), dp(4), dp(4), dp(10))
-            })
-            if (id != "—") {
-                try {
-                    val matrix = QRCodeWriter().encode("kumar://id/$id", BarcodeFormat.QR_CODE, 220, 220)
-                    val bitmap = Bitmap.createBitmap(220, 220, Bitmap.Config.ARGB_8888)
-                    for (x in 0 until 220) for (y in 0 until 220)
-                        bitmap.setPixel(x, y, if (matrix[x, y]) Color.rgb(16, 10, 13) else Color.WHITE)
-                    card.addView(ImageView(ctx).apply {
-                        setImageBitmap(bitmap)
-                        contentDescription = "QR-код профиля Kumar"
-                        setPadding(dp(8), dp(8), dp(8), dp(8))
-                        background = round(Color.WHITE, 14)
-                    }, LinearLayout.LayoutParams(dp(176), dp(176)))
-                } catch (_: Exception) { }
-            }
-            if (own) {
-            val music = user.optJSONObject("intro_music")
-            card.addView(tv(
-                if (music != null) "♫ Музыкальное приветствие: " + if (music.optBoolean("enabled", true)) "включено" else "выключено"
-                else "♫ Музыкальное приветствие не задано",
-                12f, pal.muted
-            ).apply { setPadding(0, dp(12), 0, dp(4)) })
-            card.addView(tv("♫ ДОБАВИТЬ / СМЕНИТЬ МУЗЫКУ", 12f, pal.accent, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(12), dp(8), dp(8))
-                setOnClickListener { pickProfileMusic() }
-            })
-            if (music != null) card.addView(tv("УДАЛИТЬ МУЗЫКУ", 11f, pal.warn, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                setOnClickListener {
-                    apiRequest(JSONObject().put("action", "profile_music_update").put("remove", true)) { _, err ->
-                        if (err != null) toast(err) else { toast("Музыка профиля удалена."); loadProfile() }
-                    }
-                }
-            })
-            }
-            card.addView(tv("Отсканируй QR-код или скопируй Kumar ID, чтобы поделиться профилем.", 10.5f, pal.muted).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(8), 0, 0)
-            })
-            return card
-    }
-
     /** Opens the bottom "Профиль" tab; set by MainActivity. */
     var onOpenProfile: (() -> Unit)? = null
-    private var profileColumn: LinearLayout? = null
-    private var profileRoot: ScrollView? = null
-    private var profileLoaded = false
-    private var profileGeneration = 0
+    internal var profileColumn: LinearLayout? = null
+    internal var profileRoot: ScrollView? = null
+    internal var profileLoaded = false
+    internal var profileGeneration = 0
 
     fun profilePage(): View = profileRoot ?: ScrollView(ctx).apply {
         isFillViewport = true
@@ -4548,17 +4274,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         addView(column)
         profileColumn = column
         profileRoot = this
-    }
-
-    private fun profileMessage(text: String, retry: Boolean) {
-        val column = profileColumn ?: return
-        column.removeAllViews()
-        column.addView(tv(text, 14f, pal.muted).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(80), dp(16), dp(16))
-        })
-        if (retry) column.addView(Glass.pillButton(ctx, "Повторить", true) { loadProfile() },
-            LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
     }
 
     fun ensureOwnProfile(force: Boolean = false) {
@@ -4614,292 +4329,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun profilePhoto(photo: JSONObject?): Bitmap? = cachedImage(photo?.optString("data").orEmpty())
+    internal fun profilePhoto(photo: JSONObject?): Bitmap? = cachedImage(photo?.optString("data").orEmpty())
 
-    private fun profileThemeColor(value: String): Int = when (value.lowercase()) {
+    internal fun profileThemeColor(value: String): Int = when (value.lowercase()) {
         "blood" -> KumarTheme.primary
         "ice" -> Color.rgb(56, 189, 248)
         "gold" -> Color.rgb(245, 196, 81)
         else -> 0
     }
 
-    private fun profileAction(label: String, primary: Boolean = false, action: () -> Unit): TextView =
-        Glass.pillButton(ctx, label, primary, action).apply {
-            textSize = 10.5f
-            setPadding(dp(7), dp(13), dp(7), dp(13))
-            maxLines = 2
-        }
-
-    private fun renderOwnProfile(user: JSONObject) {
-        val column = profileColumn ?: return
+    /** Keeps the avatar in the header and the cached own card in sync with the profile screen. */
+    internal fun ownProfileChanged(user: JSONObject) {
         ownProfile = user
         ownProfileLoaded = true
         ownAvatarHost?.let { renderOwnAvatar(it, 36) }
         onOwnProfileUpdated?.invoke()
-        val market = user.optJSONObject("market")
-        val themeAccent = profileThemeColor(market?.optJSONObject("theme")?.optString("value").orEmpty())
-        val name = user.optString("name", "Пользователь").ifBlank { "Пользователь" }
-        val id = user.optString("kumar_id").ifBlank { "—" }
-        val username = user.optString("username").trim()
-        val coverPhoto = profilePhoto(user.optJSONObject("cover_photo"))
-
-        column.removeAllViews()
-        // Обложка и идентичность собраны в один крупный hero-блок, как в референсе.
-        val hero = FrameLayout(ctx).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(themeAccent.takeIf { it != 0 } ?: KumarTheme.primary, KumarTheme.card, KumarTheme.background)).apply {
-                cornerRadius = dp(24).toFloat()
-            }
-            clipToOutline = true
-        }
-        val cover = ImageView(ctx).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            if (coverPhoto != null) setImageBitmap(coverPhoto)
-        }
-        hero.addView(cover, FrameLayout.LayoutParams(-1, -1))
-        if (coverPhoto == null) {
-            hero.addView(tv("KUMAR", 42f, Color.argb(50, 255, 255, 255), true).apply {
-                gravity = Gravity.CENTER
-                letterSpacing = 0.18f
-            }, FrameLayout.LayoutParams(-1, -1))
-        }
-        hero.addView(View(ctx).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(18, 0, 0, 0), KumarTheme.alpha(KumarTheme.background, 245)))
-        }, FrameLayout.LayoutParams(-1, -1))
-        val identity = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.BOTTOM or Gravity.START
-            setPadding(dp(16), 0, dp(14), dp(16))
-        }
-        val avatarSize = 84
-        val avatar = marketAvatarView(user, name.trim().take(1).uppercase().ifBlank { "K" }, avatarSize)
-        avatar.contentDescription = "Сменить аватарку"
-        avatar.setOnClickListener { pickProfileImage() }
-        Glass.pressable(avatar)
-        identity.addView(avatar, LinearLayout.LayoutParams(dp(avatarSize), dp(avatarSize)))
-        val details = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), 0, 0, dp(2))
-        }
-        val nameColor = marketNameColor(user)
-        details.addView(tv(name + marketBadge(user).let { if (it.isNotBlank()) " $it" else "" }, 21f, nameColor, true).apply {
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        })
-        details.addView(tv(if (username.isNotBlank()) "@$username" else "Профиль Kumar", 12f, Color.rgb(214, 210, 220)))
-        val customTitle = user.optString("custom_title").ifBlank { user.optString("donor_label") }
-        if (customTitle.isNotBlank()) details.addView(tv(customTitle, 10.5f, themeAccent.takeIf { it != 0 } ?: pal.accent, true))
-        details.addView(tv(
-            (if (user.optBoolean("online")) "●  В сети  ·  " else "") + "Kumar ID: $id",
-            11f, if (user.optBoolean("online")) pal.ok else Color.rgb(190, 186, 196), true
-        ))
-        identity.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        hero.addView(identity, FrameLayout.LayoutParams(-1, dp(124), Gravity.BOTTOM))
-        market?.optJSONObject("effect")?.optString("value")?.takeIf { it.isNotBlank() }?.let { fx ->
-            hero.addView(marketEffectView(fx),
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(12), 0, 0) })
-        }
-        val coverAction = tv("▧", 20f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER
-            background = round(Color.argb(145, 15, 5, 10), 30, Color.argb(130, 255, 255, 255))
-            contentDescription = "Изменить обложку"
-            setOnClickListener { pickProfileCover() }
-        }
-        hero.addView(coverAction, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.TOP or Gravity.END).apply {
-            setMargins(0, dp(12), dp(12), 0)
-        })
-        column.addView(hero, LinearLayout.LayoutParams(-1, dp(244)).apply {
-            leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(12)
-        })
-
-        val actions = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        actions.addView(profileAction("📷  Выбрать фото") { pickProfileImage() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
-        actions.addView(profileAction("✎  Изменить", true) { showEditProfile(user) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(3); rightMargin = dp(3) })
-        actions.addView(profileAction("⚙  Настройки") { showSettings() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(5) })
-        column.addView(actions, LinearLayout.LayoutParams(-1, -2).apply {
-            leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(10)
-        })
-
-        val info = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(15), dp(16), dp(15))
-            background = round(pal.panel, 20, if (themeAccent != 0) themeAccent else pal.stroke)
-        }
-        info.addView(tv("ИНФОРМАЦИЯ", 10.5f, pal.accent, true))
-        val about = user.optString("bio").ifBlank { "Здесь пока нет описания. Расскажи о себе." }
-        info.addView(tv(about, 14f, pal.text).apply {
-            setPadding(0, dp(8), 0, dp(12))
-        })
-        if (username.isNotBlank()) info.addView(tv("@$username", 14f, pal.text, true))
-        info.addView(tv("Kumar ID  ·  $id", 13f, pal.muted).apply {
-            setPadding(0, dp(8), 0, dp(4))
-            setOnClickListener {
-                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
-                    ?.setPrimaryClip(ClipData.newPlainText("Kumar ID", id))
-                toast("Kumar ID скопирован")
-            }
-        })
-        val stats = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, 0)
-        }
-        fun stat(value: Int, label: String) = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            addView(tv(value.toString(), 17f, pal.text, true))
-            addView(tv(label, 10.5f, pal.muted))
-        }
-        stats.addView(stat(user.optInt("posts_count"), "публикаций"), LinearLayout.LayoutParams(0, -2, 1f))
-        stats.addView(stat(user.optInt("followers_count"), "подписчиков"), LinearLayout.LayoutParams(0, -2, 1f))
-        stats.addView(stat(user.optInt("following_count"), "подписки"), LinearLayout.LayoutParams(0, -2, 1f))
-        info.addView(stats)
-        column.addView(info, LinearLayout.LayoutParams(-1, -2).apply {
-            leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(12)
-        })
-
-        val marketCard = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(15), dp(16), dp(14))
-            background = round(pal.panel, 20, if (themeAccent != 0) themeAccent else pal.stroke)
-        }
-        marketCard.addView(tv("KUMAR MARKET", 11f, pal.accent, true))
-        marketCard.addView(tv("Твой стиль и купленные предметы", 12f, pal.muted).apply {
-            setPadding(0, dp(4), 0, dp(10))
-        })
-        val slots = listOf(
-            "avatar" to "Аватар", "frame" to "Рамка", "theme" to "Тема",
-            "color" to "Цвет ника", "effect" to "Эффект", "badge" to "Значок",
-            "music" to "Музыка", "exclusive" to "Эксклюзив"
-        )
-        var shown = 0
-        for ((slot, label) in slots) {
-            val item = market?.optJSONObject(slot) ?: continue
-            val title = item.optString("title").ifBlank { item.optString("value") }
-            val emoji = item.optString("emoji")
-            val line = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(5), 0, dp(5))
-            }
-            val marker = tv(emoji.ifBlank { "◆" }, 18f, pal.text)
-            if (slot == "effect") marker.alpha = 0.92f
-            line.addView(marker, LinearLayout.LayoutParams(dp(34), -2))
-            val text = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-            text.addView(tv(label, 10f, pal.muted, true))
-            text.addView(tv(title, 13f, if (slot == "color") marketNameColor(user) else pal.text, true))
-            line.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
-            if (slot == "theme" && themeAccent != 0) line.background = round(pal.bg, 12, themeAccent)
-            if (slot == "frame" && themeAccent != 0) line.background = round(pal.bg, 12, marketFrameColor(item.optString("value")).takeIf { it != 0 } ?: pal.stroke)
-            marketCard.addView(line)
-            shown++
-        }
-        val stickerPacks = market?.optJSONArray("stickers")
-        if (stickerPacks != null && stickerPacks.length() > 0) {
-            marketCard.addView(tv("Наборы стикеров", 10f, pal.muted, true).apply { setPadding(0, dp(9), 0, dp(5)) })
-            for (i in 0 until stickerPacks.length()) {
-                marketCard.addView(tv(stickerPacks.optString(i), 15f, pal.text).apply { setPadding(0, dp(3), 0, dp(3)) })
-                shown++
-            }
-        }
-        if (shown == 0) marketCard.addView(tv("Пока ничего не надето. Загляни в Market и собери свой стиль.", 12.5f, pal.muted))
-        marketCard.addView(profileAction("Открыть Kumar Market", true) { onOpenMarket?.invoke() },
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        column.addView(marketCard, LinearLayout.LayoutParams(-1, -2).apply {
-            leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(12)
-        })
-
-        val music = user.optJSONObject("intro_music")
-        val musicCard = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = round(pal.panel, 18, pal.stroke)
-        }
-        musicCard.addView(tv("МУЗЫКАЛЬНОЕ ПРИВЕТСТВИЕ", 10.5f, pal.accent, true))
-        musicCard.addView(tv(if (music != null) {
-            if (music.optBoolean("enabled", true)) "Твой пятисекундный фрагмент включён" else "Музыкальное приветствие выключено"
-        } else "Добавь пятисекундный фрагмент для посетителей профиля", 12f, pal.muted).apply { setPadding(0, dp(6), 0, dp(10)) })
-        musicCard.addView(profileAction(if (music == null) "Добавить музыку" else "Сменить музыку", false) { pickProfileMusic() },
-            LinearLayout.LayoutParams(-1, -2))
-        if (music != null) musicCard.addView(profileAction("Удалить музыку", false) {
-            apiRequest(JSONObject().put("action", "profile_music_update").put("remove", true)) { _, err ->
-                if (err != null) toast(err) else { toast("Музыка профиля удалена."); loadProfile() }
-            }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        column.addView(musicCard, LinearLayout.LayoutParams(-1, -2).apply {
-            leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(12)
-        })
-
-        if (id != "—") {
-            val qrCard = LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = round(pal.panel, 18, pal.stroke)
-            }
-            qrCard.addView(tv("QR-ПРОФИЛЬ KUMAR", 10.5f, pal.accent, true))
-            qrCard.addView(tv("Отсканируй код, чтобы открыть и добавить профиль.", 12f, pal.muted).apply {
-                setPadding(0, dp(5), 0, dp(10))
-            })
-            try {
-                val matrix = QRCodeWriter().encode("kumar://id/$id", BarcodeFormat.QR_CODE, 220, 220)
-                val bitmap = Bitmap.createBitmap(220, 220, Bitmap.Config.ARGB_8888)
-                for (x in 0 until 220) for (y in 0 until 220)
-                    bitmap.setPixel(x, y, if (matrix[x, y]) Color.rgb(16, 10, 13) else Color.WHITE)
-                qrCard.addView(ImageView(ctx).apply {
-                    setImageBitmap(bitmap)
-                    contentDescription = "QR-код профиля Kumar"
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                    background = round(Color.WHITE, 14)
-                }, LinearLayout.LayoutParams(dp(176), dp(176)))
-            } catch (_: Exception) { }
-            column.addView(qrCard, LinearLayout.LayoutParams(-1, -2).apply {
-                leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(12)
-            })
-        }
-
-        val shareRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        if (id != "—") shareRow.addView(Glass.pillButton(ctx, "Поделиться Kumar ID", true) {
-            val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Мой Kumar ID: $id")
-            try { ctx.startActivity(Intent.createChooser(share, "Поделиться")) } catch (_: Exception) { toast("Не удалось открыть отправку.") }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        if (coverPhoto != null) shareRow.addView(Glass.pillButton(ctx, "Убрать обложку", false) {
-            apiRequest(JSONObject().put("action", "profile_update").put("remove_cover", true)) { _, err ->
-                if (err != null) toast(err) else { toast("Обложка удалена."); loadProfile() }
-            }
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(if (id == "—") 0 else 7) })
-        if (shareRow.childCount > 0) column.addView(shareRow, LinearLayout.LayoutParams(-1, -2).apply {
-            leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(12)
-        })
-        if (!profileLoaded) Glass.appear(hero)
-        profileLoaded = true
     }
 
-    fun loadProfile() {
-        val column = profileColumn ?: return
-        profileRoot?.setBackgroundColor(pal.bg)
-        if (!profileLoaded) profileMessage("Загружаю профиль Kumar…", false)
-        val generation = ++profileGeneration
-        apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
-            if (generation != profileGeneration) return@apiRequest
-            if (error != null) {
-                if (profileLoaded) toast(error) else profileMessage(error, true)
-                return@apiRequest
-            }
-            val user = data?.optJSONObject("user") ?: JSONObject()
-            renderOwnProfile(user)
-        }
-    }
+    fun loadProfile() = loadOwnProfileScreen()
 
-    private fun pickProfileImage() {
+    internal fun pickProfileImage() {
         try {
             (ctx as? Activity)?.startActivityForResult(
                 Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQUEST_PICK_PROFILE_IMAGE
@@ -4907,7 +4356,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         } catch (_: Exception) { toast("Не удалось открыть выбор изображения.") }
     }
 
-    private fun pickProfileCover() {
+    internal fun pickProfileCover() {
         try {
             (ctx as? Activity)?.startActivityForResult(
                 Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), REQUEST_PICK_PROFILE_COVER
@@ -4915,7 +4364,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         } catch (_: Exception) { toast("Не удалось открыть выбор обложки.") }
     }
 
-    private fun showEditProfile(user: JSONObject) {
+    internal fun showEditProfile(user: JSONObject) {
         val form = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(4))
@@ -5060,7 +4509,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun pickProfileMusic() {
+    internal fun pickProfileMusic() {
         try {
             (ctx as? Activity)?.startActivityForResult(
                 Intent(Intent.ACTION_GET_CONTENT).setType("audio/*"), REQUEST_PICK_PROFILE_MUSIC
@@ -5191,7 +4640,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun stopIntroGreeting() {
+    internal fun stopIntroGreeting() {
         introFadeRunnable?.let { handler.removeCallbacks(it) }
         introFadeRunnable = null
         try { introPlayer?.stop() } catch (_: Exception) {}
@@ -5199,7 +4648,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         introPlayer = null
     }
 
-    private fun playIntroGreeting(file: java.io.File) {
+    internal fun playIntroGreeting(file: java.io.File) {
         try {
             stopIntroGreeting()
             val player = MediaPlayer()
@@ -5231,7 +4680,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         } catch (_: Exception) { try { introPlayer?.release() } catch (_: Exception) {}; introPlayer = null }
     }
 
-    private fun showSettings() {
+    internal fun showSettings() {
         val themes = arrayOf("Как в системе", "Тёмная", "Светлая")
         val keys = arrayOf("system", "dark", "light")
         val sizes = arrayOf("Мелкий", "Обычный", "Крупный")
@@ -6397,7 +5846,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun dialog() = GlassDialog.Builder(ctx)
 
-    private fun toast(message: String) {
+    internal fun toast(message: String) {
         GlassToast.show(ctx, message, long = message.length > 40)
     }
 

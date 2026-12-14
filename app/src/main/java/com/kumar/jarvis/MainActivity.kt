@@ -684,6 +684,8 @@ class MainActivity : Activity() {
         market.onOpenProfile = { if (current != 4) select(4, true) }
         market.onItemsChanged = { messenger.refreshProfileAppearance() }
         openMessengerTab = { if (current != 1) select(1, false) }
+        messenger.openMessengerTab = { if (current != 1) select(1, false) }
+        root.post { openProfileLink(intent) }
         backHandler = {
             if (current == 1) {
                 if (messenger.handleBackPressed()) true
@@ -922,6 +924,20 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeIncomingCallIntent(intent)
+        openProfileLink(intent)
+    }
+
+    private fun openProfileLink(intent: Intent) {
+        val userId = intent.getLongExtra(ProfileLinkActivity.EXTRA_USER_ID, 0L)
+        if (userId == 0L) return
+        intent.removeExtra(ProfileLinkActivity.EXTRA_USER_ID)
+        if (!Auth.isLoggedIn(this)) {
+            android.widget.Toast.makeText(this, "Войдите в аккаунт и откройте ссылку ещё раз.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val messenger = messengerView ?: return
+        messenger.openMessengerTab?.invoke()
+        messenger.showUserProfile(userId)
     }
 
     override fun onResume() {
