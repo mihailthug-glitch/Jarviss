@@ -4,10 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.widget.ImageView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import java.io.File
 import android.graphics.Color
@@ -300,6 +305,10 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                 val resolver = ctx.contentResolver
                 val mime = resolver.getType(uri) ?: "application/octet-stream"
                 require(mime.startsWith("image/") || mime.startsWith("video/")) { "Выбери фото или видео." }
+                val thumbnailBytes = if (mime.startsWith("video/")) makeVideoThumbnail(uri) else null
+                if (mime.startsWith("video/")) require(thumbnailBytes != null) {
+                    "Не удалось создать миниатюру видео. Попробуй другой файл."
+                }
                 val bytes = resolver.openInputStream(uri)?.use { input ->
                     val out = java.io.ByteArrayOutputStream()
                     val buffer = ByteArray(32 * 1024)
@@ -314,7 +323,12 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                     out.toByteArray()
                 } ?: error("Не удалось прочитать файл")
                 require(bytes.isNotEmpty()) { "Файл пустой" }
-                uploadMedia(bytes, mime)
+                val uploaded = uploadMedia(bytes, mime)
+                if (thumbnailBytes != null) {
+                    val thumb = uploadMedia(thumbnailBytes, "image/jpeg")
+                    uploaded.put("thumbnail_id", thumb.optString("id"))
+                }
+                uploaded
             }.fold({ it }, { JSONObject().put("error", it.message ?: "Ошибка загрузки файла") })
             ui.post {
                 if (result.has("error")) {
@@ -326,6 +340,29 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                 }
                 mediaStatus.visibility = VISIBLE
             }
+        }
+    }
+
+    private fun makeVideoThumbnail(uri: Uri): ByteArray? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(ctx, uri)
+            val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: return null
+            val scaled = if (frame.width > 640) {
+                Bitmap.createScaledBitmap(frame, 640, (frame.height * 640f / frame.width).toInt().coerceAtLeast(1), true)
+            } else frame
+            java.io.ByteArrayOutputStream().use { output ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 78, output)
+                if (scaled !== frame) scaled.recycle()
+                frame.recycle()
+                output.toByteArray().takeIf { it.isNotEmpty() && it.size <= 512 * 1024 }
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 
@@ -399,38 +436,82 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                         background = panel()
                         minimumHeight = dp(210)
                     }
+                    val thumbnailView = ImageView(ctx).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        visibility = if (media.optString("thumbnail_id").isNotBlank()) VISIBLE else GONE
+                    }
+                    videoBox.addView(thumbnailView, FrameLayout.LayoutParams(-1, -1))
                     card.addView(videoBox, LinearLayout.LayoutParams(-1, dp(230)).apply {
                         bottomMargin = dp(10)
                     })
                     thread {
-                        val videoFile = runCatching { downloadMedia(media, p.optLong("id")) }.getOrNull()
+                        val thumbFile = runCatching {
+                            val thumbId = media.optString("thumbnail_id")
+                            if (thumbId.isBlank()) null else downloadMedia(
+                                JSONObject().put("id", thumbId).put("mime", "image/jpeg").put("kind", "image"),
+                                p.optLong("id")
+                            )
+                        }.getOrNull()
+                        val thumbBitmap = thumbFile?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
+                        ui.post {
+                            if (thumbBitmap != null && thumbnailView.parent != null) thumbnailView.setImageBitmap(thumbBitmap)
+                        }
+                    }
+                    thread {
+                        val mediaId = media.optString("id")
+                        val token = Auth.accessToken(ctx)
+                        val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
+                            ?: "https://kumar-os.duckdns.org").trimEnd('/')
+                        val legacyFile = if (mediaId.isBlank()) {
+                            runCatching { downloadMedia(media, p.optLong("id")) }.getOrNull()
+                        } else null
                         ui.post {
                             if (videoBox.parent == null) return@post
-                            if (videoFile == null) {
+                            if (mediaId.isBlank() && legacyFile == null) {
                                 videoBox.addView(TextView(ctx).apply {
                                     text = "Не удалось загрузить видео"
                                     gravity = Gravity.CENTER
                                     setTextColor(Color.WHITE)
                                 }, FrameLayout.LayoutParams(-1, -1))
-                            } else {
-                                val player = ExoPlayer.Builder(ctx).build()
-                                val playerView = PlayerView(ctx).apply {
-                                    this.player = player
-                                    useController = true
-                                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                                }
-                                player.setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
-                                player.prepare()
-                                videoBox.addView(playerView, FrameLayout.LayoutParams(-1, -1))
-                                playerView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                                    override fun onViewAttachedToWindow(v: View) = Unit
-                                    override fun onViewDetachedFromWindow(v: View) {
-                                        player.release()
-                                        playerView.player = null
-                                        playerView.removeOnAttachStateChangeListener(this)
-                                    }
-                                })
+                                return@post
                             }
+                            val dataSourceFactory = if (mediaId.isNotBlank()) {
+                                DefaultHttpDataSource.Factory().setDefaultRequestProperties(
+                                    mapOf("Authorization" to "Bearer $token")
+                                )
+                            } else null
+                            val builder = ExoPlayer.Builder(ctx)
+                            if (dataSourceFactory != null) {
+                                builder.setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                            }
+                            val player = builder.build()
+                            val playerView = PlayerView(ctx).apply {
+                                this.player = player
+                                useController = true
+                                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                                setShutterBackgroundColor(Color.TRANSPARENT)
+                            }
+                            player.addListener(object : Player.Listener {
+                                override fun onPlaybackStateChanged(playbackState: Int) {
+                                    if (playbackState == Player.STATE_READY) {
+                                        ui.post { thumbnailView.visibility = GONE }
+                                    }
+                                }
+                            })
+                            val videoUri = if (mediaId.isNotBlank()) {
+                                Uri.parse("$base/jarvis/media/$mediaId")
+                            } else Uri.fromFile(legacyFile!!)
+                            player.setMediaItem(MediaItem.fromUri(videoUri))
+                            player.prepare()
+                            videoBox.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+                            playerView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                                override fun onViewAttachedToWindow(v: View) = Unit
+                                override fun onViewDetachedFromWindow(v: View) {
+                                    player.release()
+                                    playerView.player = null
+                                    playerView.removeOnAttachStateChangeListener(this)
+                                }
+                            })
                         }
                     }
                 }
