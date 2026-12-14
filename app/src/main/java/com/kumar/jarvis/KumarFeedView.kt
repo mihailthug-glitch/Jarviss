@@ -152,6 +152,85 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
         } finally { c.disconnect() }
     }
 
+    private fun uploadMedia(bytes: ByteArray, mime: String): JSONObject {
+        val token = Auth.accessToken(ctx)
+        require(token.isNotBlank()) { "Войди в аккаунт." }
+        val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
+            ?: "https://kumar-os.duckdns.org").trimEnd('/')
+        val c = URL(base + "/jarvis/media/upload").openConnection() as HttpURLConnection
+        return try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 15000
+            c.readTimeout = 90000
+            c.doOutput = true
+            c.setFixedLengthStreamingMode(bytes.size)
+            c.setRequestProperty("Authorization", "Bearer " + token)
+            c.setRequestProperty("Content-Type", mime)
+            c.outputStream.use { it.write(bytes) }
+            val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
+            val response = JSONObject(stream?.bufferedReader()?.use { it.readText() } ?: "{}")
+            if (!response.optBoolean("ok")) error(response.optString("msg", "Не удалось загрузить файл"))
+            response.optJSONObject("media") ?: error("Сервер не вернул данные файла")
+        } finally { c.disconnect() }
+    }
+
+    private fun downloadMedia(media: JSONObject, postId: Long): File {
+        val mediaId = media.optString("id")
+        val mime = media.optString("mime", "application/octet-stream")
+        val ext = when (mime) {
+            "image/jpeg" -> ".jpg"
+            "image/png" -> ".png"
+            "image/webp" -> ".webp"
+            "image/gif" -> ".gif"
+            "video/webm" -> ".webm"
+            "video/quicktime" -> ".mov"
+            "video/3gpp" -> ".3gp"
+            else -> ".mp4"
+        }
+        val target = File(ctx.cacheDir, if (mediaId.isNotBlank()) "feed-media-$mediaId$ext" else "feed-legacy-$postId$ext")
+        if (target.isFile && target.length() > 0) return target
+        val legacy = media.optString("data")
+        if (legacy.isNotBlank()) {
+            val bytes = Base64.decode(legacy, Base64.DEFAULT)
+            require(bytes.isNotEmpty() && bytes.size <= MAX_MEDIA_BYTES) { "Файл недоступен" }
+            target.writeBytes(bytes)
+            return target
+        }
+        require(mediaId.matches(Regex("^[0-9a-f]{32}$"))) { "Некорректный файл" }
+        val token = Auth.accessToken(ctx)
+        require(token.isNotBlank()) { "Войди в аккаунт." }
+        val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
+            ?: "https://kumar-os.duckdns.org").trimEnd('/')
+        val c = URL(base + "/jarvis/media/" + mediaId).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "GET"
+            c.connectTimeout = 15000
+            c.readTimeout = 90000
+            c.setRequestProperty("Authorization", "Bearer " + token)
+            if (c.responseCode !in 200..299) error("Не удалось скачать медиа (" + c.responseCode + ")")
+            val temp = File(target.parentFile, target.name + ".tmp")
+            c.inputStream.use { input ->
+                temp.outputStream().use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    var total = 0
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= MAX_MEDIA_BYTES) { "Файл превышает лимит 30 МБ" }
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            if (temp.length() <= 0) error("Пустой файл")
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            return target
+        } finally { c.disconnect() }
+    }
+
     private fun refresh() {
         if (busy) return
         busy = true
@@ -214,6 +293,8 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
 
     fun onMediaPicked(uri: Uri?) {
         if (uri == null) return
+        mediaStatus.text = "Загружаю файл на сервер…"
+        mediaStatus.visibility = VISIBLE
         thread {
             val result = runCatching {
                 val resolver = ctx.contentResolver
@@ -221,28 +302,29 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                 require(mime.startsWith("image/") || mime.startsWith("video/")) { "Выбери фото или видео." }
                 val bytes = resolver.openInputStream(uri)?.use { input ->
                     val out = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(16 * 1024)
+                    val buffer = ByteArray(32 * 1024)
                     var total = 0
                     while (true) {
                         val n = input.read(buffer)
                         if (n < 0) break
                         total += n
-                        require(total <= MAX_MEDIA_BYTES) { "Файл больше 1,6 МБ. Выбери файл поменьше." }
+                        require(total <= MAX_MEDIA_BYTES) { "Файл больше 30 МБ." }
                         out.write(buffer, 0, n)
                     }
                     out.toByteArray()
                 } ?: error("Не удалось прочитать файл")
                 require(bytes.isNotEmpty()) { "Файл пустой" }
-                JSONObject().put("kind", if (mime.startsWith("video/")) "video" else "image")
-                    .put("mime", mime).put("name", "attachment")
-                    .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
-            }.fold({ it }, { JSONObject().put("error", it.message ?: "Ошибка чтения файла") })
+                uploadMedia(bytes, mime)
+            }.fold({ it }, { JSONObject().put("error", it.message ?: "Ошибка загрузки файла") })
             ui.post {
-                if (result.has("error")) empty(result.optString("error")) else {
+                if (result.has("error")) {
+                    attachedMedia = null
+                    mediaStatus.text = result.optString("error")
+                } else {
                     attachedMedia = result
-                    mediaStatus.text = if (result.optString("kind") == "video") "🎬 Видео прикреплено" else "🖼 Фото прикреплено"
-                    mediaStatus.visibility = VISIBLE
+                    mediaStatus.text = if (result.optString("kind") == "video") "🎬 Видео загружено в хранилище" else "🖼 Фото загружено в хранилище"
                 }
+                mediaStatus.visibility = VISIBLE
             }
         }
     }
@@ -299,13 +381,17 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             val media = p.optJSONObject("media")
             if (media != null) {
                 if (media.optString("kind") == "image") {
-                    runCatching {
-                        val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
-                        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        if (bitmap != null) card.addView(ImageView(ctx).apply {
-                            setImageBitmap(bitmap); adjustViewBounds = true; scaleType = ImageView.ScaleType.CENTER_CROP
-                            maxHeight = dp(340)
-                        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                    thread {
+                        val bitmap = runCatching {
+                            val file = downloadMedia(media, p.optLong("id"))
+                            BitmapFactory.decodeFile(file.absolutePath)
+                        }.getOrNull()
+                        ui.post {
+                            if (bitmap != null && card.parent != null) card.addView(ImageView(ctx).apply {
+                                setImageBitmap(bitmap); adjustViewBounds = true; scaleType = ImageView.ScaleType.CENTER_CROP
+                                maxHeight = dp(340)
+                            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                        }
                     }
                 } else {
                     val videoBox = FrameLayout(ctx).apply {
@@ -316,18 +402,7 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                         bottomMargin = dp(10)
                     })
                     thread {
-                        val videoFile = runCatching {
-                            val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
-                            require(bytes.isNotEmpty() && bytes.size <= MAX_MEDIA_BYTES) { "Видео недоступно" }
-                            val ext = when (media.optString("mime")) {
-                                "video/webm" -> ".webm"
-                                "video/quicktime" -> ".mov"
-                                else -> ".mp4"
-                            }
-                            File(ctx.cacheDir, "feed-video-${p.optLong("id")}$ext").apply {
-                                writeBytes(bytes)
-                            }
-                        }.getOrNull()
+                        val videoFile = runCatching { downloadMedia(media, p.optLong("id")) }.getOrNull()
                         ui.post {
                             if (videoBox.parent == null) return@post
                             if (videoFile == null) {
@@ -449,7 +524,7 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
 
     companion object {
         const val REQUEST_PICK_FEED_MEDIA = 7412
-        private const val MAX_MEDIA_BYTES = 1_600_000
+        private const val MAX_MEDIA_BYTES = 30 * 1024 * 1024
     }
 
     private fun empty(message: String) {
