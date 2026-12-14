@@ -47,6 +47,7 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             text = if (tag == true) "🔴  Опубликовать от Kumar-Redaction" else "◯  Опубликовать от Kumar-Redaction"
         }
     }
+    var onForwardPost: ((String, String) -> Unit)? = null
     private var cursor = 0L
     private var busy = false
 
@@ -246,9 +247,16 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                     comments(p.optLong("id"))
                 })
                 addView(button("↗") {
-                    android.app.AlertDialog.Builder(ctx)
-                        .setMessage("Пересылка публикаций в чаты подключим следующим этапом.")
-                        .setPositiveButton("ОК", null).show()
+                    val author = a.optString("name", "Пользователь Kumar")
+                    val body = p.optString("body")
+                    val forward = onForwardPost
+                    if (forward == null) {
+                        android.app.AlertDialog.Builder(ctx)
+                            .setMessage("Чаты ещё не готовы. Открой Messenger и попробуй снова.")
+                            .setPositiveButton("ОК", null).show()
+                    } else {
+                        forward(author, body)
+                    }
                 })
             })
             list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
