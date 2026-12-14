@@ -22,6 +22,11 @@ import kotlin.concurrent.thread
 class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
     private val ui = Handler(Looper.getMainLooper())
     private val list = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val accountStatus = TextView(ctx).apply {
+        textSize = 11f
+        setTextColor(Color.rgb(178, 157, 170))
+        setPadding(dp(2), 0, dp(2), dp(10))
+    }
     private val composer = EditText(ctx).apply {
         hint = "Что нового?"
         setTextColor(Color.WHITE)
@@ -68,6 +73,7 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             setTextColor(Color.LTGRAY)
             setPadding(0, dp(3), 0, dp(12))
         })
+        root.addView(accountStatus)
         val compose = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = panel()
@@ -137,7 +143,16 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             val result = runCatching { call(JSONObject().put("action", "feed").put("limit", 20)) }.getOrNull()
             ui.post {
                 busy = false
-                officialToggle.visibility = if (snap?.optBoolean("admin") == true) VISIBLE else GONE
+                val isAdmin = snap?.optBoolean("admin") == true
+                officialToggle.visibility = if (isAdmin) VISIBLE else GONE
+                val linked = snap?.optBoolean("linked") == true
+                val donor = snap?.optInt("donor_tier") ?: 0
+                val prefix = snap?.optString("prefix").orEmpty()
+                accountStatus.text = if (linked) {
+                    "Telegram синхронизирован" + (if (isAdmin) "  ·  ADMIN" else "") +
+                        (if (donor > 0) "  ·  Донат " + donor else "") +
+                        (if (prefix.isNotBlank()) "  ·  " + prefix else "")
+                } else "Привяжи Telegram в Kumar Market, чтобы синхронизировать привилегии"
                 list.removeAllViews()
                 if (result?.optBoolean("ok") != true) {
                     empty(result?.optString("msg") ?: "Не удалось загрузить ленту")
