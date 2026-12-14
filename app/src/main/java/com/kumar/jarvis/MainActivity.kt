@@ -599,9 +599,11 @@ class MainActivity : Activity() {
         look.visibility = View.GONE
         setup.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
         permissions.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
-        // Нижняя навигация: Kumar живёт в Messenger, настройки и разрешения собраны отдельно.
+        // Главная лента Kumar и остальные разделы приложения.
         val messenger = MessengerView(this).also { messengerView = it }
+        val feed = KumarFeedView(this)
         val content = FrameLayout(this)
+        content.addView(feed, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(messenger, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val christmasTree = ChristmasTreeView(this)
         content.addView(christmasTree, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -620,12 +622,13 @@ class MainActivity : Activity() {
             addView(TextView(this@MainActivity).apply { text = name; textSize = 11f; gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD); tag = "name"; setPadding(0, dp(2), 0, 0) })
             Glass.pressable(this)
         }
+        val tabHome = tab(R.drawable.ic_home_feed, "Главная")
         val tabMsg = tab(R.drawable.ic_chat, "Чаты")
         val tabTree = tab(R.drawable.ic_christmas_tree, "Ёлочка").apply { getChildAt(0).setTag("christmas") }
         val tabWallet = tab(R.drawable.ic_wallet, "Market")
         val tabProfile = tab(R.drawable.ic_person, "Профиль")
         val tabSettings = tab(R.drawable.ic_settings, "Настройки")
-        for (item in listOf(tabMsg, tabTree, tabWallet, tabProfile, tabSettings)) {
+        for (item in listOf(tabHome, tabMsg, tabTree, tabWallet, tabProfile, tabSettings)) {
             bar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (item !== tabSettings) rightMargin = dp(3)
             })
@@ -640,7 +643,7 @@ class MainActivity : Activity() {
             val dim = mp.muted
             bar.setBackgroundColor(mp.glass)
             window.navigationBarColor = mp.panel
-            val navItems = listOf(tabMsg to 0, tabTree to 1, tabWallet to 2, tabProfile to 3, tabSettings to 4)
+            val navItems = listOf(tabHome to 0, tabMsg to 1, tabTree to 2, tabWallet to 3, tabProfile to 4, tabSettings to 5)
             for ((t, pageIndex) in navItems) {
                 val on = pageIndex == current
                 val tint = if (on) accent else dim
@@ -653,10 +656,10 @@ class MainActivity : Activity() {
             }
         }
         fun select(idx: Int, animate: Boolean) {
-            val pages = listOf<View>(messenger, christmasTree, market, profile, scroll)
+            val pages = listOf<View>(feed, messenger, christmasTree, market, profile, scroll)
             val forward = idx > current
             current = idx
-            p.edit().putString("nav_tab", listOf("msg", "tree", "market", "profile", "settings")[idx]).apply()
+            p.edit().putString("nav_tab", listOf("home", "msg", "tree", "market", "profile", "settings")[idx]).apply()
             for ((i, page) in pages.withIndex()) {
                 page.animate().cancel()
                 page.alpha = 1f; page.translationX = 0f
@@ -668,36 +671,37 @@ class MainActivity : Activity() {
                 show.animate().alpha(1f).translationX(0f).setDuration(180).start()
             }
             paint()
-            messenger.setScreenVisible(idx == 0)
-            if (idx == 1) christmasTree.refresh()
-            if (idx == 2) market.onSelected()
-            if (idx == 3) messenger.loadProfile()
-            if (idx == 4) refreshDashboard()
+            messenger.setScreenVisible(idx == 1)
+            if (idx == 2) christmasTree.refresh()
+            if (idx == 3) market.onSelected()
+            if (idx == 4) messenger.loadProfile()
+            if (idx == 5) refreshDashboard()
             window.statusBarColor = messenger.palette().bg
         }
-        messenger.onOpenProfile = { if (current != 3) select(3, true) }
-        messenger.onOpenMarket = { if (current != 2) select(2, true) }
+        messenger.onOpenProfile = { if (current != 4) select(4, true) }
+        messenger.onOpenMarket = { if (current != 3) select(3, true) }
         messenger.ensureOwnProfile()
-        market.onOpenProfile = { if (current != 3) select(3, true) }
+        market.onOpenProfile = { if (current != 4) select(4, true) }
         market.onItemsChanged = { messenger.refreshProfileAppearance() }
-        openMessengerTab = { if (current != 0) select(0, false) }
+        openMessengerTab = { if (current != 1) select(1, false) }
         backHandler = {
-            if (current == 0) {
+            if (current == 1) {
                 messenger.handleBackPressed()
-            } else if (current == 4 && currentPanel != "home") {
+            } else if (current == 5 && currentPanel != "home") {
                 showPanel("home")
                 true
             } else {
-                select(0, true)
+                select(1, true)
                 true
             }
         }
         messenger.onPalette = { paint(); window.statusBarColor = it.bg }
-        tabMsg.setOnClickListener { if (current != 0) select(0, true) }
-        tabTree.setOnClickListener { if (current != 1) select(1, true) }
-        tabWallet.setOnClickListener { if (current != 2) select(2, true) }
-        tabProfile.setOnClickListener { if (current != 3) select(3, true) }
-        tabSettings.setOnClickListener { if (current != 4) select(4, true) }
+        tabHome.setOnClickListener { if (current != 0) select(0, true) }
+        tabMsg.setOnClickListener { if (current != 1) select(1, true) }
+        tabTree.setOnClickListener { if (current != 2) select(2, true) }
+        tabWallet.setOnClickListener { if (current != 3) select(3, true) }
+        tabProfile.setOnClickListener { if (current != 4) select(4, true) }
+        tabSettings.setOnClickListener { if (current != 5) select(5, true) }
         setContentView(frame)
         select(current, false)
         consumeIncomingCallIntent(intent)
