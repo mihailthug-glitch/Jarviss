@@ -1991,12 +1991,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 if (error == null) showAdminPanel(saved)
                 else {
                     MessengerPrefs.p(ctx).edit().remove("admin_token").apply()
-                    requestAdminPassword()
+                    requestAdminSession()
                 }
             }
             return
         }
-        requestAdminPassword()
+        requestAdminSession()
+    }
+
+    /** Server grants an admin session automatically when the linked Telegram identity has admin rights. */
+    private fun requestAdminSession() {
+        apiRequest(JSONObject().put("action", "admin_login")) { data, error ->
+            if (error == null) {
+                val token = data?.optString("admin_token").orEmpty()
+                if (token.isBlank()) { toast("Сервер не выдал админ-сессию."); return@apiRequest }
+                MessengerPrefs.p(ctx).edit().putString("admin_token", token).apply()
+                showAdminPanel(token)
+            } else {
+                requestAdminPassword()
+            }
+        }
     }
 
     private fun requestAdminPassword() {
