@@ -345,6 +345,26 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    fun openPost(postId: Long) {
+        if (postId <= 0) return
+        busy = true
+        list.removeAllViews()
+        empty("Открываю публикацию…")
+        thread {
+            val result = runCatching { call(JSONObject().put("action", "post").put("post_id", postId)) }.getOrNull()
+            ui.post {
+                busy = false
+                list.removeAllViews()
+                if (result?.optBoolean("ok") == true) {
+                    val rows = JSONArray().put(result.optJSONObject("post") ?: JSONObject())
+                    render(rows)
+                } else {
+                    empty(result?.optString("msg") ?: "Не удалось открыть публикацию.")
+                }
+            }
+        }
+    }
+
     private fun comments(id: Long) {
         thread {
             val result = runCatching { call(JSONObject().put("action", "comments").put("post_id", id)) }.getOrNull()
