@@ -1,0 +1,278 @@
+package com.kumar.jarvis
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
+
+/** Главная: лента Kumar с серверными публикациями, лайками и комментариями. */
+class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
+    private val ui = Handler(Looper.getMainLooper())
+    private val list = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val composer = EditText(ctx).apply {
+        hint = "Что нового?"
+        setTextColor(Color.WHITE)
+        setHintTextColor(Color.LTGRAY)
+        minLines = 2
+        maxLines = 5
+        background = panel()
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+    }
+    private val officialToggle = TextView(ctx).apply {
+        text = "◯  Опубликовать от Kumar-Redaction"
+        setTextColor(Color.LTGRAY)
+        textSize = 12f
+        visibility = GONE
+        tag = false
+        setOnClickListener {
+            tag = tag != true
+            text = if (tag == true) "🔴  Опубликовать от Kumar-Redaction" else "◯  Опубликовать от Kumar-Redaction"
+        }
+    }
+    private var cursor = 0L
+    private var busy = false
+
+    init {
+        setBackgroundColor(Color.rgb(17, 10, 15))
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(15), dp(14), dp(15), dp(8))
+        }
+        addView(root, LayoutParams(-1, -1))
+        root.addView(LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(ctx).apply {
+                text = "Главная"
+                textSize = 25f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(button("↻") { refresh() })
+        })
+        root.addView(TextView(ctx).apply {
+            text = "Новости Kumar и публикации сообщества"
+            textSize = 12f
+            setTextColor(Color.LTGRAY)
+            setPadding(0, dp(3), 0, dp(12))
+        })
+        val compose = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = panel()
+            setPadding(dp(11), dp(11), dp(11), dp(10))
+        }
+        compose.addView(composer, LinearLayout.LayoutParams(-1, -2))
+        compose.addView(officialToggle)
+        compose.addView(LinearLayout(ctx).apply {
+            gravity = Gravity.END
+            addView(button("Опубликовать", true) { publish() })
+        })
+        root.addView(compose)
+        val scroll = ScrollView(ctx)
+        scroll.addView(list)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(12) })
+        scroll.setOnScrollChangeListener { _, _, y, _, old ->
+            if (y > old && y + scroll.height >= list.height - dp(180)) more()
+        }
+        refresh()
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun panel() = GradientDrawable().apply {
+        setColor(Color.rgb(35, 22, 30))
+        cornerRadius = dp(16).toFloat()
+        setStroke(dp(1), Color.rgb(76, 43, 58))
+    }
+    private fun button(label: String, primary: Boolean = false, click: () -> Unit) =
+        TextView(ctx).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = if (primary) 12f else 17f
+            setTextColor(if (primary) Color.WHITE else Color.rgb(255, 105, 140))
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            if (primary) background = GradientDrawable().apply {
+                setColor(Color.rgb(183, 34, 73)); cornerRadius = dp(12).toFloat()
+            }
+            setOnClickListener { click() }
+        }
+
+    private fun call(data: JSONObject): JSONObject {
+        val token = Auth.accessToken(ctx)
+        if (token.isBlank()) return JSONObject().put("ok", false).put("msg", "Войди в аккаунт.")
+        val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
+            ?: "https://kumar-os.duckdns.org").trimEnd('/')
+        val c = URL(base + "/jarvis/feed").openConnection() as HttpURLConnection
+        return try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 10000
+            c.readTimeout = 20000
+            c.doOutput = true
+            c.setRequestProperty("Authorization", "Bearer " + token)
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            c.outputStream.use { it.write(data.toString().toByteArray(Charsets.UTF_8)) }
+            val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
+            JSONObject(stream?.bufferedReader()?.use { it.readText() } ?: "{}")
+        } finally { c.disconnect() }
+    }
+
+    private fun refresh() {
+        if (busy) return
+        busy = true
+        cursor = 0
+        list.removeAllViews()
+        thread {
+            val snap = runCatching { call(JSONObject().put("action", "snapshot")) }.getOrNull()
+            val result = runCatching { call(JSONObject().put("action", "feed").put("limit", 20)) }.getOrNull()
+            ui.post {
+                busy = false
+                officialToggle.visibility = if (snap?.optBoolean("admin") == true) VISIBLE else GONE
+                list.removeAllViews()
+                if (result?.optBoolean("ok") != true) {
+                    empty(result?.optString("msg") ?: "Не удалось загрузить ленту")
+                    return@post
+                }
+                render(result.optJSONArray("posts") ?: JSONArray())
+                cursor = result.optLong("next_before")
+                if (list.childCount == 0) empty("Пока тихо. Опубликуй первую запись.")
+            }
+        }
+    }
+
+    private fun more() {
+        if (busy || cursor <= 0) return
+        busy = true
+        val before = cursor
+        thread {
+            val result = runCatching { call(JSONObject().put("action", "feed").put("before", before).put("limit", 20)) }.getOrNull()
+            ui.post {
+                busy = false
+                if (result?.optBoolean("ok") == true) {
+                    render(result.optJSONArray("posts") ?: JSONArray())
+                    cursor = result.optLong("next_before")
+                }
+            }
+        }
+    }
+
+    private fun publish() {
+        val text = composer.text.toString().trim()
+        if (text.isBlank()) { composer.error = "Напиши текст"; return }
+        val asKumar = officialToggle.tag == true
+        thread {
+            val result = runCatching {
+                call(JSONObject().put("action", "create").put("text", text).put("as_kumar", asKumar))
+            }.getOrNull()
+            ui.post {
+                if (result?.optBoolean("ok") == true) {
+                    composer.setText("")
+                    officialToggle.tag = false
+                    officialToggle.text = "◯  Опубликовать от Kumar-Redaction"
+                    refresh()
+                } else empty(result?.optString("msg") ?: "Не удалось опубликовать")
+            }
+        }
+    }
+
+    private fun render(rows: JSONArray) {
+        for (i in 0 until rows.length()) {
+            val p = rows.optJSONObject(i) ?: continue
+            val a = p.optJSONObject("author") ?: JSONObject()
+            val official = p.optBoolean("official")
+            val verified = a.optBoolean("verified") || official
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = panel()
+                setPadding(dp(13), dp(12), dp(13), dp(10))
+            }
+            card.addView(TextView(ctx).apply {
+                text = (if (official) "🔴  " else "") + a.optString("name", "Пользователь") +
+                    (if (verified) "  ✓" else "")
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (verified) Color.rgb(105, 174, 255) else Color.WHITE)
+            })
+            if (official) card.addView(TextView(ctx).apply {
+                text = "Официальный аккаунт Kumar"
+                textSize = 10f
+                setTextColor(Color.LTGRAY)
+            })
+            card.addView(TextView(ctx).apply {
+                text = p.optString("body")
+                textSize = 14f
+                setTextColor(Color.rgb(245, 236, 241))
+                setPadding(0, dp(10), 0, dp(12))
+            })
+            card.addView(LinearLayout(ctx).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(button((if (p.optBoolean("liked")) "♥ " else "♡ ") + p.optInt("likes")) {
+                    thread {
+                        runCatching { call(JSONObject().put("action", "like").put("post_id", p.optLong("id"))) }
+                        ui.post { refresh() }
+                    }
+                }, false), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(button("Комментарии · " + p.optInt("comments")) {
+                    comments(p.optLong("id"))
+                })
+                addView(button("↗") {
+                    android.app.AlertDialog.Builder(ctx)
+                        .setMessage("Пересылка публикаций в чаты подключим следующим этапом.")
+                        .setPositiveButton("ОК", null).show()
+                })
+            })
+            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
+    }
+
+    private fun comments(id: Long) {
+        thread {
+            val result = runCatching { call(JSONObject().put("action", "comments").put("post_id", id)) }.getOrNull()
+            ui.post {
+                val rows = result?.optJSONArray("comments") ?: JSONArray()
+                val text = StringBuilder()
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    val name = row.optJSONObject("author")?.optString("name") ?: "Пользователь"
+                    text.append(name).append(": ").append(row.optString("text")).append("\n\n")
+                }
+                val input = EditText(ctx).apply { hint = "Комментарий"; setTextColor(Color.WHITE) }
+                val box = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), dp(8), dp(14), dp(4))
+                    addView(TextView(ctx).apply {
+                        this.text = text.toString().ifBlank { "Комментариев пока нет." }
+                        setTextColor(Color.WHITE); textSize = 13f
+                    })
+                    addView(input)
+                }
+                android.app.AlertDialog.Builder(ctx).setTitle("Комментарии").setView(box)
+                    .setNegativeButton("Закрыть", null)
+                    .setPositiveButton("Отправить") { _, _ ->
+                        val comment = input.text.toString().trim()
+                        if (comment.isNotBlank()) thread {
+                            runCatching { call(JSONObject().put("action", "comment").put("post_id", id).put("text", comment)) }
+                            ui.post { refresh() }
+                        }
+                    }.show()
+            }
+        }
+    }
+
+    private fun empty(message: String) {
+        list.addView(TextView(ctx).apply {
+            text = message; gravity = Gravity.CENTER
+            setTextColor(Color.LTGRAY); setPadding(dp(12), dp(30), dp(12), dp(30))
+        })
+    }
+}
