@@ -13,15 +13,18 @@ import java.net.URL
 object RemoteConfig {
     private const val KEY_JSON = "remote_config_json"
     private const val KEY_CHECKED = "remote_config_checked_at"
-    private const val MAX_BYTES = 32 * 1024
-    private const val INTERVAL_MS = 6 * 3600_000L
+    private const val MAX_BYTES = 64 * 1024
+    private const val INTERVAL_MS = 30 * 60_000L
     const val SCHEMA = 1
 
     /** Returns the config only if it is a supported JSON object. */
     internal fun parse(raw: String?): JSONObject? {
         if (raw.isNullOrBlank() || raw.length > MAX_BYTES) return null
         return try {
-            JSONObject(raw).takeIf { it.optInt("schema", 0) == SCHEMA }
+            JSONObject(raw).takeIf {
+                val version = it.optInt("schema", 0)
+                version in 1..SCHEMA
+            }
         } catch (_: Exception) { null }
     }
 
@@ -46,8 +49,33 @@ object RemoteConfig {
         )
     }
 
+    /** Feature switches are data-only. Unknown keys always use the caller's safe default. */
     fun flag(ctx: Context, name: String, fallback: Boolean): Boolean =
         cached(ctx)?.optJSONObject("features")?.optBoolean(name, fallback) ?: fallback
+
+    /** Remote copy can change without shipping a new APK. Empty or oversized values are ignored. */
+    fun text(ctx: Context, section: String, key: String, fallback: String, maxLength: Int = 240): String {
+        val value = cached(ctx)?.optJSONObject(section)?.optString(key).orEmpty()
+        return value.takeIf { it.isNotBlank() && it.length <= maxLength } ?: fallback
+    }
+
+    fun number(ctx: Context, section: String, key: String, fallback: Int, range: IntRange): Int {
+        val value = cached(ctx)?.optJSONObject(section)?.optInt(key, fallback) ?: fallback
+        return value.coerceIn(range)
+    }
+
+    /** Remote assets are references only, never executable content. */
+    fun assetUrl(ctx: Context, name: String): String {
+        val value = cached(ctx)?.optJSONObject("resources")?.optString(name).orEmpty().trim()
+        if (value.length !in 9..2048 || value.any { it.isISOControl() }) return ""
+        return try {
+            val uri = java.net.URI(value)
+            if (uri.scheme == "https" && !uri.host.isNullOrBlank() &&
+                uri.userInfo == null && uri.fragment == null) value else ""
+        } catch (_: Exception) { "" }
+    }
+
+    fun revision(ctx: Context): Long = cached(ctx)?.optLong("revision", 0L)?.coerceAtLeast(0L) ?: 0L
 
     /** Background refresh; new values take effect the next time the UI is built. */
     fun refresh(ctx: Context) {
