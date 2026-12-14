@@ -330,11 +330,11 @@ class MainActivity : Activity() {
         }
         // Wait until the Activity content is attached before showing GlassDialog.
         // The previous callback could beat setContentView() on a fast network and lose the popup.
-        root.post {
+        root.post outer@{
             if (!isFinishing && !isDestroyed) {
                 Updater.check(this, true) { info, _ ->
-                    root.post {
-                        if (isFinishing || isDestroyed) return@post
+                    root.post inner@{
+                        if (isFinishing || isDestroyed) return@inner
                         showUpdate(info, false)
                         if (info != null) promptUpdate(info)
                     }
