@@ -320,7 +320,7 @@ class MainActivity : Activity() {
                     (if (notes.isNotBlank()) "\n\n$notes" else "") +
                     "\n\nПриложение скачает обновление и предложит установить его поверх.")
                 .setPositiveButton("Скачать и установить") { _, _ ->
-                    updatePrefs.edit().remove("deferred_build").apply()
+                    updatePrefs.edit().remove("deferred_build").remove("deferred_until").apply()
                     downloadAndInstall(info) { openUpdate(info) }
                 }
                 .setNegativeButton("Напомнить позже") { _, _ ->
