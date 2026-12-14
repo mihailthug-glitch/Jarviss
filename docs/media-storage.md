@@ -29,15 +29,7 @@ API and database metadata.
 
 ## Signed Android release
 
-The signed release workflow expects these GitHub Actions repository secrets:
-
-- `KEYSTORE_BASE64`: base64-encoded existing release keystore
-- `KEYSTORE_PASSWORD`
-- `KEY_ALIAS`
-- `KEY_PASSWORD`
-
-The keystore must be the same signing identity used for existing public installs,
-otherwise Android will reject the APK as an update. After adding the secrets and
-merging the workflow to `main`, run **Signed Jarviss APK release** from Actions.
-The workflow publishes an asset named `Jarviss.apk` under a `build-signed-N`
-release tag for the Kumar update watcher.
+The existing **Build APK** workflow automatically builds, verifies and publishes
+the signed APK on pushes to `main`. It uses the repository's configured release
+keystore secrets and publishes a `Jarviss.apk` asset under a `build-signed-N`
+tag for the Kumar update watcher.
