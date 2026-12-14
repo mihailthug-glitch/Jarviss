@@ -381,17 +381,18 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             val media = p.optJSONObject("media")
             if (media != null) {
                 if (media.optString("kind") == "image") {
+                    val imageView = ImageView(ctx).apply {
+                        adjustViewBounds = true
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        maxHeight = dp(340)
+                    }
+                    card.addView(imageView, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
                     thread {
                         val bitmap = runCatching {
                             val file = downloadMedia(media, p.optLong("id"))
                             BitmapFactory.decodeFile(file.absolutePath)
                         }.getOrNull()
-                        ui.post {
-                            if (bitmap != null && card.parent != null) card.addView(ImageView(ctx).apply {
-                                setImageBitmap(bitmap); adjustViewBounds = true; scaleType = ImageView.ScaleType.CENTER_CROP
-                                maxHeight = dp(340)
-                            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-                        }
+                        ui.post { if (bitmap != null && imageView.parent != null) imageView.setImageBitmap(bitmap) }
                     }
                 } else {
                     val videoBox = FrameLayout(ctx).apply {
