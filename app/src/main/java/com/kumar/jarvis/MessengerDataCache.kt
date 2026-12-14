@@ -54,7 +54,7 @@ object MessengerDataCache {
     fun keyFor(body: JSONObject): String? {
         if (!body.optBoolean("view")) return null
         val section = body.optString("section")
-        if (section !in setOf("list", "profile", "members", "pinned", "conv", "relation", "users", "search")) return null
+        if (section !in setOf("list", "profile", "members", "pinned", "conv", "relation", "users", "search", "friends", "followers", "following")) return null
         return digest("messenger|" + body.toString())
     }
 
