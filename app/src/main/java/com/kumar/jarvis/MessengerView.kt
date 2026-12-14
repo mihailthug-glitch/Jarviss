@@ -2035,15 +2035,51 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun showAdminPanel(token: String) {
         dialog().setTitle("KUMAR ADMIN")
-            .setItems(arrayOf("Профиль Kumar CHAT", "Сообщение всем", "Бан / мут по username", "🎄 Новогоднее push-уведомление")) { _, which ->
+            .setItems(arrayOf("Профиль Kumar CHAT", "Сообщение всем", "Бан / мут по username", "🎄 Новогоднее push-уведомление", "✓ Синяя галочка")) { _, which ->
                 when (which) {
                     0 -> loadAdminGlobalProfile(token)
                     1 -> showKumarChatManagement(token)
                     2 -> showModerationMenu(token)
                     3 -> confirmChristmasPushAnnouncement(token)
+                    4 -> showVerificationDialog(token)
                 }
             }
             .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun showVerificationDialog(token: String) {
+        val form = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(4))
+        }
+        val username = EditText(ctx).apply {
+            hint = "@username"
+            setTextColor(pal.text)
+            setHintTextColor(pal.muted)
+            setSingleLine()
+        }
+        val grant = android.widget.CheckBox(ctx).apply {
+            text = "Выдать синюю галочку"
+            isChecked = true
+            setTextColor(pal.text)
+        }
+        form.addView(tv("УКАЖИ USERNAME ПОЛЬЗОВАТЕЛЯ", 10f, pal.muted, true))
+        form.addView(username)
+        form.addView(grant)
+        dialog().setTitle("Верификация аккаунта").setView(form)
+            .setMessage("Галочка подтверждает подлинность аккаунта.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Применить") { _, _ ->
+                val name = username.text.toString().trim().removePrefix("@")
+                if (name.isBlank()) { toast("Укажи username."); return@setPositiveButton }
+                apiRequest(JSONObject().put("action", "admin_verify_user")
+                    .put("admin_token", token)
+                    .put("username", name)
+                    .put("verified", grant.isChecked)) { _, error ->
+                    if (error != null) toast(error)
+                    else toast(if (grant.isChecked) "Синяя галочка выдана." else "Синяя галочка снята.")
+                }
+            }.show()
     }
 
     private fun loadAdminGlobalProfile(token: String) {
