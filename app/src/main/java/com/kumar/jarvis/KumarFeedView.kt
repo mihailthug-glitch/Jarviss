@@ -236,12 +236,12 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             })
             card.addView(LinearLayout(ctx).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                addView(button((if (p.optBoolean("liked")) "♥ " else "♡ ") + p.optInt("likes")) {
+                addView(button((if (p.optBoolean("liked")) "♥ " else "♡ ") + p.optInt("likes"), false) {
                     thread {
                         runCatching { call(JSONObject().put("action", "like").put("post_id", p.optLong("id"))) }
                         ui.post { refresh() }
                     }
-                }, false), LinearLayout.LayoutParams(0, -2, 1f))
+                }, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(button("Комментарии · " + p.optInt("comments")) {
                     comments(p.optLong("id"))
                 })
