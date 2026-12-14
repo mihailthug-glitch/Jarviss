@@ -41,9 +41,6 @@ jobs:
         run: |
           echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/jarviss-release.keystore"
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/jarviss-release.keystore" >> "$GITHUB_ENV"
-          echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
-          echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_ENV"
-          echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> "$GITHUB_ENV"
       - name: Create temporary Firebase config for compile
         run: |
           cat > app/google-services.json <<'JSON'
@@ -64,11 +61,17 @@ jobs:
           }
           JSON
       - name: Test and build signed release
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           gradle --no-daemon testDebugUnitTest assembleRelease
           mkdir -p release
           cp app/build/outputs/apk/release/app-release.apk release/Jarviss.apk
-          $ANDROID_HOME/build-tools/35.0.0/apksigner verify --verbose release/Jarviss.apk
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --verbose release/Jarviss.apk
       - name: Publish APK
         uses: softprops/action-gh-release@v2
         with:
