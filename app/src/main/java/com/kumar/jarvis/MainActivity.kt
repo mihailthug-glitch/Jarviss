@@ -615,7 +615,9 @@ class MainActivity : Activity() {
         permissions.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
         // Главная лента Kumar и остальные разделы приложения.
         val messenger = MessengerView(this).also { messengerView = it }
-        val feed = KumarFeedView(this)
+        val feed = KumarFeedView(this).also { view ->
+            view.onForwardPost = { author, body -> messenger.forwardFeedPost(author, body) }
+        }
         val content = FrameLayout(this)
         content.addView(feed, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(messenger, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
