@@ -492,8 +492,10 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                                 setShutterBackgroundColor(Color.TRANSPARENT)
                             }
                             player.addListener(object : Player.Listener {
-                                override fun onRenderedFirstFrame() {
-                                    ui.post { thumbnailView.visibility = GONE }
+                                override fun onPlaybackStateChanged(playbackState: Int) {
+                                    if (playbackState == Player.STATE_READY) {
+                                        ui.post { thumbnailView.visibility = GONE }
+                                    }
                                 }
                             })
                             val videoUri = if (mediaId.isNotBlank()) {
