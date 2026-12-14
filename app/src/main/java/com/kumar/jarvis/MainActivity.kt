@@ -30,6 +30,7 @@ import android.widget.TextView
 
 class MainActivity : Activity() {
     private var messengerView: MessengerView? = null
+    private var feedView: KumarFeedView? = null
     private var authGate: AuthGateView? = null
     private var lockView: View? = null
     private var backHandler: (() -> Boolean)? = null
@@ -616,6 +617,7 @@ class MainActivity : Activity() {
         // Главная лента Kumar и остальные разделы приложения.
         val messenger = MessengerView(this).also { messengerView = it }
         val feed = KumarFeedView(this).also { view ->
+            feedView = view
             view.onForwardPost = { author, body -> messenger.forwardFeedPost(author, body) }
         }
         val content = FrameLayout(this)
@@ -924,6 +926,7 @@ class MainActivity : Activity() {
             if (resultCode == Activity.RESULT_OK) { (lockView?.parent as? ViewGroup)?.removeView(lockView); lockView = null; leftAt = 0L }
             return
         }
+        if (requestCode == KumarFeedView.REQUEST_PICK_FEED_MEDIA && resultCode == Activity.RESULT_OK) feedView?.onMediaPicked(data?.data)
         if (requestCode == MessengerView.REQUEST_PICK_IMAGE && resultCode == Activity.RESULT_OK) messengerView?.onImagePicked(data?.data)
         if (requestCode == MessengerView.REQUEST_PICK_VIDEO && resultCode == Activity.RESULT_OK) messengerView?.onVideoPicked(data?.data)
         if (requestCode == MessengerView.REQUEST_PICK_PROFILE_IMAGE) {
