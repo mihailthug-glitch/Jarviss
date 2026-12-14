@@ -5055,7 +5055,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         card.addView(tv("АКТИВНОСТЬ", 10f, pal.muted, true))
         card.addView(tv("Загружаю публикации…", 12f, pal.muted).apply { setPadding(0, dp(8), 0, 0) })
         column.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-        thread {
+        io.execute {
             val result = runCatching {
                 val token = Auth.accessToken(ctx)
                 val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
@@ -5073,7 +5073,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     JSONObject(stream?.bufferedReader()?.use { it.readText() } ?: "{}")
                 } finally { connection.disconnect() }
             }.getOrNull()
-            ui.post {
+            handler.post {
                 if (card.parent == null) return@post
                 card.removeAllViews()
                 card.addView(tv("АКТИВНОСТЬ", 10f, pal.muted, true))
