@@ -4769,6 +4769,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Opens the bottom "Профиль" tab; set by MainActivity. */
     var onOpenProfile: (() -> Unit)? = null
+    var onOpenFeedPost: ((Long) -> Unit)? = null
     private var profileColumn: LinearLayout? = null
     private var profileRoot: ScrollView? = null
     private var profileLoaded = false
@@ -5044,6 +5045,60 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         profileLoaded = true
     }
 
+    private fun loadProfilePosts() {
+        val column = profileColumn ?: return
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(15), dp(13), dp(15), dp(13))
+            background = round(pal.panel, 18, pal.hair)
+        }
+        card.addView(tv("АКТИВНОСТЬ", 10f, pal.muted, true))
+        card.addView(tv("Загружаю публикации…", 12f, pal.muted).apply { setPadding(0, dp(8), 0, 0) })
+        column.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        thread {
+            val result = runCatching {
+                val token = Auth.accessToken(ctx)
+                val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
+                    ?: "https://kumar-os.duckdns.org").trimEnd('/')
+                val connection = java.net.URL(base + "/jarvis/feed").openConnection() as java.net.HttpURLConnection
+                try {
+                    connection.requestMethod = "POST"
+                    connection.connectTimeout = 10000
+                    connection.readTimeout = 15000
+                    connection.doOutput = true
+                    connection.setRequestProperty("Authorization", "Bearer " + token)
+                    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    connection.outputStream.use { it.write(JSONObject().put("action", "profile_posts").put("limit", 20).toString().toByteArray(Charsets.UTF_8)) }
+                    val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
+                    JSONObject(stream?.bufferedReader()?.use { it.readText() } ?: "{}")
+                } finally { connection.disconnect() }
+            }.getOrNull()
+            ui.post {
+                if (card.parent == null) return@post
+                card.removeAllViews()
+                card.addView(tv("АКТИВНОСТЬ", 10f, pal.muted, true))
+                val posts = result?.optJSONArray("posts") ?: JSONArray()
+                if (result?.optBoolean("ok") != true || posts.length() == 0) {
+                    card.addView(tv(if (result?.optBoolean("ok") == true) "Пока нет публикаций." else "Не удалось загрузить активность.",
+                        12f, pal.muted).apply { setPadding(0, dp(8), 0, 0) })
+                } else {
+                    for (i in 0 until posts.length()) {
+                        val post = posts.optJSONObject(i) ?: continue
+                        val preview = post.optString("body").ifBlank { "Публикация с медиа" }.take(120)
+                        val row = tv("↗  $preview", 12f, pal.text).apply {
+                            setPadding(0, dp(10), 0, dp(10))
+                            isClickable = true
+                            setOnClickListener { onOpenFeedPost?.invoke(post.optLong("id")) }
+                        }
+                        card.addView(row)
+                        if (i < posts.length() - 1) card.addView(View(ctx).apply { setBackgroundColor(pal.hair) },
+                            LinearLayout.LayoutParams(-1, dp(1)))
+                    }
+                }
+            }
+        }
+    }
+
     fun loadProfile() {
         val column = profileColumn ?: return
         profileRoot?.setBackgroundColor(pal.bg)
@@ -5057,6 +5112,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             val user = data?.optJSONObject("user") ?: JSONObject()
             renderOwnProfile(user)
+            loadProfilePosts()
         }
     }
 
