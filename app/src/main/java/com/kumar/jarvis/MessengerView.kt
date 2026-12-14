@@ -6408,6 +6408,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }.show()
     }
 
+    /** Opens the existing chat picker to forward a feed publication into any conversation. */
+    fun forwardFeedPost(author: String, body: String) {
+        val safeAuthor = author.trim().ifBlank { "Пользователь Kumar" }.take(80)
+        val safeBody = body.trim().take(4000)
+        if (safeBody.isBlank()) { toast("В этой публикации нет текста для пересылки."); return }
+        val message = JSONObject()
+            .put("type", "text")
+            .put("text", safeBody)
+            .put("author", JSONObject().put("name", safeAuthor))
+        forwardMessage(message)
+    }
+
     private fun forwardMessage(msg: JSONObject) {
         val convs = (0 until conversations.length()).mapNotNull { conversations.optJSONObject(it) }
         if (convs.isEmpty()) { toast("Нет чатов для пересылки."); return }
