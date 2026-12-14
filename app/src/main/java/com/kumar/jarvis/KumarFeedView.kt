@@ -6,12 +6,17 @@ import android.net.Uri
 import android.util.Base64
 import android.graphics.BitmapFactory
 import android.widget.ImageView
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import java.io.File
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -302,14 +307,57 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                             maxHeight = dp(340)
                         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
                     }
-                } else card.addView(TextView(ctx).apply {
-                    text = "▶  Видеозапись"
-                    gravity = Gravity.CENTER
-                    textSize = 15f
-                    setTextColor(Color.WHITE)
-                    background = panel()
-                    setPadding(dp(12), dp(28), dp(12), dp(28))
-                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                } else {
+                    val videoBox = FrameLayout(ctx).apply {
+                        background = panel()
+                        minimumHeight = dp(210)
+                    }
+                    card.addView(videoBox, LinearLayout.LayoutParams(-1, dp(230)).apply {
+                        bottomMargin = dp(10)
+                    })
+                    thread {
+                        val videoFile = runCatching {
+                            val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
+                            require(bytes.isNotEmpty() && bytes.size <= MAX_MEDIA_BYTES) { "Видео недоступно" }
+                            val ext = when (media.optString("mime")) {
+                                "video/webm" -> ".webm"
+                                "video/quicktime" -> ".mov"
+                                else -> ".mp4"
+                            }
+                            File(ctx.cacheDir, "feed-video-${p.optLong("id")}$ext").apply {
+                                writeBytes(bytes)
+                            }
+                        }.getOrNull()
+                        ui.post {
+                            if (videoBox.parent == null) return@post
+                            if (videoFile == null) {
+                                videoBox.addView(TextView(ctx).apply {
+                                    text = "Не удалось загрузить видео"
+                                    gravity = Gravity.CENTER
+                                    setTextColor(Color.WHITE)
+                                }, FrameLayout.LayoutParams(-1, -1))
+                            } else {
+                                val player = ExoPlayer.Builder(ctx).build()
+                                val playerView = PlayerView(ctx).apply {
+                                    this.player = player
+                                    useController = true
+                                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                                }
+                                player.setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
+                                player.prepare()
+                                videoBox.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+                                playerView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                                    override fun onViewAttachedToWindow(v: View) = Unit
+                                    override fun onViewDetachedFromWindow(v: View) {
+                                        player.release()
+                                        playerView.player = null
+                                        playerView.removeOnAttachStateChangeListener(this)
+                                    }
+                                })
+                            }
+                        }
+                    }
+                }
             }
             card.addView(TextView(ctx).apply {
                 text = p.optString("body")
