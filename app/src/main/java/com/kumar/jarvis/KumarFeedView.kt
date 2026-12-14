@@ -1,6 +1,11 @@
 package com.kumar.jarvis
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Base64
+import android.graphics.BitmapFactory
+import android.widget.ImageView
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -27,6 +32,8 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
         setTextColor(Color.rgb(178, 157, 170))
         setPadding(dp(2), 0, dp(2), dp(10))
     }
+    private var attachedMedia: JSONObject? = null
+    private val mediaStatus = TextView(ctx).apply { textSize = 11f; setTextColor(Color.rgb(255, 145, 170)); visibility = GONE }
     private val composer = EditText(ctx).apply {
         hint = "Что нового?"
         setTextColor(Color.WHITE)
@@ -81,6 +88,12 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(dp(11), dp(11), dp(11), dp(10))
         }
         compose.addView(composer, LinearLayout.LayoutParams(-1, -2))
+        compose.addView(mediaStatus)
+        compose.addView(LinearLayout(ctx).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            addView(button("＋ Фото / видео") { pickMedia() })
+            addView(button("✕ Убрать") { attachedMedia = null; mediaStatus.visibility = GONE })
+        })
         compose.addView(officialToggle)
         compose.addView(LinearLayout(ctx).apply {
             gravity = Gravity.END
@@ -182,17 +195,66 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    private fun pickMedia() {
+        try {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            (ctx as? android.app.Activity)?.startActivityForResult(intent, REQUEST_PICK_FEED_MEDIA)
+                ?: empty("Не удалось открыть галерею")
+        } catch (_: Exception) { empty("Не удалось открыть галерею") }
+    }
+
+    fun onMediaPicked(uri: Uri?) {
+        if (uri == null) return
+        thread {
+            val result = runCatching {
+                val resolver = ctx.contentResolver
+                val mime = resolver.getType(uri) ?: "application/octet-stream"
+                require(mime.startsWith("image/") || mime.startsWith("video/")) { "Выбери фото или видео." }
+                val bytes = resolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        require(total <= MAX_MEDIA_BYTES) { "Файл больше 1,6 МБ. Выбери файл поменьше." }
+                        out.write(buffer, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: error("Не удалось прочитать файл")
+                require(bytes.isNotEmpty()) { "Файл пустой" }
+                JSONObject().put("kind", if (mime.startsWith("video/")) "video" else "image")
+                    .put("mime", mime).put("name", "attachment")
+                    .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            }.fold({ it }, { JSONObject().put("error", it.message ?: "Ошибка чтения файла") })
+            ui.post {
+                if (result.has("error")) empty(result.optString("error")) else {
+                    attachedMedia = result
+                    mediaStatus.text = if (result.optString("kind") == "video") "🎬 Видео прикреплено" else "🖼 Фото прикреплено"
+                    mediaStatus.visibility = VISIBLE
+                }
+            }
+        }
+    }
+
     private fun publish() {
         val text = composer.text.toString().trim()
-        if (text.isBlank()) { composer.error = "Напиши текст"; return }
+        if (text.isBlank() && attachedMedia == null) { composer.error = "Напиши текст или прикрепи медиа"; return }
         val asKumar = officialToggle.tag == true
         thread {
             val result = runCatching {
-                call(JSONObject().put("action", "create").put("text", text).put("as_kumar", asKumar))
+                call(JSONObject().put("action", "create").put("text", text).put("as_kumar", asKumar).apply { attachedMedia?.let { put("media", it) } })
             }.getOrNull()
             ui.post {
                 if (result?.optBoolean("ok") == true) {
                     composer.setText("")
+                    attachedMedia = null
+                    mediaStatus.visibility = GONE
                     officialToggle.tag = false
                     officialToggle.text = "◯  Опубликовать от Kumar-Redaction"
                     refresh()
@@ -229,6 +291,26 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                 textSize = 10f
                 setTextColor(Color.LTGRAY)
             })
+            val media = p.optJSONObject("media")
+            if (media != null) {
+                if (media.optString("kind") == "image") {
+                    runCatching {
+                        val bytes = Base64.decode(media.optString("data"), Base64.DEFAULT)
+                        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (bitmap != null) card.addView(ImageView(ctx).apply {
+                            setImageBitmap(bitmap); adjustViewBounds = true; scaleType = ImageView.ScaleType.CENTER_CROP
+                            maxHeight = dp(340)
+                        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                    }
+                } else card.addView(TextView(ctx).apply {
+                    text = "▶  Видеозапись"
+                    gravity = Gravity.CENTER
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    background = panel()
+                    setPadding(dp(12), dp(28), dp(12), dp(28))
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            }
             card.addView(TextView(ctx).apply {
                 text = p.optString("body")
                 textSize = 14f
@@ -295,6 +377,11 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                     }.show()
             }
         }
+    }
+
+    companion object {
+        const val REQUEST_PICK_FEED_MEDIA = 7412
+        private const val MAX_MEDIA_BYTES = 1_600_000
     }
 
     private fun empty(message: String) {
