@@ -697,6 +697,10 @@ class MainActivity : Activity() {
             window.statusBarColor = messenger.palette().bg
         }
         messenger.onOpenProfile = { if (current != 4) select(4, true) }
+        messenger.onOpenFeedPost = { postId ->
+            if (current != 0) select(0, true)
+            feedView?.openPost(postId)
+        }
         messenger.onOpenMarket = { if (current != 3) select(3, true) }
         messenger.ensureOwnProfile()
         market.onOpenProfile = { if (current != 4) select(4, true) }
