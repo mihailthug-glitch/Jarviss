@@ -60,6 +60,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-transformer:1.5.1")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     // Keep LiteRT while the previous microWakeWord implementation remains available as fallback.
     implementation("com.google.ai.edge.litert:litert:1.4.1")
     // On-device Piper-compatible VITS TTS runtime from the official Sherpa-ONNX JitPack release.

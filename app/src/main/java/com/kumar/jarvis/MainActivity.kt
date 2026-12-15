@@ -266,7 +266,7 @@ class MainActivity : Activity() {
         }
         val scroll = ScrollView(this).apply { isFillViewport = true; addView(root) }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(label("Kumar AI", 24f, silver, true), LinearLayout.LayoutParams(0, dp(44), 1f))
+        head.addView(label("Настройки", 24f, silver, true), LinearLayout.LayoutParams(0, dp(44), 1f))
         add(root, head, 0)
 
         val updateBox = card().apply { visibility = View.GONE }
@@ -343,130 +343,63 @@ class MainActivity : Activity() {
             }
         }
 
-        val hero = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(4), dp(8), dp(4), dp(4)) }
-        val avatar = KumarAvatarView(this)
-        hero.addView(avatar, LinearLayout.LayoutParams(dp(156), dp(156)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-        })
-        add(hero, label("Я Кумар", 24f, silver, true).apply { gravity = Gravity.CENTER }, 4)
-        add(hero, label("Нажми «Говорить» и дай команду. Слушаю только после нажатия.", 13f, muted).apply { gravity = Gravity.CENTER }, 6)
-        add(hero, button("🎙  Говорить", true) { log("⏳ Запускаю распознавание…"); talkNow() }, 20)
-        val helperRow = LinearLayout(this)
-        helperRow.addView(button("Запустить") { log("⏳ Запускаю помощника…"); startKumarOrRequestPermission() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
-        helperRow.addView(button("Остановить") {
-            p.edit().putBoolean("always_listen", false).apply()
-            liveSwitches["always_listen"]?.isChecked = false
-            startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
-            log("⏳ Кумар выключается. Автозапуск отключён…")
-            window.decorView.postDelayed({
-                refreshDashboard()
-                shortToast(if (JarvisService.running) "⚠ Кумар ещё работает" else "⏸ Кумар остановлен")
-            }, 500)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(5) })
-        add(hero, helperRow, 10)
-        val serviceState = label("Проверка состояния…", 12f, muted).apply { tag = "service_state"; gravity = Gravity.CENTER }
-        add(hero, serviceState, 12)
-        add(hero, label("ПРИВАТНОСТЬ: распознавание выполняет системный сервис Android. Текст команды отправляется на HTTPS-сервер. Текст и снимок экрана передаются только после отдельного включения этой функции.", 10.5f, muted).apply { gravity = Gravity.CENTER }, 16)
-        add(root, hero, 8)
-
-        // Text commands and the latest reply, so Kumar AI is usable without speaking.
-        val ai = card()
-        add(ai, label("KUMAR AI", 11f, cyan, true), 0)
-        val input = edit("Напиши команду или вопрос", "").apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
-            filters = arrayOf(android.text.InputFilter.LengthFilter(500))
-        }
-        val reply = label("", 15f, silver).apply { setTextIsSelectable(true); visibility = View.GONE; setLineSpacing(0f, 1.15f) }
-        fun send() {
-            val text = input.text.toString().trim()
-            if (text.isEmpty()) return
+        // Settings only: the assistant dialog itself lives in Chats.
+        onReply = { answer -> messengerView?.addKumarAiLine("assistant", answer) }
+        fun sendPhoneCommand(text: String) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 shortToast("Помощнику нужен доступ к микрофону")
-                pendingTextCommandAction = { send() }
+                pendingTextCommandAction = { sendPhoneCommand(text) }
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_TEXT_COMMAND)
                 return
             }
             val command = Intent(this, JarvisService::class.java)
-                .setAction(JarvisService.ACTION_COMMAND).putExtra(JarvisService.EXTRA_TEXT, text)
-            try {
-                if (JarvisService.running) startService(command) else startForegroundService(command)
-                input.setText("")
-                reply.visibility = View.VISIBLE
-                reply.text = "Кумар думает…"
-                Glass.appear(reply)
-            } catch (e: Exception) { log("❌ Не удалось отправить команду: ${e.message}") }
+                .setAction(JarvisService.ACTION_COMMAND).putExtra(JarvisService.EXTRA_TEXT, text.take(500))
+            try { if (JarvisService.running) startService(command) else startForegroundService(command) }
+            catch (e: Exception) { log("❌ Не удалось отправить команду: ${e.message}") }
         }
-        input.setOnEditorActionListener { _, action, _ ->
-            if (action == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) { send(); true } else false
-        }
-        add(ai, input, 10)
-        val aiRow = LinearLayout(this)
-        aiRow.addView(button("Отправить", true) { send() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
-        aiRow.addView(button("Отменить") {
-            if (JarvisService.running) startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_CANCEL))
-            reply.visibility = View.GONE
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(5) })
-        add(ai, aiRow, 8)
-        add(ai, reply, 10)
-        reply.setOnLongClickListener { copyText(reply.text.toString()); true }
-        onReply = { answer -> reply.visibility = View.VISIBLE; reply.text = answer; Glass.appear(reply) }
-        if (!RemoteConfig.flag(this, "text_commands", true)) ai.visibility = View.GONE
-        add(root, ai, 12)
 
-        val controls = LinearLayout(this) // kept as an empty anchor for showPanel()
-        add(root, controls, 0)
-
-        val setup = card()
-        add(setup, label("ПОДКЛЮЧЕНИЕ И ЗАЩИТА", 11f, cyan, true), 0)
-        url = edit("HTTPS адрес сервера", p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL)
-        add(setup, url, 10)
-        accountState = label(accountText(), 12f, cyan)
-        add(setup, accountState, 12)
+        // --- Account ---
+        val account = card()
+        add(account, label("АККАУНТ", 11f, cyan, true), 0)
+        accountState = label(accountText(), 13f, silver)
+        add(account, accountState, 8)
         userField = edit("Логин (латиница, цифры, . _ -)", Auth.username(this)).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
         passField = edit("Пароль (минимум 8 символов)", "", true)
-        add(setup, userField, 8); add(setup, passField, 8)
-        add(setup, label("Нет аккаунта — придумай логин и пароль и нажми «Создать аккаунт». Пароль на телефоне не хранится: после входа приложение получает защищённый токен.", 11f, muted), 8)
-        add(setup, button("ВОЙТИ", primary = true, action = { authenticate(register = false) }), 8)
-        add(setup, button("СОЗДАТЬ АККАУНТ", action = { authenticate(register = true) }), 8)
-        add(setup, button("ВЫЙТИ ИЗ АККАУНТА", action = {
-            Auth.logout(this)
-            accountState.text = accountText()
-            log("Ты вышел из аккаунта.")
-            shortToast("Ты вышел из аккаунта")
-            showAuthGate()
-        }), 8)
-        add(setup, button("СОХРАНИТЬ АДРЕС СЕРВЕРА", action = {
-            val endpoint = url.text.toString().trim().trimEnd('/')
-            if (!endpoint.startsWith("https://")) log("Адрес не сохранён: сервер должен использовать HTTPS.")
-            else {
-                if (endpoint != (p.getString("url", "") ?: "")) Auth.logout(this)  // другой сервер — другие аккаунты
-                p.edit().putString("url", endpoint).apply()
+        url = edit("HTTPS адрес сервера", p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL)
+        if (!Auth.isLoggedIn(this)) {
+            add(account, userField, 8); add(account, passField, 8)
+            add(account, button("Войти", primary = true, action = { authenticate(register = false) }), 8)
+            add(account, button("Создать аккаунт", action = { authenticate(register = true) }), 8)
+        } else {
+            add(account, button("Выйти из аккаунта", action = {
+                Auth.logout(this)
                 accountState.text = accountText()
-                log("Адрес сохранён.")
-            }
-        }), 8)
-        add(setup, button("ВКЛЮЧИТЬ УПРАВЛЕНИЕ ПРИЛОЖЕНИЯМИ", action = { openAccessibilitySettings() }), 8)
-        addSwitch(setup, "secure_screen", "Запрет скриншотов", "Скрывает содержимое приложения от скриншотов, записи экрана и превью в списке приложений.", p.getBoolean("secure_screen", false)) { enabled ->
-            p.edit().putBoolean("secure_screen", enabled).apply()
-            applySecureScreen()
+                shortToast("Ты вышел из аккаунта")
+                showAuthGate()
+            }), 8)
         }
-        addSwitch(setup, "app_lock", "Блокировка приложения", "Просит PIN, графический ключ или отпечаток при входе и после 30 секунд вне приложения.", p.getBoolean("app_lock", false)) { enabled ->
-            val secure = (getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager).isDeviceSecure
-            if (enabled && !secure) {
-                p.edit().putBoolean("app_lock", false).apply()
-                liveSwitches["app_lock"]?.isChecked = false
-                shortToast("Сначала включи блокировку экрана (PIN, ключ или отпечаток) в настройках Android.")
-            } else p.edit().putBoolean("app_lock", enabled).apply()
+        add(root, account, 12)
+
+        val look = card()
+        add(look, label("ОФОРМЛЕНИЕ", 11f, cyan, true), 0)
+        val themeRow = LinearLayout(this)
+        listOf(KumarTheme.BLOOD to "Blood Glass", KumarTheme.BLACK to "Pure Black").forEachIndexed { i, (id, name) ->
+            val selected = KumarTheme.current(this) == id
+            themeRow.addView(button(if (selected) "✓ $name" else name, selected) {
+                if (KumarTheme.current(this) != id) { KumarTheme.setTheme(this, id); recreate() }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i == 0) rightMargin = dp(5) else leftMargin = dp(5) })
         }
-        addSwitch(setup, "share_screen_context", "Передача экрана для ИИ", "После включения отправляет Gemini видимый текст и снимок текущего экрана для понимания интерфейса. Не включай в банковских и приватных приложениях.", p.getBoolean("share_screen_context", false)) { enabled ->
-            p.edit().putBoolean("share_screen_context", enabled).apply()
-            log(if (enabled) "✅ Передача текста и снимков экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача экрана ВЫКЛЮЧЕНА.")
+        add(look, themeRow, 10)
+        addSwitch(look, "reduce_motion", "Меньше анимаций", "Отключает переходы и пульсации. Системная настройка «Удалить анимации» учитывается автоматически.", KumarTheme.isReduceMotion(this)) { enabled ->
+            KumarTheme.setReduceMotion(this, enabled)
         }
-        addSwitch(setup, "always_listen", "Активация голосом «Кумар»", "Выключено по умолчанию. Включи вручную, если хочешь, чтобы Кумар постоянно ждал слово активации в фоне. При выключении режим не включится снова сам.", p.getBoolean("always_listen", false)) { enabled ->
+        add(root, look, 12)
+
+        val voice = card()
+        add(voice, label("КУМАР: ГОЛОС", 11f, cyan, true), 0)
+        addSwitch(voice, "always_listen", "Активация голосом «Кумар»", "Выключено по умолчанию. Включи вручную, если хочешь, чтобы Кумар постоянно ждал слово активации в фоне. При выключении режим не включится снова сам.", p.getBoolean("always_listen", false)) { enabled ->
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 p.edit().putBoolean("always_listen", false).apply()
                 log("❌ Не включено: сначала разреши доступ к микрофону.")
@@ -485,73 +418,76 @@ class MainActivity : Activity() {
                 }
             }
         }
-        add(setup, button("РАЗРЕШЕНИЯ: МИКРОФОН И УВЕДОМЛЕНИЯ", action = {
-            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
-            if (Build.VERSION.SDK_INT >= 31) perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-            requestPermissions(perms.toTypedArray(), REQUEST_GENERAL_PERMISSIONS)
-        }), 8)
-        add(setup, button("ОКНА ПОВЕРХ ЭКРАНА: РАЗРЕШИТЬ", action = {
-            if (Settings.canDrawOverlays(this)) log("Окна поверх экрана уже разрешены.")
-            else startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-        }), 8)
-        addSwitch(setup, "overlay_enabled", "Всплывающие окна", "Ответы и карточки поверх других приложений.", p.getBoolean("overlay_enabled", true)) { enabled ->
-            if (enabled && !Settings.canDrawOverlays(this)) { p.edit().putBoolean("overlay_enabled", false).apply(); log("⚠️ Нужен доступ «Поверх других окон»."); openOverlaySettings() }
-            else { p.edit().putBoolean("overlay_enabled", enabled).apply(); log(if (enabled) "✅ Всплывающие окна включены." else "⏸ Всплывающие окна выключены.") }
+        addSwitch(voice, "conversation", "Разговор без слова «Кумар»", "После ответа ИИ Кумар ещё 6 секунд слушает продолжение без кнопки.", p.getBoolean("conversation", true)) { enabled ->
+            p.edit().putBoolean("conversation", enabled).apply(); log(if (enabled) "✅ Режим диалога включён." else "⏸ Режим диалога выключен.")
         }
-        addSwitch(setup, "bubble_enabled", "Активация кнопкой на экране", "Показывает плавающую кнопку микрофона поверх приложений. Выключено по умолчанию: основной способ — голос «Кумар».", p.getBoolean("bubble_enabled", false)) { enabled ->
-            if (enabled && !Settings.canDrawOverlays(this)) { p.edit().putBoolean("bubble_enabled", false).apply(); log("⚠️ Не включено: разреши показ поверх других окон."); openOverlaySettings() }
-            else { p.edit().putBoolean("bubble_enabled", enabled).apply(); if (enabled && JarvisService.running) Bubble.show(this) else Bubble.hide(); log(if (enabled) "✅ Плавающая кнопка включена." else "⏸ Плавающая кнопка выключена.") }
+        addSwitch(voice, "barge_in", "Перебивать ответ голосом (экспериментально)", "Во время озвучки Кумар слушает слово активации: скажи «Кумар» и новую команду, чтобы прервать ответ. «Кумар, стоп» полностью отменяет текущую речь. Микрофон активен во время озвучки; функция выключена по умолчанию.", p.getBoolean("barge_in", false)) { enabled ->
+            p.edit().putBoolean("barge_in", enabled).apply(); log(if (enabled) "✅ Перебивание включено." else "⏸ Перебивание выключено.")
         }
-        addSwitch(setup, "neural_voice", "Нейроголос", "Низкий мужской голос Дмитрий: спокойная подача и чуть замедленный темп; при сбое используется системный.", p.getBoolean("neural_voice", true)) { enabled ->
+        addSwitch(voice, "neural_voice", "Нейроголос", "Низкий мужской голос Дмитрий: спокойная подача и чуть замедленный темп; при сбое используется системный.", p.getBoolean("neural_voice", true)) { enabled ->
             p.edit().putBoolean("neural_voice", enabled).apply()
             log(if (enabled) "✅ Нейроголос включён (если сервер доступен)." else "⏸ Используется системный голос.")
         }
-        addSwitch(setup, "hud_enabled", "HUD-панель", "Полупрозрачная панель поверх приложений: статус, время, заряд, последняя фраза и ответ.", p.getBoolean("hud_enabled", false)) { enabled ->
+        addSwitch(voice, "whisper", "Режим шёпота", "Кумар говорит тихо и дольше ждёт конец фразы. Голосом: «Кумар, говори нормально».", p.getBoolean("whisper", false)) { enabled ->
+            p.edit().putBoolean("whisper", enabled).apply(); log(if (enabled) "🤫 Шёпот включён." else "⏸ Шёпот выключен.")
+        }
+        val serviceState = label("Проверка состояния…", 12f, muted).apply { tag = "service_state" }
+        add(voice, serviceState, 10)
+        val helperRow = LinearLayout(this)
+        helperRow.addView(button("Запустить") { startKumarOrRequestPermission() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
+        helperRow.addView(button("Остановить") {
+            p.edit().putBoolean("always_listen", false).apply()
+            liveSwitches["always_listen"]?.isChecked = false
+            startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
+            window.decorView.postDelayed({ refreshDashboard() }, 500)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(5) })
+        add(voice, helperRow, 8)
+        add(root, voice, 12)
+
+        val screen = card()
+        add(screen, label("ПОВЕРХ ДРУГИХ ПРИЛОЖЕНИЙ", 11f, cyan, true), 0)
+        addSwitch(screen, "overlay_enabled", "Всплывающие окна", "Ответы и карточки поверх других приложений.", p.getBoolean("overlay_enabled", true)) { enabled ->
+            if (enabled && !Settings.canDrawOverlays(this)) { p.edit().putBoolean("overlay_enabled", false).apply(); log("⚠️ Нужен доступ «Поверх других окон»."); openOverlaySettings() }
+            else { p.edit().putBoolean("overlay_enabled", enabled).apply(); log(if (enabled) "✅ Всплывающие окна включены." else "⏸ Всплывающие окна выключены.") }
+        }
+        addSwitch(screen, "bubble_enabled", "Активация кнопкой на экране", "Показывает плавающую кнопку микрофона поверх приложений. Выключено по умолчанию: основной способ — голос «Кумар».", p.getBoolean("bubble_enabled", false)) { enabled ->
+            if (enabled && !Settings.canDrawOverlays(this)) { p.edit().putBoolean("bubble_enabled", false).apply(); log("⚠️ Не включено: разреши показ поверх других окон."); openOverlaySettings() }
+            else { p.edit().putBoolean("bubble_enabled", enabled).apply(); if (enabled && JarvisService.running) Bubble.show(this) else Bubble.hide(); log(if (enabled) "✅ Плавающая кнопка включена." else "⏸ Плавающая кнопка выключена.") }
+        }
+        addSwitch(screen, "hud_enabled", "HUD-панель", "Полупрозрачная панель поверх приложений: статус, время, заряд, последняя фраза и ответ.", p.getBoolean("hud_enabled", false)) { enabled ->
             if (enabled && !Settings.canDrawOverlays(this)) { p.edit().putBoolean("hud_enabled", false).apply(); log("⚠️ Нужен доступ «Поверх других окон»."); openOverlaySettings() }
             else { p.edit().putBoolean("hud_enabled", enabled).apply(); if (enabled && JarvisService.running) Hud.show(this) else if (!enabled) Hud.hide(); log(if (enabled) "✅ HUD включён." else "⏸ HUD выключен.") }
         }
-        addSwitch(setup, "whisper", "Режим шёпота", "Кумар говорит тихо и дольше ждёт конец фразы. Голосом: «Кумар, говори нормально».", p.getBoolean("whisper", false)) { enabled ->
-            p.edit().putBoolean("whisper", enabled).apply(); log(if (enabled) "🤫 Шёпот включён." else "⏸ Шёпот выключен.")
+        add(root, screen, 12)
+
+        val privacy = card()
+        add(privacy, label("ПРИВАТНОСТЬ И БЕЗОПАСНОСТЬ", 11f, cyan, true), 0)
+        addSwitch(privacy, "app_lock", "Блокировка приложения", "Просит PIN, графический ключ или отпечаток при входе и после 30 секунд вне приложения.", p.getBoolean("app_lock", false)) { enabled ->
+            val secure = (getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager).isDeviceSecure
+            if (enabled && !secure) {
+                p.edit().putBoolean("app_lock", false).apply()
+                liveSwitches["app_lock"]?.isChecked = false
+                shortToast("Сначала включи блокировку экрана (PIN, ключ или отпечаток) в настройках Android.")
+            } else p.edit().putBoolean("app_lock", enabled).apply()
         }
-        addSwitch(setup, "barge_in", "Перебивать ответ голосом (экспериментально)", "Во время озвучки Кумар слушает слово активации: скажи «Кумар» и новую команду, чтобы прервать ответ. «Кумар, стоп» полностью отменяет текущую речь. Микрофон активен во время озвучки; функция выключена по умолчанию.", p.getBoolean("barge_in", false)) { enabled ->
-            p.edit().putBoolean("barge_in", enabled).apply(); log(if (enabled) "✅ Перебивание включено." else "⏸ Перебивание выключено.")
+        addSwitch(privacy, "secure_screen", "Запрет скриншотов", "Скрывает содержимое приложения от скриншотов, записи экрана и превью в списке приложений.", p.getBoolean("secure_screen", false)) { enabled ->
+            p.edit().putBoolean("secure_screen", enabled).apply()
+            applySecureScreen()
         }
-        addSwitch(setup, "conversation", "Разговор без слова «Кумар»", "После ответа ИИ Кумар ещё 6 секунд слушает продолжение без кнопки.", p.getBoolean("conversation", true)) { enabled ->
-            p.edit().putBoolean("conversation", enabled).apply(); log(if (enabled) "✅ Режим диалога включён." else "⏸ Режим диалога выключен.")
+        addSwitch(privacy, "share_screen_context", "Передача экрана для ИИ", "После включения отправляет Gemini видимый текст и снимок текущего экрана для понимания интерфейса. Не включай в банковских и приватных приложениях.", p.getBoolean("share_screen_context", false)) { enabled ->
+            p.edit().putBoolean("share_screen_context", enabled).apply()
+            log(if (enabled) "✅ Передача текста и снимков экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача экрана ВЫКЛЮЧЕНА.")
         }
-        add(setup, button("ЗАПИСАТЬ МОЙ ГОЛОС ДЛЯ «КУМАР» (обучение активации)", action = {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                log("⚠️ Сначала разреши доступ к микрофону.")
-            } else {
-                log("🎙 Идёт запись голоса: говори фразы, которые показаны на экране.")
-                VoiceSampleRecorder.start(this) {
-                    if (Brain.prefs(this).getBoolean("always_listen", false)) startKumarOrRequestPermission()
-                }
-            }
+        add(privacy, button("ПАМЯТЬ КУМАРА: ПОКАЗАТЬ", action = {
+            GlassDialog.Builder(this).setTitle("Память Кумара").setMessage(Memory.overview(this)).setPositiveButton("Закрыть").show()
         }), 8)
-        add(setup, button("ПАМЯТЬ КУМАРА: ПОКАЗАТЬ", action = {
-            log(Memory.overview(this))
-        }), 8)
-        add(setup, button("ПАМЯТЬ КУМАРА: ОЧИСТИТЬ ВСЁ", action = {
+        add(privacy, button("ПАМЯТЬ КУМАРА: ОЧИСТИТЬ ВСЁ", action = {
             val n = Memory.forget(this, "")
             log("Память очищена: удалено записей $n.")
+            shortToast("Память очищена: удалено записей $n")
         }), 8)
-        add(setup, button("ПРОВЕРИТЬ ОБНОВЛЕНИЯ (сейчас build ${Updater.currentBuild(this)})", action = {
-            log("⏳ Проверяю обновления…")
-            Updater.check(this, true) { info, err ->
-                if (info != null) { showUpdate(info, true); log("🆕 Есть build ${info.build}. Кнопка «Скачать обновление» вверху экрана.") }
-                else log(if (err != null) "⚠️ Не удалось проверить: $err" else "✅ У тебя последняя версия.")
-            }
-        }), 8)
-        add(setup, button("ПРОВЕРКА ВСЕХ ФУНКЦИЙ", action = { runSelfTest() }), 8)
-        add(setup, button("НАСТРОЙКИ БАТАРЕИ", action = {
-            val pm = getSystemService(PowerManager::class.java)
-            if (!pm.isIgnoringBatteryOptimizations(packageName))
-                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-            else log("Ограничение батареи уже отключено.")
-        }), 8)
-        add(root, setup, 12)
+        add(root, privacy, 12)
 
         val permissions = card()
         add(permissions, label("СОСТОЯНИЕ РАЗРЕШЕНИЙ", 11f, cyan, true), 0)
@@ -570,50 +506,67 @@ class MainActivity : Activity() {
         add(logs, button("СКОПИРОВАТЬ ЖУРНАЛ") { copyText(logView.text.toString()) }, 8)
         add(root, logs, 12)
 
-        val look = card()
-        add(look, label("ОФОРМЛЕНИЕ", 11f, cyan, true), 0)
-        val themeRow = LinearLayout(this)
-        listOf(KumarTheme.BLOOD to "Blood Glass", KumarTheme.BLACK to "Pure Black").forEachIndexed { i, (id, name) ->
-            val selected = KumarTheme.current(this) == id
-            themeRow.addView(button(if (selected) "✓ $name" else name, selected) {
-                if (KumarTheme.current(this) != id) { KumarTheme.setTheme(this, id); recreate() }
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i == 0) rightMargin = dp(5) else leftMargin = dp(5) })
-        }
-        add(look, themeRow, 10)
-        addSwitch(look, "reduce_motion", "Меньше анимаций", "Отключает переходы и пульсации. Системная настройка «Удалить анимации» учитывается автоматически.", KumarTheme.isReduceMotion(this)) { enabled ->
-            KumarTheme.setReduceMotion(this, enabled)
-        }
-        add(root, look, 12)
+        val advanced = card()
+        add(advanced, label("ДЛЯ ОПЫТНЫХ", 11f, cyan, true), 0)
+        add(advanced, url, 8)
+        add(advanced, button("СОХРАНИТЬ АДРЕС СЕРВЕРА", action = {
+            val endpoint = url.text.toString().trim().trimEnd('/')
+            if (!endpoint.startsWith("https://")) log("Адрес не сохранён: сервер должен использовать HTTPS.")
+            else {
+                if (endpoint != (p.getString("url", "") ?: "")) Auth.logout(this)  // другой сервер — другие аккаунты
+                p.edit().putString("url", endpoint).apply()
+                accountState.text = accountText()
+                log("Адрес сохранён.")
+            }
+        }), 8)
+        add(advanced, button("ЗАПИСАТЬ МОЙ ГОЛОС ДЛЯ «КУМАР» (обучение активации)", action = {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                log("⚠️ Сначала разреши доступ к микрофону.")
+            } else {
+                log("🎙 Идёт запись голоса: говори фразы, которые показаны на экране.")
+                VoiceSampleRecorder.start(this) {
+                    if (Brain.prefs(this).getBoolean("always_listen", false)) startKumarOrRequestPermission()
+                }
+            }
+        }), 8)
+        add(advanced, button("ПРОВЕРКА ВСЕХ ФУНКЦИЙ", action = { runSelfTest() }), 8)
+        add(root, advanced, 12)
 
-        // Компактная главная: дополнительные панели открываются отдельно.
-        lateinit var quickMenu: LinearLayout
-        val aiVisible = ai.visibility
+        val about = card()
+        add(about, label("О ПРИЛОЖЕНИИ", 11f, cyan, true), 0)
+        add(about, button("ПРОВЕРИТЬ ОБНОВЛЕНИЯ (сейчас build ${Updater.currentBuild(this)})", action = {
+            log("⏳ Проверяю обновления…")
+            Updater.check(this, true) { info, err ->
+                if (info != null) { showUpdate(info, true); log("🆕 Есть build ${info.build}. Кнопка «Скачать обновление» вверху экрана.") }
+                else (if (err != null) "⚠️ Не удалось проверить: $err" else "✅ У тебя последняя версия.").let { log(it); shortToast(it) }
+            }
+        }), 8)
+        add(root, about, 12)
+
+        // The settings root and the permissions sub-page share one scroll.
         var currentPanel = "home"
+        lateinit var links: LinearLayout
         fun showPanel(which: String) {
             currentPanel = which
             val home = which == "home"
-            hero.visibility = if (home) View.VISIBLE else View.GONE
-            ai.visibility = if (home) aiVisible else View.GONE
-            controls.visibility = if (home) View.VISIBLE else View.GONE
-            quickMenu.visibility = if (home) View.VISIBLE else View.GONE
-            setup.visibility = if (which == "settings") View.VISIBLE else View.GONE
+            for (section in listOf(account, look, voice, screen, privacy, links, about)) section.visibility = if (home) View.VISIBLE else View.GONE
             permissions.visibility = if (which == "permissions") View.VISIBLE else View.GONE
-            logs.visibility = if (which == "settings") View.VISIBLE else View.GONE
-            look.visibility = if (which == "settings") View.VISIBLE else View.GONE
+            advanced.visibility = View.GONE
+            logs.visibility = View.GONE
             if (home) window.statusBarColor = bg
         }
-        quickMenu = card()
-        add(quickMenu, label("БЫСТРЫЙ ДОСТУП", 11f, cyan, true), 0)
-        add(quickMenu, button("✉  ОТКРЫТЬ MESSENGER", true) { openMessengerTab?.invoke() }, 10)
-        add(quickMenu, button("◈  РАЗРЕШЕНИЯ И ДОСТУПЫ") { showPanel("permissions") }, 8)
-        add(quickMenu, button("⚙  НАСТРОЙКИ KUMAR") { showPanel("settings") }, 8)
-        add(root, quickMenu, 12)
-        setup.visibility = View.GONE
-        permissions.visibility = View.GONE
-        logs.visibility = View.GONE
-        look.visibility = View.GONE
-        setup.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
-        permissions.addView(button("←  НА ГЛАВНУЮ") { showPanel("home") }, 0)
+        links = card()
+        add(links, button("Разрешения и доступы") { showPanel("permissions") }, 0)
+        add(links, button("Для опытных: сервер и диагностика") {
+            val show = advanced.visibility != View.VISIBLE
+            advanced.visibility = if (show) View.VISIBLE else View.GONE
+            logs.visibility = advanced.visibility
+        }, 8)
+        add(root, links, 12)
+        // Keep the order: main sections, links, then the hidden expert blocks, "about" last.
+        for (section in listOf(advanced, logs, about)) { root.removeView(section); add(root, section, 12) }
+        permissions.addView(button("← Назад") { showPanel("home") }, 0)
+        showPanel("home")
         // Главная лента Kumar и остальные разделы приложения.
         val messenger = MessengerView(this).also { messengerView = it }
         val feed = KumarFeedView(this).also { view ->
@@ -621,16 +574,27 @@ class MainActivity : Activity() {
             view.onForwardPost = { author, body -> messenger.forwardFeedPost(author, body) }
         }
         val content = FrameLayout(this)
+        messenger.onKumarTalk = { talkNow() }
+        messenger.onKumarPhoneCommand = { sendPhoneCommand(it) }
         content.addView(feed, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(messenger, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val christmasTree = ChristmasTreeView(this)
-        content.addView(christmasTree, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val treePage = KumarPull.wrap(christmasTree) { done -> christmasTree.refresh(); KumarPull.later(christmasTree, done) }
+        content.addView(treePage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val market = KumarMarketView(this)
-        content.addView(market, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val marketPage = KumarPull.wrap(market) { done -> market.onSelected(); KumarPull.later(market, done) }
+        content.addView(marketPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val profile = messenger.profilePage()
-        content.addView(profile, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val profilePage = KumarPull.wrap(profile) { done -> messenger.loadProfile(); KumarPull.later(profile, done) }
+        content.addView(profilePage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // Старый AI dashboard сохраняем как Settings: переключатели, диагностика и разрешения не теряются.
-        content.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val settingsPage = KumarPull.wrap(scroll) { done ->
+            accountState.text = accountText()
+            refreshDashboard()
+            RemoteConfig.refresh(this)
+            Updater.check(this, true) { info, _ -> root.post { showUpdate(info, false); done() } }
+        }
+        content.addView(settingsPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val snowOverlay = ChristmasSnowView(this)
         content.addView(snowOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val bar = LinearLayout(this).apply { setPadding(dp(10), dp(6), dp(10), dp(8)) }
@@ -674,7 +638,7 @@ class MainActivity : Activity() {
             }
         }
         fun select(idx: Int, animate: Boolean) {
-            val pages = listOf<View>(feed, messenger, christmasTree, market, profile, scroll)
+            val pages = listOf<View>(feed, messenger, treePage, marketPage, profilePage, settingsPage)
             val forward = idx > current
             current = idx
             p.edit().putString("nav_tab", listOf("home", "msg", "tree", "market", "profile", "settings")[idx]).apply()
