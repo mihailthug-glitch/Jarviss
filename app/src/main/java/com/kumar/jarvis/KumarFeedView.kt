@@ -550,6 +550,7 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                 addView(like)
                 addView(button("💬  " + p.optInt("comments")) { comments(p.optLong("id")) })
                 addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+                if (p.optBoolean("can_delete")) addView(button("Удалить") { confirmDelete(p.optLong("id"), card) })
                 addView(button("Переслать") {
                     val author = a.optString("name", "Пользователь Kumar")
                     val forward = onForwardPost
@@ -559,6 +560,24 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             })
             list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         }
+    }
+
+    private fun confirmDelete(postId: Long, card: View) {
+        GlassDialog.Builder(ctx).setTitle("Удалить публикацию?")
+            .setMessage("Она пропадёт из ленты у всех.")
+            .setNegativeButton("Отмена")
+            .setPositiveButton("Удалить") { _, _ ->
+                thread {
+                    val result = runCatching { call(JSONObject().put("action", "delete").put("post_id", postId)) }
+                        .getOrElse { JSONObject().put("msg", "Нет связи с сервером.") }
+                    ui.post {
+                        if (result.optBoolean("ok")) {
+                            list.removeView(card)
+                            if (list.childCount == 0) empty("Пока тихо. Опубликуй первую запись.")
+                        } else GlassToast.show(ctx, result.optString("msg").ifBlank { "Не удалось удалить." })
+                    }
+                }
+            }.show()
     }
 
     private fun header(author: JSONObject, official: Boolean, verified: Boolean, created: Long) = LinearLayout(ctx).apply {
