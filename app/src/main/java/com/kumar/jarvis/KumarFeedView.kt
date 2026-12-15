@@ -66,6 +66,7 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
     var onForwardPost: ((String, String) -> Unit)? = null
     private var cursor = 0L
     private var busy = false
+    private var publishing = false
 
     init {
         setBackgroundColor(KumarTheme.background)
@@ -149,7 +150,10 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             c.outputStream.use { it.write(data.toString().toByteArray(Charsets.UTF_8)) }
             val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
-            JSONObject(stream?.bufferedReader()?.use { it.readText() } ?: "{}")
+            val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            runCatching { JSONObject(raw) }.getOrElse {
+                JSONObject().put("ok", false).put("msg", "Сервер ответил ошибкой HTTP ${c.responseCode}")
+            }
         } finally { c.disconnect() }
     }
 
@@ -360,12 +364,16 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
         val text = composer.text.toString().trim()
         if (text.isBlank() && attachedMedia == null) { composer.error = "Напиши текст или прикрепи медиа"; return }
         val asKumar = officialToggle.tag == true
+        if (publishing) return
+        publishing = true
+        GlassToast.show(ctx, "Публикую…")
         thread {
             val result = runCatching {
                 call(JSONObject().put("action", "create").put("text", text).put("as_kumar", asKumar).apply { attachedMedia?.let { put("media", it) } })
-            }.getOrNull()
+            }.fold({ it }, { JSONObject().put("ok", false).put("msg", "Нет связи с сервером: ${it.message}") })
             ui.post {
-                if (result?.optBoolean("ok") == true) {
+                publishing = false
+                if (result.optBoolean("ok")) {
                     composer.setText("")
                     attachedMedia = null
                     mediaStatus.visibility = GONE
@@ -374,7 +382,9 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                     composerTools.visibility = GONE
                     composer.clearFocus()
                     refresh()
-                } else empty(result?.optString("msg") ?: "Не удалось опубликовать")
+                } else GlassDialog.Builder(ctx).setTitle("Не удалось опубликовать")
+                    .setMessage(result.optString("msg").ifBlank { "Сервер не объяснил причину." })
+                    .setPositiveButton("Понятно").show()
             }
         }
     }
@@ -411,7 +421,7 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                     thread {
                         val bitmap = runCatching {
                             val file = downloadMedia(media, p.optLong("id"))
-                            BitmapFactory.decodeFile(file.absolutePath)
+                            decodeScaled(file)
                         }.getOrNull()
                         ui.post { if (bitmap != null && imageView.parent != null) imageView.setImageBitmap(bitmap) }
                     }
@@ -436,11 +446,21 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                                 p.optLong("id")
                             )
                         }.getOrNull()
-                        val thumbBitmap = thumbFile?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
+                        val thumbBitmap = thumbFile?.let { runCatching { decodeScaled(it) }.getOrNull() }
                         ui.post {
                             if (thumbBitmap != null && thumbnailView.parent != null) thumbnailView.setImageBitmap(thumbBitmap)
                         }
                     }
+                    val play = TextView(ctx).apply {
+                        text = "▶"
+                        textSize = 34f
+                        gravity = Gravity.CENTER
+                        setTextColor(Color.WHITE)
+                    }
+                    videoBox.addView(play, FrameLayout.LayoutParams(-1, -1))
+                    play.setOnClickListener {
+                    play.isEnabled = false
+                    play.text = "…"
                     thread {
                         val mediaId = media.optString("id")
                         val token = Auth.accessToken(ctx)
@@ -487,6 +507,8 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                             } else Uri.fromFile(legacyFile!!)
                             player.setMediaItem(MediaItem.fromUri(videoUri))
                             player.prepare()
+                            player.playWhenReady = true
+                            videoBox.removeView(play)
                             videoBox.addView(playerView, FrameLayout.LayoutParams(-1, -1))
                             playerView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                                 override fun onViewAttachedToWindow(v: View) = Unit
@@ -497,6 +519,7 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                                 }
                             })
                         }
+                    }
                     }
                 }
             }
@@ -554,14 +577,15 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             }, FrameLayout.LayoutParams(-1, -1))
             val photo = author.optJSONObject("avatar_photo")?.optString("data").orEmpty()
             if (photo.isNotBlank()) {
-                val bitmap = runCatching {
-                    val bytes = Base64.decode(photo, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                }.getOrNull()
-                if (bitmap != null) addView(ImageView(ctx).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(bitmap)
-                }, FrameLayout.LayoutParams(-1, -1))
+                val image = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+                addView(image, FrameLayout.LayoutParams(-1, -1))
+                thread {
+                    val bitmap = runCatching {
+                        val bytes = Base64.decode(photo, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }.getOrNull()
+                    if (bitmap != null) ui.post { image.setImageBitmap(bitmap) }
+                }
             }
         }
         addView(avatar, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(10) })
@@ -594,6 +618,15 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             passed < 86400 -> "${passed / 3600} ч назад"
             else -> java.text.SimpleDateFormat("d MMM", java.util.Locale("ru")).format(java.util.Date(seconds * 1000))
         }
+    }
+
+    /** Photos from a camera are far larger than the screen; decoding them in full stalls scrolling. */
+    private fun decodeScaled(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1080) sample *= 2
+        return BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     fun openPost(postId: Long) {
