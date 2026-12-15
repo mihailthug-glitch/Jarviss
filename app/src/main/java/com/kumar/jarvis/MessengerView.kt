@@ -166,13 +166,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val snowmanAnimations = mutableSetOf<String>()
     private val snowmanViews = mutableMapOf<String, TextView>()
     private val snowmanIdleAnimations = mutableMapOf<String, ObjectAnimator>()
-    private var listRefreshStartedAt = 0L
-    private var refreshIndicator: LinearLayout? = null
-    private var refreshIcon: TextView? = null
-    private var refreshLabel: TextView? = null
-    private var refreshRotation: ObjectAnimator? = null
-    private var refreshingChats = false
-    private var pullDistance = 0f
     private val historyBackfills = mutableSetOf<String>()
     private val chatPreloadInFlight = mutableSetOf<String>()
     private val chatPreloadLastAt = mutableMapOf<String, Long>()
@@ -696,7 +689,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         closeUserProfile()
         val overlay = FrameLayout(ctx).apply { setBackgroundColor(pal.bg); isClickable = true }
         val column = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(20)) }
-        overlay.addView(ScrollView(ctx).apply { isFillViewport = true; addView(column) }, FrameLayout.LayoutParams(-1, -1))
+        val peerScroll = ScrollView(ctx).apply { isFillViewport = true; addView(column) }
+        overlay.addView(KumarPull.wrap(peerScroll) { showUserProfile(userId) }, FrameLayout.LayoutParams(-1, -1))
         val header = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
         header.addView(flatIcon(R.drawable.ic_back, "Назад") { closeUserProfile() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         header.addView(tv("Профиль", 18f, pal.text, true).apply { setPadding(dp(6), 0, 0, 0) })
@@ -1261,131 +1255,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         col.addView(HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
 
-        val refreshBar = LinearLayout(ctx).apply {
-            gravity = Gravity.CENTER
-            orientation = LinearLayout.HORIZONTAL
-            alpha = 0f
-            visibility = View.GONE
-            background = round(pal.glass, 14, pal.hair)
-            setPadding(dp(12), dp(4), dp(12), dp(4))
-        }
-        val refreshGlyph = tv("⟳", 19f, pal.accent, true)
-        val refreshText = tv("Потяни вниз для обновления", 11f, pal.muted)
-        refreshBar.addView(refreshGlyph, LinearLayout.LayoutParams(dp(28), dp(28)))
-        refreshBar.addView(refreshText)
-        refreshIndicator = refreshBar
-        refreshIcon = refreshGlyph
-        refreshLabel = refreshText
-        col.addView(refreshBar, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0
-        ).apply { leftMargin = dp(14); rightMargin = dp(14) })
-
         val host = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(8), dp(14), dp(20))
         }
         listHost = host
         lastListRenderSignature = ""
-        val chatListScroll = object : ScrollView(ctx) {
-            private var downY = 0f
-            private var trackingPull = false
-            override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
-                when (event.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
-                        downY = event.y
-                        pullDistance = 0f
-                        trackingPull = scrollY == 0 && !refreshingChats
-                    }
-                    android.view.MotionEvent.ACTION_MOVE -> {
-                        if (trackingPull && scrollY == 0 && !refreshingChats) {
-                            pullDistance = (event.y - downY).coerceAtLeast(0f)
-                            if (pullDistance > dp(5)) updatePullIndicator(pullDistance)
-                        }
-                    }
-                    android.view.MotionEvent.ACTION_UP -> {
-                        if (trackingPull && pullDistance >= dp(76) && !refreshingChats) {
-                            startListRefresh()
-                        } else if (!refreshingChats) {
-                            hidePullIndicator()
-                        }
-                        trackingPull = false
-                        pullDistance = 0f
-                    }
-                    android.view.MotionEvent.ACTION_CANCEL -> {
-                        trackingPull = false
-                        pullDistance = 0f
-                        if (!refreshingChats) hidePullIndicator()
-                    }
-                }
-                return super.onTouchEvent(event)
-            }
-        }.apply {
+        val chatListScroll = ScrollView(ctx).apply {
             isFillViewport = true
             clipToPadding = false
             addView(host)
         }
-        col.addView(chatListScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        col.addView(KumarPull.wrap(chatListScroll) { done -> checkServer(); loadConversations(done) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         renderList()
-    }
-
-    private fun updatePullIndicator(distance: Float) {
-        val bar = refreshIndicator ?: return
-        val params = bar.layoutParams as? LinearLayout.LayoutParams ?: return
-        val height = (distance * 0.38f).toInt().coerceIn(0, dp(42))
-        if (bar.visibility != View.VISIBLE) {
-            bar.visibility = View.VISIBLE
-            bar.alpha = 0f
-            bar.animate().alpha(1f).setDuration(120L).start()
-        }
-        if (params.height != height) {
-            params.height = height
-            bar.layoutParams = params
-        }
-        refreshIcon?.rotation = distance * 2.2f
-        refreshLabel?.text = if (distance >= dp(76)) "Отпусти, чтобы обновить" else "Потяни вниз для обновления"
-    }
-
-    private fun startListRefresh() {
-        if (refreshingChats) return
-        refreshingChats = true
-        listRefreshStartedAt = android.os.SystemClock.elapsedRealtime()
-        val bar = refreshIndicator ?: return
-        val params = bar.layoutParams as? LinearLayout.LayoutParams
-        if (bar.visibility != View.VISIBLE) bar.visibility = View.VISIBLE
-        params?.let { it.height = dp(42); bar.layoutParams = it }
-        refreshLabel?.text = "Обновляю чаты…"
-        refreshIcon?.rotation = 0f
-        refreshRotation?.cancel()
-        refreshRotation = refreshIcon?.let {
-            ObjectAnimator.ofFloat(it, "rotation", 0f, 360f).apply {
-                duration = 720L
-                repeatCount = ObjectAnimator.INFINITE
-                start()
-            }
-        }
-        loadConversations {
-            refreshingChats = false
-            refreshRotation?.cancel()
-            refreshRotation = null
-            refreshLabel?.text = if (serverOk == true) "Чаты обновлены" else "Нет соединения"
-            refreshIcon?.rotation = 0f
-            handler.postDelayed({ hidePullIndicator() }, 650L)
-        }
-    }
-
-    private fun hidePullIndicator() {
-        val bar = refreshIndicator ?: return
-        if (refreshingChats) return
-        refreshRotation?.cancel()
-        refreshRotation = null
-        bar.animate().alpha(0f).setDuration(150L).withEndAction {
-            if (refreshingChats) return@withEndAction
-            val params = bar.layoutParams as? LinearLayout.LayoutParams
-            params?.let { it.height = 0; bar.layoutParams = it }
-            bar.visibility = View.GONE
-            refreshLabel?.text = "Потяни вниз для обновления"
-            refreshIcon?.rotation = 0f
-        }.start()
     }
 
     private fun renderList() {
@@ -1400,6 +1283,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 append(':').append(conv.optInt("unread")).append(':').append(conv.optDouble("updated_ts"))
                 append(':').append(conv.optBoolean("favorite")).append(':').append(conv.optBoolean("archived"))
                 append(':').append(isPinned(conv.optString("id")))
+                append(':').append(conv.optJSONObject("peer")?.optBoolean("verified"))
                 append(':').append(conv.optJSONObject("avatar")?.optString("data")?.hashCode() ?: 0)
                 append(':').append(conv.optJSONObject("peer")?.optJSONObject("avatar_photo")?.optString("data")?.hashCode() ?: 0)
                 append(':').append(last?.optString("id")).append(':').append(last?.optString("status"))
@@ -1573,7 +1457,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         kumarAiHost = host
         val scroll = ScrollView(ctx).apply { isFillViewport = true; addView(host) }
         kumarAiScroll = scroll
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(KumarPull.wrap(scroll) { done -> loadKumarAiHistory(done) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        val actions = LinearLayout(ctx).apply { setPadding(dp(10), dp(2), dp(10), dp(6)) }
+        actions.addView(Glass.pillButton(ctx, "🎙  Говорить", true) { onKumarTalk?.invoke() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        actions.addView(Glass.pillButton(ctx, "⚡  Выполнить на телефоне", false) {
+            val command = kumarAiInput?.text?.toString()?.trim().orEmpty()
+            if (command.isEmpty()) toast("Сначала напиши команду.")
+            else {
+                kumarAiInput?.setText("")
+                addKumarAiLine("user", command)
+                onKumarPhoneCommand?.invoke(command)
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(actions)
         val composer = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(7), dp(8), dp(7))
@@ -1606,6 +1503,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val host = kumarAiHost ?: return
         host.removeAllViews()
         if (kumarAiMessages.length() == 0) {
+            host.addView(KumarAvatarView(ctx), LinearLayout.LayoutParams(dp(132), dp(132)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20)
+            })
             host.addView(tv("Я Кумар. Пиши сюда, история нашего диалога будет доступна после повторного входа.", 13f, pal.muted).apply {
                 gravity = Gravity.CENTER; setPadding(dp(24), dp(28), dp(24), dp(28))
             })
@@ -1631,8 +1531,19 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         kumarAiScroll?.post { kumarAiScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 
-    private fun loadKumarAiHistory() {
+    var onKumarTalk: (() -> Unit)? = null
+    var onKumarPhoneCommand: ((String) -> Unit)? = null
+
+    /** Shows a voice or phone-command exchange in the open Kumar AI dialog. */
+    fun addKumarAiLine(role: String, text: String) {
+        if (!activeKumarAi || text.isBlank()) return
+        kumarAiMessages.put(JSONObject().put("role", role).put("text", text))
+        renderKumarAiMessages()
+    }
+
+    private fun loadKumarAiHistory(onDone: (() -> Unit)? = null) {
         kumarChatRequest(JSONObject().put("action", "history")) { data, error ->
+            onDone?.invoke()
             if (!activeKumarAi) return@kumarChatRequest
             if (data != null) {
                 kumarAiMessages = data.optJSONArray("messages") ?: JSONArray()
@@ -1737,7 +1648,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(11), 0, dp(8), 0) }
         val titleLine = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
         val peerBadge = marketBadge(peer)
-        titleLine.addView(tv(name + (if (peerBadge.isNotBlank()) " $peerBadge" else ""), 15f, marketNameColor(peer), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        titleLine.addView(tv("", 15f, marketNameColor(peer), true).apply { text = VerifiedBadge.name(ctx, name + (if (peerBadge.isNotBlank()) " $peerBadge" else ""), peer?.optBoolean("verified") == true); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (isFavorite(conv.optString("id"))) titleLine.addView(tv("★", 13f, pal.accent, true), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(4) })
         if (isPinned(conv.optString("id"))) titleLine.addView(ImageView(ctx).apply { setImageResource(R.drawable.ic_pin); setColorFilter(pal.muted) }, LinearLayout.LayoutParams(dp(13), dp(13)).apply { rightMargin = dp(4) })
         if (conv.optBoolean("online") && type == "dm") titleLine.addView(tv("●", 9f, pal.ok))
@@ -1833,7 +1744,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.BOTTOM or Gravity.END))
         row.addView(box, LinearLayout.LayoutParams(dp(48), dp(48)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
-        info.addView(tv(name + marketBadge(u).let { if (it.isNotBlank()) " $it" else "" }, 14f, marketNameColor(u), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        info.addView(tv("", 14f, marketNameColor(u), true).apply { text = VerifiedBadge.name(ctx, name + marketBadge(u).let { if (it.isNotBlank()) " $it" else "" }, u.optBoolean("verified"), 16); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         val sub = buildString {
             if (username.isNotBlank()) append("@").append(username)
             val kid = u.optString("kumar_id")
@@ -2322,7 +2233,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (conv.optString("type") == "group" || conv.optString("type") == "global") "K" else name.trim().take(1).ifBlank { "K" }.uppercase(),
             38, conv.optString("type") == "group" || conv.optString("type") == "global"), LinearLayout.LayoutParams(dp(38), dp(38)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(6), 0) }
-        info.addView(tv(name + marketBadge(conv.optJSONObject("peer")).let { if (it.isNotBlank()) " $it" else "" }, 16f, marketNameColor(conv.optJSONObject("peer")), true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        info.addView(tv("", 16f, marketNameColor(conv.optJSONObject("peer")), true).apply { text = VerifiedBadge.name(ctx, name + marketBadge(peer).let { if (it.isNotBlank()) " $it" else "" }, peer?.optBoolean("verified") == true); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         headerSubtitle = tv("", 11f, pal.muted).also { info.addView(it) }
         updateHeaderStatus()
         who.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -2359,7 +2270,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         })
         val scroll = ScrollView(ctx).apply { isFillViewport = true; addView(host) }
         messagesScroll = scroll
-        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(KumarPull.wrap(scroll) { done -> loadMessages(silent = true, onLoaded = done) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val bar = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -3025,6 +2937,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         11f, if (systemAuthor) Color.rgb(255, 35, 75) else marketNameColor(msg.optJSONObject("author")).takeIf { it != pal.text } ?: pal.accent, true).apply {
                         if (!systemAuthor && authorId != 0L) setOnClickListener { showUserProfile(authorId) }
                     }
+                    if (msg.optJSONObject("author")?.optBoolean("verified") == true) {
+                        authorLabel.text = VerifiedBadge.name(ctx, authorLabel.text.toString(), true, 14)
+                    }
                     authorRow.addView(authorLabel)
                     // Cancels itself when the row is removed; the old animator ran forever per re-render.
                     if (systemAuthor) animateMarketPulse(authorLabel, 720L)
@@ -3378,6 +3293,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (cid != activeConvId) return@apiRequest
             if (error != null) {
                 if (!silent) toast(error)
+                onLoaded?.invoke()
                 return@apiRequest
             }
             val next = data?.optJSONArray("messages") ?: JSONArray()
@@ -4728,7 +4644,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val marks = listOf(style?.optJSONObject("badge")?.optString("value").orEmpty(),
             style?.optJSONObject("exclusive")?.optString("value")?.let { "👑 $it" }.orEmpty())
             .filter { it.isNotBlank() }.joinToString(" ")
-        details.addView(tv(name + if (marks.isNotBlank()) " $marks" else "", 18f, marketNameColor(user), true).apply {
+        details.addView(tv("", 18f, marketNameColor(user), true).apply {
+            text = VerifiedBadge.name(ctx, name + if (marks.isNotBlank()) " $marks" else "", user.optBoolean("verified"), 20)
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
@@ -4845,7 +4762,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     fun refreshProfileAppearance() {
         ownProfileLoaded = false
         if (ownProfileLoading) ownProfileRefreshPending = true
-        if (profileRoot?.visibility == View.VISIBLE) loadProfile()
+        if (profileRoot?.isShown == true) loadProfile()
         else ensureOwnProfile(force = true)
         if (screenVisible) {
             if (activeConvId == null) loadConversations() else loadMessages(silent = true)
@@ -4928,7 +4845,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         identity.addView(avatar, LinearLayout.LayoutParams(dp(avatarSize), dp(avatarSize)))
         val details = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, 0, 0) }
         val displayName = name + marketBadge(user).let { if (it.isNotBlank()) " $it" else "" }
-        details.addView(tv(displayName, 19f, marketNameColor(user), true).apply {
+        details.addView(tv("", 19f, marketNameColor(user), true).apply {
+            val verified = user.optBoolean("verified")
+            text = VerifiedBadge.name(ctx, displayName, verified, 22)
+            if (verified) setOnClickListener { dialog().setMessage(VerifiedBadge.INFO).setPositiveButton("Понятно", null).show() }
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
