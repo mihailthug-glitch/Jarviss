@@ -159,6 +159,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var decryptRenderPending = false
     private var myKeyPublished = false
     private var keyBootstrapPending = false
+    private var keyPublishInFlight = false
+    private val keyPublishWaiters = mutableListOf<(Boolean) -> Unit>()
     private var messagesHost: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
     private var pinnedMessageBar: LinearLayout? = null
@@ -6710,22 +6712,45 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     /** Publish the account public key before allowing encrypted direct messages. */
     fun ensureKeyPublished() {
         if (!isDm() || myKeyPublished || keyBootstrapPending) return
-        keyBootstrapPending = true
         publishLocalE2eeKey()
     }
 
-    private fun publishLocalE2eeKey() {
+    private fun completeKeyPublication(success: Boolean) {
+        keyPublishInFlight = false
+        keyBootstrapPending = false
+        myKeyPublished = success
+        updateLockIcon()
+        val callbacks = keyPublishWaiters.toList()
+        keyPublishWaiters.clear()
+        callbacks.forEach { it(success) }
+    }
+
+    private fun publishLocalE2eeKey(onComplete: ((Boolean) -> Unit)? = null) {
+        if (myKeyPublished) {
+            onComplete?.invoke(true)
+            return
+        }
+        if (keyPublishInFlight) {
+            onComplete?.let { keyPublishWaiters.add(it) }
+            return
+        }
+        if (keyBootstrapPending) {
+            onComplete?.invoke(false)
+            return
+        }
+        onComplete?.let { keyPublishWaiters.add(it) }
+        keyPublishInFlight = true
+        keyBootstrapPending = true
         io.execute {
             val mine = try { E2ee.myPublicKey(ctx) } catch (_: Exception) { "" }
             handler.post {
-                if (mine.isBlank() || myKeyPublished) {
-                    keyBootstrapPending = false
+                if (mine.isBlank()) {
+                    completeKeyPublication(false)
+                    toast("Не удалось создать или сохранить ключ шифрования.")
                     return@post
                 }
                 apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", mine)) { _, error ->
-                    keyBootstrapPending = false
-                    myKeyPublished = error == null
-                    updateLockIcon()
+                    completeKeyPublication(error == null)
                     if (error != null) toast("Не удалось включить шифрование: $error")
                 }
             }
@@ -6816,8 +6841,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 ensureKeyPublished()
                 val reason = when {
                     peerKeyState == E2ee.Pin.CHANGED -> "Ключ собеседника изменился. Сначала проверь код безопасности."
-                    peerKey.isBlank() -> "У собеседника пока нет ключа шифрования. Пусть обновит Jarviss и откроет этот чат."
                     keyBootstrapPending || !myKeyPublished -> "Подготавливаю ключ шифрования. Повтори отправку через несколько секунд."
+                    peerKey.isBlank() -> "У собеседника пока нет ключа шифрования. Пусть обновит Jarviss и откроет этот чат."
                     else -> "Не удалось безопасно подготовить шифрование. Сообщение не отправлено."
                 }
                 toast(reason)
@@ -7351,16 +7376,49 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }.setNegativeButton("Отмена", null).show()
     }
 
-    /** Forward messages as ordinary chat payloads in both direct and group conversations. */
+    /** Forward messages without bypassing direct-message E2EE. */
     private fun forwardTo(target: JSONObject, type: String, text: String, media: JSONObject?) {
         val cid = target.optString("id")
+        if (cid.isBlank()) { toast("Не удалось определить чат получателя."); return }
         val body = JSONObject().put("action", "send").put("conv_id", cid)
             .put("idempotency_key", UUID.randomUUID().toString())
         ttlSeconds(cid).takeIf { it > 0 }?.let { body.put("ttl", it) }
-        body.put("type", type).put("text", text)
-        media?.let { body.put("media", it) }
-        apiRequest(body) { _, error ->
-            if (error != null) toast(error) else toast("Переслано")
+
+        fun send() {
+            apiRequest(body) { _, error ->
+                if (error != null) toast(error) else toast("Переслано")
+            }
+        }
+
+        if (target.optString("type") == "dm") {
+            val targetPeerId = target.optJSONObject("peer")?.optLong("id", 0L) ?: 0L
+            if (targetPeerId == 0L) { toast("Не удалось определить собеседника."); return }
+            publishLocalE2eeKey { published ->
+                if (!published) { toast("Не удалось подготовить ключ шифрования. Пересылка отменена."); return@publishLocalE2eeKey }
+                apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", targetPeerId)) { data, error ->
+                    if (error != null) { toast(error); return@apiRequest }
+                    val targetKey = data?.optString("key").orEmpty()
+                    if (targetKey.isBlank()) {
+                        toast("У получателя ещё нет ключа шифрования. Открой с ним личный чат в обновлённом Jarviss.")
+                        return@apiRequest
+                    }
+                    if (E2ee.checkPin(ctx, targetPeerId, targetKey) == E2ee.Pin.CHANGED) {
+                        toast("Ключ получателя изменился. Открой этот чат и проверь код безопасности перед пересылкой.")
+                        return@apiRequest
+                    }
+                    val encrypted = E2ee.encrypt(ctx, targetKey, cid, E2eePayload.encode(type, text, media))
+                    if (encrypted.isNullOrBlank()) {
+                        toast("Не удалось зашифровать пересылаемое сообщение.")
+                        return@apiRequest
+                    }
+                    body.put("type", "e2e").put("text", encrypted)
+                    send()
+                }
+            }
+        } else {
+            body.put("type", type).put("text", text)
+            media?.let { body.put("media", it) }
+            send()
         }
     }
 
