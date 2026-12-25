@@ -1039,8 +1039,7 @@ class MainActivity : Activity() {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 Brain.prefs(this).edit().putBoolean("always_listen", true).apply()
                 liveSwitches["always_listen"]?.isChecked = true
-                log("Микрофон разрешён. Включаю активацию словом «Кумар».")
-                startKumarOrRequestPermission()
+                log("Микрофон разрешён. Настройка сохранена. Нажми «Запустить», когда захочешь включить Кумара.")
             } else {
                 Brain.prefs(this).edit().putBoolean("always_listen", false).apply()
                 liveSwitches["always_listen"]?.isChecked = false
