@@ -103,7 +103,7 @@ private class TreeGraphicView(context: Context) : View(context) {
             canvas.drawPath(p, paint)
         }
         paint.color = Color.rgb(115, 70, 43)
-        canvas.drawRoundRect(cx - dp(8f), bottom - dp(1f), cx + dp(8f), bottom + dp(23f), dp(2f), dp(2f), paint)
+        canvas.drawRoundRect(cx - dp(8f), top + treeHeight * 0.83f, cx + dp(8f), bottom + dp(23f), dp(2f), dp(2f), paint)
 
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = dp(2f)
@@ -208,11 +208,11 @@ class ChristmasTreeView(private val ctx: Context) : FrameLayout(ctx) {
             val owner = bySlot[slot]
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10)); background = panel()
+                setPadding(dp(10), dp(7), dp(10), dp(7)); background = panel()
             }
-            row.addView(label(ornaments[slot - 1], 27f, Color.WHITE), LinearLayout.LayoutParams(dp(42), dp(44)))
+            row.addView(label(ornaments[slot - 1], 23f, Color.WHITE), LinearLayout.LayoutParams(dp(34), dp(36)))
             val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-            info.addView(label("Место $slot · ${names[slot - 1]}", 13f, Color.WHITE, true))
+            info.addView(label("Место $slot · ${names[slot - 1]}", 12f, Color.WHITE, true))
             val ownerRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             if (owner == null) {
                 ownerRow.addView(label("Свободно", 12f, Color.LTGRAY))
