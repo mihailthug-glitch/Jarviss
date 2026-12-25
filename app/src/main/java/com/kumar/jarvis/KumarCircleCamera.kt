@@ -50,6 +50,12 @@ class KumarCircleCamera(
     private var sendOnStop = false
     private var pendingRestart = false
     private var released = false
+    private var switching = false
+    private var camera: androidx.camera.core.Camera? = null
+    var paused = false
+        private set
+    var torch = false
+        private set
 
     init {
         registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
@@ -76,12 +82,17 @@ class KumarCircleCamera(
         if (released) return
         val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
         val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
-        val recorder = Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.SD)).build()
+        val recorder = Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(Quality.SD))
+            .setTargetVideoEncodingBitRate(700_000)
+            .build()
         val newCapture = VideoCapture.withOutput(recorder)
         try {
             p.unbindAll()
-            p.bindToLifecycle(this, selector, preview, newCapture)
+            camera = p.bindToLifecycle(this, selector, preview, newCapture)
             capture = newCapture
+            switching = false
+            if (torch) camera?.cameraControl?.enableTorch(!front)
             onBound()
         } catch (e: Exception) {
             onError("Не удалось открыть " + (if (front) "фронтальную" else "основную") + " камеру.")
@@ -103,7 +114,9 @@ class KumarCircleCamera(
 
     /** Переключает камеру. Если идёт запись, текущий сегмент закрывается и пишется новый с другой камеры. */
     fun flip() {
-        if (released) return
+        if (released || switching) return
+        switching = true
+        paused = false
         front = !front
         val rec = recording
         if (rec != null) {
@@ -112,6 +125,20 @@ class KumarCircleCamera(
         } else {
             capture?.let { bind { } }
         }
+    }
+
+    fun togglePause(): Boolean {
+        val rec = recording ?: return paused
+        paused = !paused
+        if (paused) rec.pause() else rec.resume()
+        return paused
+    }
+
+    /** У фронтальной камеры фонарика нет: там экран сам светлеет. */
+    fun toggleTorch(): Boolean {
+        torch = !torch
+        camera?.cameraControl?.enableTorch(torch && !front)
+        return torch
     }
 
     /** Останавливает запись. [send] = true: отправить склеенные сегменты, false: отменить. */

@@ -181,8 +181,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var videoCaptureMode = false
     private var videoPreview: View? = null
     private var circleCam: KumarCircleCamera? = null
-    private var circleOverlay: FrameLayout? = null
-    private var circleTimer: TextView? = null
+    private var circleOverlay: KumarCircleRecorderView? = null
+    private var circleStopping = false
+    private var circleElapsed = 0L
+    private var circleTickAt = 0L
     private var circleSeconds = 0
     private var videoTimerTask: Runnable? = null
     private var videoPendingCid = ""
@@ -2541,6 +2543,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (chatInput?.text?.toString()?.isNotBlank() == true) return@setOnTouchListener false
             when (event.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                    // Запись уже закреплена: нажатие отправляет её, а не переключает режим.
+                    if (recordingLocked) {
+                        finishLockedRecording()
+                        pendingRecordingStart = null
+                        recordingLongPressTriggered = false
+                        return@setOnTouchListener true
+                    }
                     recordingStartX = event.rawX
                     recordingStartY = event.rawY
                     recordingLocked = false
@@ -2564,14 +2574,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         recordingCaption?.text = "Запись закреплена"
                         recordingHint?.text = "Можешь отпустить палец · ✓ отправить · × отменить"
                         recordingSendButton?.visibility = View.VISIBLE
+                        circleOverlay?.setLocked(true)
                     } else if (!recordingLocked && dx <= -dp(88)) {
                         recordingCancelled = true
                         recordingCaption?.text = "Отпусти, чтобы удалить запись"
                         recordingHint?.text = "Запись будет отменена"
+                        circleOverlay?.showCancelHint()
                     }
                     true
                 }
                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (recordingLocked) {
+                        recordingGestureActive = false
+                        return@setOnTouchListener true
+                    }
+                    // Касание, которым отправили закреплённую запись, режим не переключает.
+                    if (pendingRecordingStart == null && !recordingLongPressTriggered) return@setOnTouchListener true
                     pendingRecordingStart?.let { handler.removeCallbacks(it) }
                     pendingRecordingStart = null
                     if (!recordingLongPressTriggered) {
@@ -2607,6 +2625,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun closeConversation() {
+        if (circleCam != null) cancelActiveRecording()
         introGreetingGeneration++
         stopIntroGreeting()
         replyTo = null
@@ -6342,17 +6361,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private val circleTick = object : Runnable {
         override fun run() {
-            if (circleCam == null) return
-            val ms = System.currentTimeMillis() - videoStartedAt
-            val seconds = (ms / 1000L).coerceAtLeast(0L)
-            val label = "%02d:%02d".format(seconds / 60L, seconds % 60L)
-            recordingCaption?.text = "Запись видео  $label"
-            circleTimer?.text = label
-            if (ms >= 15_000L) {
+            val cam = circleCam ?: return
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (!cam.paused) circleElapsed += now - circleTickAt
+            circleTickAt = now
+            circleOverlay?.setTime(circleElapsed, 15_000L)
+            if (circleElapsed >= 15_000L) {
                 finishVideoCircleRecording(true, videoPendingCid)
                 return
             }
-            handler.postDelayed(this, 250L)
+            handler.postDelayed(this, 50L)
         }
     }
 
@@ -6368,22 +6386,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             return false
         }
         if (activeCallId != null) { toast("Во время звонка запись видеокружка недоступна."); return false }
+        if (circleStopping) return false
         circleCam?.release()
         videoPendingCid = cid
         videoStartedAt = System.currentTimeMillis()
         circleSeconds = 0
         recordingLocked = false
-        recordingPanel?.visibility = View.VISIBLE
-        animateRecordPanelIn()
-        recordingCancelButton?.visibility = View.VISIBLE
-        recordingSendButton?.visibility = View.GONE
-        recordingFlipButton?.visibility = View.VISIBLE
-        recordingFlipButton?.text = "⇄"
-        recordingHint?.text = "⇄ камера · вверх закрепить · × отмена"
-        recordingCaption?.text = "Запись видео  00:00"
-        recordingWaveform?.visibility = View.GONE
+        circleElapsed = 0L
         chatInput?.isEnabled = false
-        refreshActionButton()
 
         val cam = KumarCircleCamera(
             ctx,
@@ -6392,61 +6402,44 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         )
         circleCam = cam
         showCircleOverlay(cam)
-        cam.open { handler.post { cam.begin(); handler.post(circleTick) } }
+        refreshActionButton()
+        cam.open {
+            handler.post {
+                if (circleCam !== cam || circleStopping) return@post
+                cam.begin()
+                circleTickAt = android.os.SystemClock.elapsedRealtime()
+                handler.removeCallbacks(circleTick)
+                handler.post(circleTick)
+            }
+        }
         return true
     }
 
-    /** Крупный кружок по центру экрана с таймером и кнопкой смены камеры. */
     private fun showCircleOverlay(cam: KumarCircleCamera) {
-        circleOverlay?.let { removeView(it) }
-        val overlay = FrameLayout(ctx).apply {
-            setBackgroundColor(Color.argb(170, 0, 0, 0))
-            isClickable = true
-        }
-        val column = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val size = (resources.displayMetrics.widthPixels * 0.72f).toInt().coerceIn(dp(180), dp(300))
-        val circle = FrameLayout(ctx).apply {
-            clipToOutline = true
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.BLACK)
-                setStroke(dp(3), pal.accent)
-            }
-            addView(cam.detachPreview(), FrameLayout.LayoutParams(-1, -1))
-        }
-        column.addView(circle, LinearLayout.LayoutParams(size, size))
-        if (KumarTheme.animationsEnabled) {
-            circle.scaleX = 0.5f; circle.scaleY = 0.5f; circle.alpha = 0f
-            circle.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(320)
-                .setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
-        }
-        val timer = tv("00:00", 16f, Color.WHITE, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, 0) }
-        column.addView(timer, LinearLayout.LayoutParams(-2, -2))
-        val flip = TextView(ctx).apply {
-            text = "⇄  Сменить камеру"
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setPadding(dp(18), dp(10), dp(18), dp(10))
-            background = round(Color.argb(120, 255, 255, 255), 22)
-            contentDescription = "Сменить камеру"
-            setOnClickListener { switchVideoCircleCamera() }
-        }
-        column.addView(flip, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(14) })
-        overlay.addView(column, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
-        // Низ оставляем свободным, чтобы кнопки отмены и отправки панели записи были доступны.
-        addView(overlay, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(96) })
+        hideCircleOverlay()
+        val overlay = KumarCircleRecorderView(
+            ctx, cam.detachPreview(), pal.accent,
+            onFlip = { switchVideoCircleCamera() },
+            onFlash = {
+                val on = cam.toggleTorch()
+                circleOverlay?.setFlash(on)
+                circleOverlay?.setBackgroundColor(if (on && cam.front) Color.argb(245, 255, 244, 225) else Color.argb(225, 14, 18, 26))
+            },
+            onPause = { circleOverlay?.setPaused(cam.togglePause()) },
+            onCancel = { cancelActiveRecording() },
+            onSend = {
+                recordingLocked = false
+                recordingGestureActive = false
+                finishVideoCircleRecording(true, videoPendingCid)
+            },
+        )
+        addView(overlay, FrameLayout.LayoutParams(-1, -1))
         circleOverlay = overlay
-        circleTimer = timer
     }
 
     private fun hideCircleOverlay() {
         circleOverlay?.let { removeView(it) }
         circleOverlay = null
-        circleTimer = null
     }
 
     private fun resetVideoRecordingUi() {
@@ -6467,27 +6460,33 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun switchVideoCircleCamera() {
         val cam = circleCam ?: return
         cam.flip()
-        recordingFlipButton?.text = "⇄"
-        recordingCaption?.text = "Переключаю камеру…"
+        circleOverlay?.setPaused(false)
+        circleOverlay?.setBackgroundColor(Color.argb(225, 14, 18, 26))
     }
 
     private fun abortCircle(message: String) {
         toast(message)
         circleCam?.release()
         circleCam = null
+        circleStopping = false
         resetVideoRecordingUi()
     }
 
     private fun finishVideoCircleRecording(send: Boolean, cid: String) {
         val cam = circleCam ?: return
-        circleSeconds = ((System.currentTimeMillis() - videoStartedAt) / 1000L).toInt()
+        if (circleStopping) return
+        circleStopping = true
+        circleSeconds = (circleElapsed / 1000L).toInt()
         resetVideoRecordingUi()
         cam.stop(send && circleSeconds >= 1)
+        if (send && circleSeconds < 1) toast("Запиши хотя бы секунду.")
     }
 
     private fun onCircleDone(parts: List<java.io.File>, send: Boolean, cid: String) {
         circleCam?.release()
         circleCam = null
+        circleStopping = false
+        refreshActionButton()
         if (!send || parts.isEmpty() || circleSeconds < 1) {
             parts.forEach { it.delete() }
             if (send) toast("Удерживай кнопку хотя бы секунду, чтобы записать видеокружок.")
@@ -6496,25 +6495,33 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         combineVideoSegments(parts, cid, circleSeconds)
     }
 
-    private fun combineVideoSegments(parts: List<java.io.File>, cid: String, seconds: Int) {
-        val output = java.io.File(ctx.cacheDir, "video_note_merged_" + System.currentTimeMillis() + ".mp4")
+    private fun combineVideoSegments(parts: List<java.io.File>, cid: String, seconds: Int, attempt: Int = 0) {
+        val (side, videoBitrate) = listOf(384 to 170_000, 320 to 110_000, 240 to 70_000)[attempt]
+        val output = java.io.File(ctx.cacheDir, "video_note_merged_" + System.nanoTime() + ".mp4")
+        fun fail(message: String) {
+            output.delete()
+            parts.forEach { it.delete() }
+            toast(message)
+        }
+        fun retryOrFail(message: String) {
+            output.delete()
+            if (attempt < 2) handler.post { combineVideoSegments(parts, cid, seconds, attempt + 1) }
+            else fail(message)
+        }
         try {
-            val squareCrop = Presentation.createForWidthAndHeight(480, 480, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+            val crop = Presentation.createForWidthAndHeight(side, side, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
             val items = parts.map { file ->
+                // Смена частоты заставляет перекодировать звук, иначе он копируется как есть и съедает лимит.
+                val audio = androidx.media3.common.audio.SonicAudioProcessor().apply { setOutputSampleRateHz(22_050) }
                 EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(file)))
-                    .setEffects(Effects(emptyList(), listOf(squareCrop)))
+                    .setEffects(Effects(listOf(audio), listOf(crop)))
                     .build()
             }
             val sequenceBuilder = EditedMediaItemSequence.Builder(items.first())
             for (index in 1 until items.size) sequenceBuilder.addItem(items[index])
-            val composition = Composition.Builder(sequenceBuilder.build()).build()
             val encoderFactory = DefaultEncoderFactory.Builder(ctx)
-                .setRequestedVideoEncoderSettings(
-                    VideoEncoderSettings.Builder().setBitrate(150_000).build()
-                )
-                .setRequestedAudioEncoderSettings(
-                    AudioEncoderSettings.Builder().setBitrate(24_000).build()
-                )
+                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(videoBitrate).build())
+                .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(32_000).build())
                 .build()
             val transformer = Transformer.Builder(ctx)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -6522,33 +6529,24 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 .setEncoderFactory(encoderFactory)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                        try {
-                            val bytes = output.readBytes()
-                            if (bytes.isEmpty() || bytes.size > 450_000) {
-                                toast("Видеокружок вышел за лимит размера. Попробуй короче.")
-                            } else {
-                                sendMedia(cid, "file", "video/mp4", bytes, seconds, "video_note")
-                            }
-                        } catch (e: Exception) {
-                            toast("Не удалось подготовить видеокружок: " + (e.message ?: "ошибка"))
-                        } finally {
-                            output.delete()
-                            parts.forEach { it.delete() }
+                        val bytes = runCatching { output.readBytes() }.getOrDefault(ByteArray(0))
+                        if (bytes.isEmpty() || bytes.size > 450_000) {
+                            retryOrFail("Не получилось сжать кружок: ${bytes.size / 1024} КБ.")
+                            return
                         }
-                    }
-                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
                         output.delete()
                         parts.forEach { it.delete() }
-                        toast("Не удалось склеить запись с двух камер. Попробуй без переключения камеры.")
+                        sendMedia(cid, "file", "video/mp4", bytes, seconds, "video_note")
+                    }
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        retryOrFail("Не удалось подготовить кружок: " + exportException.errorCodeName)
                     }
                 })
                 .build()
-            transformer.start(composition, output.absolutePath)
-            toast("Подготавливаю видеокружок…")
+            transformer.start(Composition.Builder(sequenceBuilder.build()).build(), output.absolutePath)
+            if (attempt == 0) toast("Отправляю кружок…")
         } catch (e: Exception) {
-            output.delete()
-            parts.forEach { it.delete() }
-            toast("Не удалось объединить фрагменты: " + (e.message ?: "ошибка"))
+            fail("Не удалось подготовить кружок: " + (e.message ?: "ошибка"))
         }
     }
 
