@@ -2442,7 +2442,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     return true
                 }
                 override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) {}
-            })
+            }
         }
         videoPreview = preview
         recordPanel.addView(preview, LinearLayout.LayoutParams(dp(58), dp(58)).apply { leftMargin = dp(6) })
