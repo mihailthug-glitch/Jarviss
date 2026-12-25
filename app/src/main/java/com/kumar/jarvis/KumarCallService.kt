@@ -34,7 +34,6 @@ interface KumarCallUiListener {
     fun onParticipantVideo(uid: Int, track: VideoTrack) { onRemoteVideo(track) }
     fun onParticipantState(uid: Int, state: PeerConnection.PeerConnectionState) {}
     fun onParticipantLeft(uid: Int) {}
-    fun onCameraChanged(enabled: Boolean) {}
     fun onPeerState(state: PeerConnection.PeerConnectionState)
     fun onCallError(message: String)
     fun onMicrophoneChanged(enabled: Boolean)
@@ -43,7 +42,6 @@ interface KumarCallUiListener {
 /** Foreground-process protection and a persistent return-to-call notification. */
 class KumarCallService : Service() {
     private var callSession: KumarCallSession? = null
-    private var callSessionGeneration = 0L
     private var meshMedia: KumarCallSharedMedia? = null
     private var meshCoordinator: KumarCallMeshCoordinator? = null
     private var meshSelfId: Int? = null
@@ -94,7 +92,6 @@ class KumarCallService : Service() {
             return this@KumarCallService.createSession(iceServers)
         }
         fun setCallUiListener(listener: KumarCallUiListener?) { this@KumarCallService.setCallUiListener(listener) }
-        fun setCallCameraEnabled(enabled: Boolean) { this@KumarCallService.setCallCameraEnabled(enabled) }
         fun nextAudioRoute(): String = this@KumarCallService.audioRouter?.nextRoute().orEmpty()
         fun currentAudioRoute(): String = this@KumarCallService.audioRouter?.routeLabel.orEmpty()
         fun clearSession(session: KumarCallSession?) { this@KumarCallService.clearSession(session) }
@@ -232,48 +229,38 @@ class KumarCallService : Service() {
             meshPeerStates.forEach { (uid, state) -> listener.onParticipantState(uid, state) }
             listener.onPeerState(lastPeerState)
             listener.onMicrophoneChanged(callSession?.isMicrophoneEnabled ?: (meshMedia?.audioTrack?.enabled() == true))
-            listener.onCameraChanged(callSession?.isCameraEnabled ?: (meshMedia?.videoTrack?.enabled() == true))
         }
     }
 
     /** Create PeerConnection resources with application context; no Activity/View is captured. */
     private fun createSession(iceServers: List<PeerConnection.IceServer>): KumarCallSession {
-        val sessionGeneration = ++callSessionGeneration
         closeGroupMesh()
         callSession?.close()
         ensureAudioRouter()
         lastRemoteVideo = null
         lastPeerState = PeerConnection.PeerConnectionState.NEW
-        val sessionCallId = activeCallId
         val session = KumarCallSession(
             applicationContext,
             iceServers,
             onLocalIce = { candidate ->
-                handler.post {
-                    if (callSessionGeneration != sessionGeneration ||
-                        activeCallId != sessionCallId || sessionCallId == null
-                    ) return@post
-                    synchronized(pendingLocalIceDuringRestart) {
-                        if (bufferLocalIceForRestart) {
-                            if (pendingLocalIceDuringRestart.size < 512) {
-                                pendingLocalIceDuringRestart.add(candidate)
-                            }
-                        } else {
-                            sendLocalIceCandidate(candidate)
+                synchronized(pendingLocalIceDuringRestart) {
+                    if (bufferLocalIceForRestart) {
+                        if (pendingLocalIceDuringRestart.size < 512) {
+                            pendingLocalIceDuringRestart.add(candidate)
                         }
+                    } else {
+                        sendLocalIceCandidate(candidate)
                     }
                 }
             },
             onRemoteVideo = { track ->
                 handler.post {
-                    if (callSessionGeneration != sessionGeneration) return@post
                     lastRemoteVideo = track
                     callUiListener?.onRemoteVideo(track)
                 }
             },
             onState = { state ->
                 handler.post {
-                    if (callSessionGeneration != sessionGeneration) return@post
                     lastPeerState = state
                     when (state) {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
@@ -291,9 +278,7 @@ class KumarCallService : Service() {
                 }
             },
             onError = { message ->
-                handler.post {
-                    if (callSessionGeneration == sessionGeneration) callUiListener?.onCallError(message)
-                }
+                handler.post { callUiListener?.onCallError(message) }
             }
         )
         callSession = session
@@ -311,7 +296,6 @@ class KumarCallService : Service() {
         roster: List<Int>
     ) {
         require(selfId != 0) { "Некорректный ID текущего участника" }
-        callSessionGeneration++
         closeGroupMesh()
         callSession?.close()
         callSession = null
@@ -322,15 +306,7 @@ class KumarCallService : Service() {
         meshRoster.addAll(roster.filter { it != 0 })
         meshRoster.addAll(rosterEventsReceivedBeforeMedia)
         meshRoster.add(selfId)
-        lateinit var media: KumarCallSharedMedia
-        media = KumarCallSharedMedia(applicationContext) { message ->
-            handler.post {
-                if (meshMedia !== media) return@post
-                try { media.setCameraEnabled(false) } catch (_: Exception) { }
-                callUiListener?.onCameraChanged(media.videoTrack.enabled())
-                callUiListener?.onCallError(message)
-            }
-        }
+        val media = KumarCallSharedMedia(applicationContext)
         meshMedia = media
         lateinit var coordinator: KumarCallMeshCoordinator
         coordinator = KumarCallMeshCoordinator(
@@ -392,38 +368,11 @@ class KumarCallService : Service() {
     }
 
     private fun setGroupCameraEnabled(enabled: Boolean) {
-        val media = meshMedia ?: return
-        try {
-            media.setCameraEnabled(enabled)
-            val cameraEnabled = media.videoTrack.enabled()
-            callUiListener?.onCameraChanged(cameraEnabled)
-            updateCallNotificationForCamera(cameraEnabled)
-        } catch (error: Exception) {
-            val cameraEnabled = media.videoTrack.enabled()
-            callUiListener?.onCameraChanged(cameraEnabled)
-            updateCallNotificationForCamera(cameraEnabled)
-            callUiListener?.onCallError("Не удалось включить камеру: ${error.message ?: "ошибка"}")
+        if (enabled && !activeCallVideo) {
+            activeCallVideo = true
+            startCallNotification(true)
         }
-    }
-
-    private fun setCallCameraEnabled(enabled: Boolean) {
-        val session = callSession ?: return
-        try {
-            session.setCameraEnabled(enabled)
-            val cameraEnabled = session.isCameraEnabled
-            callUiListener?.onCameraChanged(cameraEnabled)
-            updateCallNotificationForCamera(cameraEnabled)
-        } catch (error: Exception) {
-            callUiListener?.onCameraChanged(session.isCameraEnabled)
-            updateCallNotificationForCamera(session.isCameraEnabled)
-            callUiListener?.onCallError("Не удалось включить камеру: ${error.message ?: "ошибка"}")
-        }
-    }
-
-    private fun updateCallNotificationForCamera(cameraEnabled: Boolean) {
-        if (activeCallVideo == cameraEnabled) return
-        activeCallVideo = cameraEnabled
-        startCallNotification(cameraEnabled)
+        meshMedia?.setCameraEnabled(enabled)
     }
 
     private fun closeGroupMesh() {
@@ -486,7 +435,6 @@ class KumarCallService : Service() {
     }
 
     private fun adoptSession(session: KumarCallSession) {
-        val sessionGeneration = ++callSessionGeneration
         closeGroupMesh()
         if (callSession !== session) callSession?.close()
         callSession = session
@@ -495,18 +443,12 @@ class KumarCallService : Service() {
         // adopted session look like it never connected and incorrectly fire the setup timeout.
         lastPeerState = session.currentPeerState
         remoteSdpReady = false
-        val sessionCallId = activeCallId
         session.setLocalIceListener { candidate ->
-            handler.post {
-                if (callSessionGeneration != sessionGeneration ||
-                    activeCallId != sessionCallId || sessionCallId == null || callSession !== session
-                ) return@post
-                synchronized(pendingLocalIceDuringRestart) {
-                    if (bufferLocalIceForRestart) {
-                        if (pendingLocalIceDuringRestart.size < 512) pendingLocalIceDuringRestart.add(candidate)
-                    } else {
-                        sendLocalIceCandidate(candidate)
-                    }
+            synchronized(pendingLocalIceDuringRestart) {
+                if (bufferLocalIceForRestart) {
+                    if (pendingLocalIceDuringRestart.size < 512) pendingLocalIceDuringRestart.add(candidate)
+                } else {
+                    sendLocalIceCandidate(candidate)
                 }
             }
         }
@@ -515,14 +457,12 @@ class KumarCallService : Service() {
         session.setEventListeners(
             onRemoteVideo = { track ->
                 handler.post {
-                    if (callSessionGeneration != sessionGeneration || callSession !== session) return@post
                     lastRemoteVideo = track
                     callUiListener?.onRemoteVideo(track)
                 }
             },
             onState = { state ->
                 handler.post {
-                    if (callSessionGeneration != sessionGeneration || callSession !== session) return@post
                     lastPeerState = state
                     when (state) {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
@@ -539,11 +479,7 @@ class KumarCallService : Service() {
                     callUiListener?.onPeerState(state)
                 }
             },
-            onError = { message -> handler.post {
-                if (callSessionGeneration == sessionGeneration && callSession === session) {
-                    callUiListener?.onCallError(message)
-                }
-            } }
+            onError = { message -> handler.post { callUiListener?.onCallError(message) } }
         )
         val queued = pendingRemoteSignals.toList()
         pendingRemoteSignals.clear()
@@ -554,7 +490,6 @@ class KumarCallService : Service() {
 
     private fun clearSession(session: KumarCallSession?) {
         if (session == null || callSession === session) {
-            callSessionGeneration++
             callSession?.close()
             callSession = null
             audioRouter?.close()
@@ -721,10 +656,8 @@ class KumarCallService : Service() {
                 signalingListener?.invoke(event)
             }
             "call_ended" -> {
-                if (event.optString("call_id") == activeCallId && activeCallId != null) {
-                    signalingListener?.invoke(event)
-                    endCall(notifyServer = false)
-                }
+                closeGroupMesh()
+                signalingListener?.invoke(event)
             }
             "call_error" -> signalingListener?.invoke(event)
         }
@@ -733,7 +666,6 @@ class KumarCallService : Service() {
     /** SDP and ICE negotiation stay with the foreground service, not the Messenger screen. */
     private fun createCallOffer(iceRestart: Boolean) {
         val session = callSession ?: return
-        val callId = activeCallId ?: return
         if (iceRestart && iceRestartInProgress) return
         if (!iceRestart && initialOfferCreated) return
         if (iceRestart) {
@@ -746,29 +678,26 @@ class KumarCallService : Service() {
             initialOfferCreated = true
         }
         val callback: (SessionDescription?) -> Unit = { offer ->
-            handler.post {
-                if (activeCallId != callId || callSession !== session) return@post
-                if (offer != null) {
-                    sendCallSignal("offer", JSONObject()
-                        .put("sdp", offer.description)
-                        .put("type", offer.type.canonicalForm()))
-                    if (iceRestart) synchronized(pendingLocalIceDuringRestart) {
-                        bufferLocalIceForRestart = false
-                        pendingLocalIceDuringRestart.toList().forEach(::sendLocalIceCandidate)
+            if (offer != null) {
+                sendCallSignal("offer", JSONObject()
+                    .put("sdp", offer.description)
+                    .put("type", offer.type.canonicalForm()))
+                if (iceRestart) synchronized(pendingLocalIceDuringRestart) {
+                    bufferLocalIceForRestart = false
+                    pendingLocalIceDuringRestart.toList().forEach(::sendLocalIceCandidate)
+                    pendingLocalIceDuringRestart.clear()
+                }
+            } else {
+                if (iceRestart) {
+                    synchronized(pendingLocalIceDuringRestart) {
                         pendingLocalIceDuringRestart.clear()
+                        bufferLocalIceForRestart = false
                     }
+                    iceRestartInProgress = false
+                    cancelIceRestartTimeout()
+                    scheduleServiceIceRecovery(false)
                 } else {
-                    if (iceRestart) {
-                        synchronized(pendingLocalIceDuringRestart) {
-                            pendingLocalIceDuringRestart.clear()
-                            bufferLocalIceForRestart = false
-                        }
-                        iceRestartInProgress = false
-                        cancelIceRestartTimeout()
-                        scheduleServiceIceRecovery(false)
-                    } else {
-                        initialOfferCreated = false
-                    }
+                    initialOfferCreated = false
                 }
             }
         }
@@ -852,7 +781,6 @@ class KumarCallService : Service() {
             pendingRemoteSignals.addLast(kind to JSONObject(data.toString()))
             return
         }
-        val callId = activeCallId ?: return
         when (kind) {
             "ice_restart_request" -> {
                 val now = android.os.SystemClock.elapsedRealtime()
@@ -867,35 +795,26 @@ class KumarCallService : Service() {
                 session.setRemoteDescription(
                     SessionDescription.Type.OFFER, data.optString("sdp")
                 ) { ok ->
-                    handler.post {
-                        if (activeCallId != callId || callSession !== session) return@post
-                        if (!ok) return@post
-                        remoteSdpReady = true
-                        pendingRemoteIce.toList().forEach(session::addRemoteIce)
-                        pendingRemoteIce.clear()
-                        session.createAnswer { answer ->
-                            handler.post {
-                                if (activeCallId != callId || callSession !== session) return@post
-                                if (answer != null) sendCallSignal("answer", JSONObject()
-                                    .put("sdp", answer.description)
-                                    .put("type", answer.type.canonicalForm()))
-                            }
-                        }
-                    }
+                if (!ok) return@setRemoteDescription
+                remoteSdpReady = true
+                pendingRemoteIce.toList().forEach(session::addRemoteIce)
+                pendingRemoteIce.clear()
+                session.createAnswer { answer ->
+                    if (answer != null) sendCallSignal("answer", JSONObject()
+                        .put("sdp", answer.description)
+                        .put("type", answer.type.canonicalForm()))
+                }
                 }
             }
             "answer" -> session.setRemoteDescription(
                 SessionDescription.Type.ANSWER, data.optString("sdp")
             ) { ok ->
-                handler.post {
-                    if (activeCallId != callId || callSession !== session) return@post
-                    if (!ok) return@post
-                    remoteSdpReady = true
-                    iceRestartInProgress = false
-                    cancelIceRestartTimeout()
-                    pendingRemoteIce.toList().forEach(session::addRemoteIce)
-                    pendingRemoteIce.clear()
-                }
+                if (!ok) return@setRemoteDescription
+                remoteSdpReady = true
+                iceRestartInProgress = false
+                cancelIceRestartTimeout()
+                pendingRemoteIce.toList().forEach(session::addRemoteIce)
+                pendingRemoteIce.clear()
             }
             "ice" -> {
                 val candidate = IceCandidate(
@@ -986,7 +905,6 @@ class KumarCallService : Service() {
         accessToken = null
         clearSession(null)
         callUiListener = null
-        signalingListener = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

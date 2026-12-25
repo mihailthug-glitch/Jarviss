@@ -31,8 +31,7 @@ class KumarCallScreen(
     private val onVideoQuality: () -> String,
     private val onAdaptiveVideo: () -> Boolean,
     private val onDiagnostics: () -> String,
-    private val onHangup: () -> Unit,
-    private val groupCall: Boolean = false
+    private val onHangup: () -> Unit
 ) : FrameLayout(context) {
     private val red = KumarTheme.accent
     private val glass = KumarTheme.alpha(KumarTheme.surface, 235)
@@ -51,7 +50,6 @@ class KumarCallScreen(
     private lateinit var remotePlaceholder: TextView
     private val micButton: TextView
     private val cameraButton: TextView
-    private val switchCameraButton: TextView
     private lateinit var audioButton: TextView
     private lateinit var qualityButton: TextView
     private lateinit var adaptiveButton: TextView
@@ -211,10 +209,8 @@ class KumarCallScreen(
         }
         primaryRow.addView(micButton, weightLp())
         primaryRow.addView(cameraButton, weightLp())
-        switchCameraButton = control("⇄\nПоворот", "Сменить камеру", false, onSwitchCamera)
-        primaryRow.addView(switchCameraButton, weightLp())
-        switchCameraButton.visibility = View.GONE
-        if (groupCall) primaryRow.addView(control("＋\nДобавить", "Добавить участника", false, onAddParticipant), weightLp())
+        primaryRow.addView(control("⇄\nПоворот", "Сменить камеру", false, onSwitchCamera), weightLp())
+        primaryRow.addView(control("＋\nДобавить", "Добавить участника", false, onAddParticipant), weightLp())
         audioButton = control("◖))\nЗвук", "Нажми, чтобы переключить динамик, разговорный динамик или Bluetooth", false) {
             val route = onAudioRoute()
             audioButton.text = "◖))\n" + route
@@ -226,13 +222,13 @@ class KumarCallScreen(
             qualityButton.text = "HD\n" + quality
             qualityButton.contentDescription = "Качество видео: $quality."
         }
-        if (!groupCall) secondaryRow.addView(qualityButton, weightLp())
+        secondaryRow.addView(qualityButton, weightLp())
         adaptiveButton = control("AUTO\nСеть: вкл", "Автоадаптация качества", false) {
             val enabled = onAdaptiveVideo()
             adaptiveButton.text = if (enabled) "AUTO\nСеть: вкл" else "AUTO\nСеть: выкл"
             adaptiveButton.background = shape(if (enabled) glass else KumarTheme.card, dp(14), red)
         }
-        if (!groupCall) secondaryRow.addView(adaptiveButton, weightLp())
+        secondaryRow.addView(adaptiveButton, weightLp())
         val controlsPanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -380,7 +376,6 @@ class KumarCallScreen(
         cameraButton.text = cameraText(enabled)
         cameraButton.contentDescription = if (enabled) "Выключить камеру" else "Включить камеру"
         cameraButton.background = shape(if (enabled) glass else KumarTheme.card, dp(14), red)
-        switchCameraButton.visibility = if (enabled) View.VISIBLE else View.GONE
         localFrame.visibility = if (enabled) View.VISIBLE else View.GONE
     }
     fun attachRemote(track: VideoTrack?) {

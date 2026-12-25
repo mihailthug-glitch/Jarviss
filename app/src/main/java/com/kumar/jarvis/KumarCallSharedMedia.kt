@@ -19,10 +19,7 @@ import org.webrtc.VideoTrack
  * It captures microphone/camera exactly once; closing an individual peer never
  * disposes tracks that are still attached to other peers.
  */
-internal class KumarCallSharedMedia(
-    context: Context,
-    private val onCameraFailure: (String) -> Unit = {}
-) : AutoCloseable {
+internal class KumarCallSharedMedia(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
     val egl = EglBase.create()
     val factory: PeerConnectionFactory
@@ -65,18 +62,9 @@ internal class KumarCallSharedMedia(
         val cameraName = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
             ?: enumerator.deviceNames.firstOrNull()
         camera = cameraName?.let { enumerator.createCapturer(it, object : CameraVideoCapturer.CameraEventsHandler {
-            override fun onCameraError(errorDescription: String?) {
-                Log.w("KumarCallMesh", "camera: $errorDescription")
-                onCameraFailure("Камера: ${errorDescription ?: "ошибка"}")
-            }
-            override fun onCameraDisconnected() {
-                Log.w("KumarCallMesh", "camera disconnected")
-                onCameraFailure("Камера отключилась")
-            }
-            override fun onCameraFreezed(errorDescription: String?) {
-                Log.w("KumarCallMesh", "camera frozen: $errorDescription")
-                onCameraFailure("Камера зависла")
-            }
+            override fun onCameraError(errorDescription: String?) { Log.w("KumarCallMesh", "camera: $errorDescription") }
+            override fun onCameraDisconnected() { Log.w("KumarCallMesh", "camera disconnected") }
+            override fun onCameraFreezed(errorDescription: String?) { Log.w("KumarCallMesh", "camera frozen: $errorDescription") }
             override fun onCameraOpening(cameraName: String?) {}
             override fun onFirstFrameAvailable() {}
             override fun onCameraClosed() {}

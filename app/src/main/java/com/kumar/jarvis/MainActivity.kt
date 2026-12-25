@@ -398,17 +398,22 @@ class MainActivity : Activity() {
 
         val voice = card()
         add(voice, label("КУМАР: ГОЛОС", 11f, cyan, true), 0)
-        addSwitch(voice, "always_listen", "Активация голосом «Кумар»", "После ручного запуска Кумар сможет ждать слово активации в фоне. Сама настройка не запускает микрофон.", p.getBoolean("always_listen", false)) { enabled ->
+        addSwitch(voice, "always_listen", "Активация голосом «Кумар»", "Выключено по умолчанию. Включи вручную, если хочешь, чтобы Кумар постоянно ждал слово активации в фоне. При выключении режим не включится снова сам.", p.getBoolean("always_listen", false)) { enabled ->
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 p.edit().putBoolean("always_listen", false).apply()
                 log("❌ Не включено: сначала разреши доступ к микрофону.")
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_WAKE_WORD)
             } else {
                 p.edit().putBoolean("always_listen", enabled).apply()
-                log(if (enabled) "✅ Режим активации сохранён. Нажми «Запустить», чтобы включить Кумара." else "⏸ Активация словом отключена.")
+                log(if (enabled) "✅ Постоянная активация Кумара включена." else "⏸ Кумар выключен и не будет запускаться автоматически.")
                 if (JarvisService.running) {
                     startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
-                    window.decorView.postDelayed({ p.edit().putBoolean("always_listen", enabled).apply() }, 450)
+                    if (enabled) window.decorView.postDelayed({
+                        p.edit().putBoolean("always_listen", true).apply()
+                        startKumarOrRequestPermission()
+                    }, 450)
+                } else if (enabled) {
+                    startKumarOrRequestPermission()
                 }
             }
         }
@@ -602,53 +607,20 @@ class MainActivity : Activity() {
         }
         val settingsShell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val messengerSettings = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
+            addView(TextView(this@MainActivity).apply {
+                text = "Настройки мессенджера  ›"
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                background = android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(Color.argb(30, 255, 255, 255)),
-                    GradientDrawable().apply {
-                        cornerRadius = dp(16).toFloat()
-                        setColor(KumarTheme.card)
-                        setStroke(dp(1), KumarTheme.divider)
-                    },
-                    null
-                )
-                isClickable = true
-                isFocusable = true
+                setPadding(dp(16), 0, dp(16), 0)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(15).toFloat()
+                    setColor(KumarTheme.accent)
+                }
                 setOnClickListener { messenger.openMessengerSettings() }
-            }
-            messengerSettings.addView(ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_settings)
-                setColorFilter(KumarTheme.accent)
-                contentDescription = null
-            }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { rightMargin = dp(12) })
-            val messengerSettingsText = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(TextView(this@MainActivity).apply {
-                    text = "Настройки мессенджера"
-                    textSize = 14f
-                    setTextColor(KumarTheme.text)
-                    setTypeface(null, Typeface.BOLD)
-                    includeFontPadding = false
-                })
-                addView(TextView(this@MainActivity).apply {
-                    text = "Тема, оформление и поведение чатов"
-                    textSize = 11f
-                    setTextColor(KumarTheme.muted)
-                    setPadding(0, dp(4), 0, 0)
-                    includeFontPadding = false
-                })
-            }
-            messengerSettings.addView(messengerSettingsText, LinearLayout.LayoutParams(0, -2, 1f))
-            messengerSettings.addView(TextView(this@MainActivity).apply {
-                text = "›"
-                textSize = 23f
-                setTextColor(KumarTheme.muted)
-            })
-            addView(messengerSettings, LinearLayout.LayoutParams(-1, -2).apply {
-                leftMargin = dp(16); rightMargin = dp(16); topMargin = dp(8); bottomMargin = dp(10)
+            }, LinearLayout.LayoutParams(-1, dp(48)).apply {
+                leftMargin = dp(16); rightMargin = dp(16); bottomMargin = dp(10)
             })
             addView(settingsPage, LinearLayout.LayoutParams(-1, 0, 1f))
         }
@@ -1001,6 +973,10 @@ class MainActivity : Activity() {
             if (file.exists() && (android.os.Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) installApk(file)
         }
         if (::logView.isInitialized && !Auth.isLoggedIn(this)) showAuthGate()  // session ended (revoked or logged out)
+        else if (Brain.prefs(this).getBoolean("always_listen", false) && !JarvisService.running &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            try { startForegroundService(Intent(this, JarvisService::class.java)) } catch (_: Exception) { }
+        }
         if (::logView.isInitialized) {
             refreshDashboard()
             if (permissionWizardRunning) window.decorView.post { runPermissionWizardStep() }
@@ -1029,7 +1005,7 @@ class MainActivity : Activity() {
             return
         }
         try {
-            startForegroundService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_START_MANUAL))
+            startForegroundService(Intent(this, JarvisService::class.java))
             log("✅ Команда запуска отправлена. Проверяю состояние…")
             window.decorView.postDelayed({
                 refreshDashboard()
@@ -1043,7 +1019,7 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_MIC_START) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 log("Микрофон разрешён. Запускаю Кумара…")
-                startForegroundService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_START_MANUAL))
+                startForegroundService(Intent(this, JarvisService::class.java))
             } else {
                 log("Разрешение на микрофон не выдано. Без него голосовое управление не работает.")
             }
@@ -1072,7 +1048,8 @@ class MainActivity : Activity() {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 Brain.prefs(this).edit().putBoolean("always_listen", true).apply()
                 liveSwitches["always_listen"]?.isChecked = true
-                log("Микрофон разрешён. Настройка сохранена. Нажми «Запустить», когда захочешь включить Кумара.")
+                log("Микрофон разрешён. Включаю активацию словом «Кумар».")
+                startKumarOrRequestPermission()
             } else {
                 Brain.prefs(this).edit().putBoolean("always_listen", false).apply()
                 liveSwitches["always_listen"]?.isChecked = false

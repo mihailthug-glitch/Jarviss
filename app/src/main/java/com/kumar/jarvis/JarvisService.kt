@@ -45,9 +45,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
         const val ACTION_STOP = "com.kumar.jarvis.STOP"
-        const val ACTION_START_MANUAL = "com.kumar.jarvis.START_MANUAL"
-        const val ACTION_MEDIA_HOLD = "com.kumar.jarvis.MEDIA_HOLD"
-        const val ACTION_MEDIA_RELEASE = "com.kumar.jarvis.MEDIA_RELEASE"
         const val ACTION_LISTEN = "com.kumar.jarvis.LISTEN"
         const val ACTION_CANCEL = "com.kumar.jarvis.CANCEL"
         /** A command typed in the app; handled exactly like a recognized voice command. */
@@ -68,7 +65,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             }
         }
     }
-    @Volatile private var mediaHeld = false
     private var rec: SpeechRecognizer? = null
     private var wakeEngine: KumarSherpaWakeEngine? = null
     @Volatile private var wakeCommandPending = false
@@ -731,27 +727,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_MEDIA_HOLD) {
-            mediaHeld = true
-            main.removeCallbacks(retryListening)
-            retryPending = false
-            main.post {
-                awaiting = false
-                wakeCommandPending = false
-                stopWakeWordDetection()
-                stopBarge()
-                rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) {} }
-                listening = false
-            }
-            return if (alwaysListen()) START_STICKY else START_NOT_STICKY
-        }
-        if (intent?.action == ACTION_MEDIA_RELEASE) {
-            mediaHeld = false
-            if (running && alwaysListen()) main.post { if (!mediaHeld && !busy && !speaking) listen() }
-            return if (alwaysListen()) START_STICKY else START_NOT_STICKY
-        }
         if (intent?.action == ACTION_STOP) {
-            mediaHeld = false
             // A manual stop is persistent: do not silently relaunch wake-word listening.
             Brain.prefs(this).edit().putBoolean("always_listen", false).apply()
             Bubble.hide()
@@ -763,18 +739,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (intent == null && !alwaysListen()) {
             stopSelf()
             return START_NOT_STICKY
-        }
-        if (intent?.action == ACTION_START_MANUAL) {
-            mediaHeld = false
-            if (!running && !startKumar()) return START_NOT_STICKY
-            awaiting = true
-            wakeCommandPending = !alwaysListen()
-            retriedOnce = false
-            awaitingUntil = SystemClock.elapsedRealtime() + 8000L
-            AssistantCard.listening(this)
-            Bubble.setState(Bubble.State.LISTENING)
-            main.post { if (!mediaHeld && !busy && !speaking) listen() }
-            return if (alwaysListen()) START_STICKY else START_NOT_STICKY
         }
         if (intent?.action == ACTION_CANCEL) {
             cancelAll()
@@ -852,6 +816,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             }
         }
         Toast.makeText(this, "💎 Кумар запущен", Toast.LENGTH_SHORT).show()
+        main.post { listen() }
         return true
     }
 
@@ -941,7 +906,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun listen() {
-        if (!running || mediaHeld || speaking || busy || listening) return
+        if (!running || speaking || busy || listening) return
         if (alwaysListen() && !wakeCommandPending) {
             if (wakeWordAvailable()) {
                 startWakeWordDetection()
