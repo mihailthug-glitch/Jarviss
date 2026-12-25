@@ -217,7 +217,9 @@ class KumarCommunityView(private val ctx: Context) : FrameLayout(ctx) {
                 LinearLayout.LayoutParams(0, -2, 1f))
             actions.addView(pill("Открыть", false) { openCommunity(item) })
             if (!member && !pending) {
-                actions.addView(pill("Вступить", true) { join(id) }.apply {
+                actions.addView(pill(if (item.optBoolean("public", true)) "Вступить" else "Подать заявку", true) {
+                    join(id)
+                }.apply {
                     setPadding(dp(12), dp(8), dp(12), dp(8))
                 }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(7) })
             }
@@ -251,14 +253,31 @@ class KumarCommunityView(private val ctx: Context) : FrameLayout(ctx) {
             content.addView(text("${community.optInt("members_count")} участников · " +
                 if (community.optBoolean("public", true)) "открытое" else "закрытое",
                 11f, KumarTheme.muted).apply { setPadding(0, dp(12), 0, 0) })
+            val isMember = community.optBoolean("is_member")
+            val pending = community.optBoolean("pending_request")
+            val privateCommunity = !community.optBoolean("public", true)
+            val actionLabel = when {
+                isMember -> "Выйти"
+                pending -> "Заявка отправлена"
+                privateCommunity -> "Подать заявку"
+                else -> "Вступить"
+            }
             AlertDialog.Builder(ctx)
                 .setTitle(community.optString("title", "Сообщество"))
                 .setView(content)
                 .setNegativeButton("Закрыть", null)
-                .setPositiveButton(if (community.optBoolean("is_member")) "Выйти" else "Вступить") { _, _ ->
-                    request(JSONObject().put("action", if (community.optBoolean("is_member")) "community_leave" else "community_join")
-                        .put("id", id)) { _, joinError ->
-                        if (joinError != null) toast(joinError) else refresh()
+                .setPositiveButton(actionLabel) { _, _ ->
+                    if (pending) return@setPositiveButton
+                    request(JSONObject().put("action", if (isMember) "community_leave" else "community_join")
+                        .put("id", id)) { result, joinError ->
+                        if (joinError != null) toast(joinError) else {
+                            toast(when {
+                                isMember -> "Ты вышел из сообщества."
+                                result?.optString("status") == "requested" -> "Заявка отправлена."
+                                else -> "Ты вступил в сообщество."
+                            })
+                            refresh()
+                        }
                     }
                 }
                 .show()
