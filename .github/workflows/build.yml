@@ -30,9 +30,8 @@ jobs:
         run: gradle :app:testDebugUnitTest --no-daemon
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --no-daemon
-      - name: Android lint (report only)
-        run: gradle :app:lintDebug --no-daemon || { cat app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt; exit 1; }
-        continue-on-error: true
+      - name: Android lint
+        run: gradle :app:lintDebug --no-daemon
       - name: Upload lint report
         if: always()
         uses: actions/upload-artifact@v4
@@ -53,7 +52,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/*.apk Jarviss-debug.apk
+          cp app/build/outputs/apk/debug/app-universal-debug.apk Jarviss-debug.apk
           gh release create "build-debug-${{ github.run_number }}" Jarviss-debug.apk --title "Jarviss 1.0 debug build ${{ github.run_number }}" --notes "Debug APK for testing. The signed release is preferred for installation and updates."
 
   signed-release:
@@ -102,8 +101,10 @@ jobs:
       - name: Verify APK signature
         if: steps.signing.outputs.ready == 'true'
         run: |
-          APK="app/build/outputs/apk/release/app-release.apk"
-          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)/apksigner" verify --verbose "$APK"
+          APKSIGNER="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)/apksigner"
+          for APK in app/build/outputs/apk/release/*.apk; do
+            "$APKSIGNER" verify --verbose "$APK"
+          done
       - name: Upload signed release APK
         if: steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
@@ -117,8 +118,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk Jarviss.apk
+          RELEASE_DIR="app/build/outputs/apk/release"
+          cp "$RELEASE_DIR/app-universal-release.apk" Jarviss.apk
+          cp "$RELEASE_DIR/app-arm64-v8a-release.apk" Jarviss-arm64-v8a.apk
+          cp "$RELEASE_DIR/app-armeabi-v7a-release.apk" Jarviss-armeabi-v7a.apk
+          cp "$RELEASE_DIR/app-x86_64-release.apk" Jarviss-x86_64.apk
           # The Android versionCode is 1000 + GITHUB_RUN_NUMBER. Release tags
           # must use that same number so old and new Updater clients compare correctly.
           BUILD_CODE=$((1000 + ${{ github.run_number }}))
-          gh release create "build-signed-${BUILD_CODE}" Jarviss.apk --title "Jarviss 1.0 (build ${BUILD_CODE})" --notes-file .github/release-notes.md --latest
+          gh release create "build-signed-${BUILD_CODE}" Jarviss.apk Jarviss-arm64-v8a.apk Jarviss-armeabi-v7a.apk Jarviss-x86_64.apk --title "Jarviss 1.0 (build ${BUILD_CODE})" --notes-file .github/release-notes.md --latest
