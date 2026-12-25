@@ -71,6 +71,7 @@ object MessengerLocalCache {
         val server = (Brain.prefs(context).getString("url", Brain.DEFAULT_SERVER_URL)
             ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
         val identity = E2ee.accountScope(context)
+        if (identity == "pending") return ""
         val raw = "$server|$identity"
         val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
@@ -78,6 +79,7 @@ object MessengerLocalCache {
 
     fun load(context: Context, accountKey: String, convId: String): JSONArray {
         val out = JSONArray()
+        if (accountKey.isBlank()) return out
         synchronized(lock) {
             val database = db(context).readableDatabase
             database.query(
@@ -94,7 +96,7 @@ object MessengerLocalCache {
     }
 
     fun merge(context: Context, accountKey: String, convId: String, messages: JSONArray) {
-        if (convId.isBlank() || messages.length() == 0) return
+        if (accountKey.isBlank() || convId.isBlank() || messages.length() == 0) return
         synchronized(lock) {
             val database = db(context).writableDatabase
             database.beginTransaction()
@@ -172,6 +174,7 @@ object MessengerLocalCache {
 
     /** Most recent locally cached message ID, used for lightweight background sync. */
     fun latestMessageId(context: Context, accountKey: String, convId: String): String {
+        if (accountKey.isBlank()) return ""
         synchronized(lock) {
             db(context).readableDatabase.query(
                 "messages", arrayOf("message_id"),
@@ -185,6 +188,7 @@ object MessengerLocalCache {
 
     /** Oldest locally cached message ID, used to resume complete-history preloading. */
     fun oldestMessageId(context: Context, accountKey: String, convId: String): String {
+        if (accountKey.isBlank()) return ""
         synchronized(lock) {
             db(context).readableDatabase.query(
                 "messages", arrayOf("message_id"),
@@ -197,6 +201,7 @@ object MessengerLocalCache {
     }
 
     fun isHistoryComplete(context: Context, accountKey: String, convId: String): Boolean {
+        if (accountKey.isBlank()) return false
         synchronized(lock) {
             db(context).readableDatabase.query(
                 "cache_state", arrayOf("history_complete"),
@@ -209,6 +214,7 @@ object MessengerLocalCache {
     }
 
     fun markHistoryComplete(context: Context, accountKey: String, convId: String) {
+        if (accountKey.isBlank()) return
         synchronized(lock) {
             val values = ContentValues().apply {
                 put("account_key", accountKey)
@@ -222,6 +228,7 @@ object MessengerLocalCache {
     }
 
     fun clearAccount(context: Context, accountKey: String) {
+        if (accountKey.isBlank()) return
         synchronized(lock) {
             db(context).writableDatabase.delete("messages", "account_key=?", arrayOf(accountKey))
             db(context).writableDatabase.delete("cache_state", "account_key=?", arrayOf(accountKey))
