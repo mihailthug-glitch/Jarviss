@@ -1,6 +1,5 @@
 package com.kumar.jarvis
 
-import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
@@ -262,12 +261,12 @@ class KumarCommunityView(private val ctx: Context) : FrameLayout(ctx) {
                 privateCommunity -> "Подать заявку"
                 else -> "Вступить"
             }
-            AlertDialog.Builder(ctx)
+            val dialog = GlassDialog.Builder(ctx)
                 .setTitle(community.optString("title", "Сообщество"))
                 .setView(content)
-                .setNegativeButton("Закрыть", null)
-                .setPositiveButton(actionLabel) { _, _ ->
-                    if (pending) return@setPositiveButton
+                .setNegativeButton("Закрыть")
+            if (!pending) {
+                dialog.setPositiveButton(actionLabel) { _, _ ->
                     request(JSONObject().put("action", if (isMember) "community_leave" else "community_join")
                         .put("id", id)) { result, joinError ->
                         if (joinError != null) toast(joinError) else {
@@ -280,15 +279,31 @@ class KumarCommunityView(private val ctx: Context) : FrameLayout(ctx) {
                         }
                     }
                 }
-                .show()
+            }
+            dialog.show()
         }
     }
 
     private fun showCreateDialog() {
-        val title = EditText(ctx).apply { hint = "Название сообщества"; setTextColor(KumarTheme.text); setHintTextColor(KumarTheme.muted) }
-        val slug = EditText(ctx).apply { hint = "Адрес (например, gamers_club)"; setTextColor(KumarTheme.text); setHintTextColor(KumarTheme.muted); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS }
-        val description = EditText(ctx).apply { hint = "Описание"; setTextColor(KumarTheme.text); setHintTextColor(KumarTheme.muted); minLines = 2; gravity = Gravity.TOP }
-        val open = Switch(ctx).apply { text = "Публичное сообщество"; isChecked = true; setTextColor(KumarTheme.text) }
+        val title = EditText(ctx).apply { hint = "Название сообщества"; Glass.styleField(this) }
+        val slug = EditText(ctx).apply {
+            hint = "Адрес (например, gamers_club)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            Glass.styleField(this)
+        }
+        val description = EditText(ctx).apply {
+            hint = "Описание"
+            minLines = 2
+            maxLines = 4
+            gravity = Gravity.TOP
+            Glass.styleField(this)
+        }
+        val open = Switch(ctx).apply {
+            text = "Публичное сообщество"
+            isChecked = true
+            setTextColor(KumarTheme.text)
+            Glass.styleSwitch(this)
+        }
         val form = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(6), dp(20), dp(4))
@@ -297,34 +312,45 @@ class KumarCommunityView(private val ctx: Context) : FrameLayout(ctx) {
             addView(description, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             addView(open, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
-        AlertDialog.Builder(ctx).setTitle("Новое сообщество")
-            .setView(form)
-            .setNegativeButton("Отмена", null)
-            .setPositiveButton("Создать", null)
-            .create().also { dialog ->
-                dialog.setOnShowListener {
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                        val name = title.text.toString().trim()
-                        if (name.length < 2) { title.error = "Минимум 2 символа"; return@setOnClickListener }
-                        request(JSONObject().put("action", "community_create")
-                            .put("title", name)
-                            .put("slug", slug.text.toString().trim())
-                            .put("description", description.text.toString().trim())
-                            .put("public", open.isChecked)) { _, error ->
-                            if (error != null) toast(error) else {
-                                dialog.dismiss()
-                                section = "mine"
-                                refresh()
-                            }
-                        }
+        GlassDialog.Builder(ctx).setTitle("Новое сообщество").setView(form)
+            .setNegativeButton("Отмена")
+            .setPositiveButtonStayOpen("Создать") { dialog, _ ->
+                val name = title.text.toString().trim()
+                if (name.length < 2) {
+                    title.error = "Минимум 2 символа"
+                    return@setPositiveButtonStayOpen
+                }
+                val slugValue = slug.text.toString().trim().lowercase()
+                if (slugValue.isNotBlank() && !Regex("^[a-z0-9_]{3,30}$").matches(slugValue)) {
+                    slug.error = "3–30 символов: латиница, цифры и _"
+                    return@setPositiveButtonStayOpen
+                }
+                title.isEnabled = false
+                slug.isEnabled = false
+                description.isEnabled = false
+                open.isEnabled = false
+                request(JSONObject().put("action", "community_create")
+                    .put("title", name)
+                    .put("slug", slugValue)
+                    .put("description", description.text.toString().trim())
+                    .put("public", open.isChecked)) { _, error ->
+                    if (error != null) {
+                        title.isEnabled = true
+                        slug.isEnabled = true
+                        description.isEnabled = true
+                        open.isEnabled = true
+                        toast(error)
+                    } else {
+                        dialog.dismiss()
+                        section = "mine"
+                        refresh()
                     }
                 }
-                dialog.show()
-            }
+            }.show()
     }
 
     private fun toast(message: String) {
-        android.widget.Toast.makeText(ctx, message, android.widget.Toast.LENGTH_LONG).show()
+        GlassToast.show(ctx, message, long = message.length > 40)
     }
 
     private fun request(body: JSONObject, done: (JSONObject?, String?) -> Unit) {
