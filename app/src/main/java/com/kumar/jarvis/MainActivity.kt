@@ -293,7 +293,7 @@ class MainActivity : Activity() {
             if (info == null) return
             updateInfo = info
             updateTitle.text = "🆕 Доступна новая версия: build ${info.build}"
-            updateNotes.text = "У тебя build ${Updater.currentBuild(this)}." + (if (info.notes.isNotBlank()) "\n" + info.notes.lines().take(4).joinToString("\n") else "")
+            updateNotes.text = "У тебя build ${Updater.currentBuild(this)}." + (if (info.notes.isNotBlank()) "\n" + info.notes.lines().take(12).joinToString("\n") else "")
             updateBox.visibility = View.VISIBLE
         }
         // One pop-up per new build, on whichever tab the user is on (the banner above lives only on the AI tab).
@@ -314,7 +314,7 @@ class MainActivity : Activity() {
             promptedBuild = info.build
             val notes = info.notes.lines().map { it.trim() }
                 .filter { it.isNotBlank() && !it.equals("Signed release APK", ignoreCase = true) }
-                .take(4).joinToString("\n")
+                .take(12).joinToString("\n")
             GlassDialog.Builder(this)
                 .setTitle("🆕 Вышла новая версия Kumar")
                 .setMessage("Сборка ${info.build}, у тебя ${Updater.currentBuild(this)}." +
