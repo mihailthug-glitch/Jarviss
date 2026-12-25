@@ -209,19 +209,23 @@ class KumarCallScreen(
         }
         primaryRow.addView(micButton, weightLp())
         primaryRow.addView(cameraButton, weightLp())
-        primaryRow.addView(control("⇄\nПОВОРОТ", "Сменить камеру", false, onSwitchCamera), weightLp())
-        primaryRow.addView(control("＋\nДОБАВИТЬ", "Добавить участника", false, onAddParticipant), weightLp())
-        audioButton = control("◖))\nЗВУК", "Маршрут звука", false) {
-            audioButton.text = "◖))\n" + onAudioRoute()
+        primaryRow.addView(control("⇄\nПоворот", "Сменить камеру", false, onSwitchCamera), weightLp())
+        primaryRow.addView(control("＋\nДобавить", "Добавить участника", false, onAddParticipant), weightLp())
+        audioButton = control("◖))\nЗвук", "Нажми, чтобы переключить динамик, разговорный динамик или Bluetooth", false) {
+            val route = onAudioRoute()
+            audioButton.text = "◖))\n" + route
+            audioButton.contentDescription = "Звук: $route. Нажми, чтобы переключить."
         }
         secondaryRow.addView(audioButton, weightLp())
-        qualityButton = control("HD\nБАЛАНС", "Качество видео", false) {
-            qualityButton.text = "HD\n" + onVideoQuality()
+        qualityButton = control("HD\nКачество", "Нажми, чтобы изменить качество видео", false) {
+            val quality = onVideoQuality()
+            qualityButton.text = "HD\n" + quality
+            qualityButton.contentDescription = "Качество видео: $quality."
         }
         secondaryRow.addView(qualityButton, weightLp())
-        adaptiveButton = control("AUTO\nСЕТЬ ВКЛ", "Автоадаптация качества", false) {
+        adaptiveButton = control("AUTO\nСеть: вкл", "Автоадаптация качества", false) {
             val enabled = onAdaptiveVideo()
-            adaptiveButton.text = if (enabled) "AUTO\nСЕТЬ ВКЛ" else "AUTO\nСЕТЬ ВЫКЛ"
+            adaptiveButton.text = if (enabled) "AUTO\nСеть: вкл" else "AUTO\nСеть: выкл"
             adaptiveButton.background = shape(if (enabled) glass else KumarTheme.card, dp(14), red)
         }
         secondaryRow.addView(adaptiveButton, weightLp())
@@ -238,7 +242,7 @@ class KumarCallScreen(
             gravity = Gravity.CENTER
         }
         val more = TextView(context).apply {
-            text = "⌃  УПРАВЛЕНИЕ"
+            text = "⌃  Показать кнопки"
             textSize = 12f
             setTextColor(textColor)
             gravity = Gravity.CENTER
@@ -247,7 +251,7 @@ class KumarCallScreen(
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
         val hang = TextView(context).apply {
-            text = "✕  ЗАВЕРШИТЬ"
+            text = "✕  Завершить звонок"
             textSize = 13f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -264,13 +268,13 @@ class KumarCallScreen(
         val hideControls = Runnable {
             controlsExpanded = false
             controlsPanel.visibility = View.GONE
-            more.text = "⌃  УПРАВЛЕНИЕ"
+            more.text = "⌃  Показать кнопки"
         }
         fun toggleControls() {
             controlsExpanded = !controlsExpanded
             timerHandler.removeCallbacks(hideControls)
             controlsPanel.visibility = if (controlsExpanded) View.VISIBLE else View.GONE
-            more.text = if (controlsExpanded) "⌄  СКРЫТЬ КНОПКИ" else "⌃  УПРАВЛЕНИЕ"
+            more.text = if (controlsExpanded) "⌄  Скрыть кнопки" else "⌃  Показать кнопки"
             if (controlsExpanded) timerHandler.postDelayed(hideControls, 5000L)
         }
         more.setOnClickListener { toggleControls() }
@@ -358,8 +362,8 @@ class KumarCallScreen(
         localRenderer.clipToOutline = true
     }
 
-    private fun micText(on: Boolean) = if (on) "🎙\nМИК" else "🔇\nМИК ВЫКЛ"
-    private fun cameraText(on: Boolean) = if (on) "▣\nКАМЕРА" else "▣\nКАМ ВЫКЛ"
+    private fun micText(on: Boolean) = if (on) "🎙\nМикрофон" else "🔇\nМикрофон выкл."
+    private fun cameraText(on: Boolean) = if (on) "▣\nКамера" else "▣\nКамера выкл."
 
     fun setMicrophoneEnabled(enabled: Boolean) {
         micOn = enabled
