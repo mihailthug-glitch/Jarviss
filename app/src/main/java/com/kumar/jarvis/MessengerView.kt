@@ -157,6 +157,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val decrypted = HashMap<String, JSONObject?>()
     private val decrypting = mutableSetOf<String>()
     private var decryptRenderPending = false
+    private var olderMessagesLoading = false
+    private var olderMessagesHasMore = false
     private var myKeyPublished = false
     private var keyBootstrapPending = false
     private var keyPublishInFlight = false
@@ -2321,6 +2323,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         lastMessageRenderSignature = ""
         lastMessageRenderConversation = ""
         lastMarkedReadId = ""
+        olderMessagesLoading = false
+        olderMessagesHasMore = false
         // Paint the locally stored conversation before any network request starts.
         messages = MessengerLocalCache.load(ctx, MessengerLocalCache.accountKey(ctx), activeConvId.orEmpty())
         build()
@@ -2393,7 +2397,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         root.addView(pinnedBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             leftMargin = dp(10); rightMargin = dp(10); topMargin = dp(8)
         })
-        val scroll = ScrollView(ctx).apply { isFillViewport = true; addView(host) }
+        val scroll = ScrollView(ctx).apply {
+            isFillViewport = true
+            addView(host)
+            setOnScrollChangeListener { _, scrollY, _, _, _ ->
+                if (scrollY <= dp(72)) loadOlderMessages()
+            }
+        }
         messagesScroll = scroll
         root.addView(KumarPull.wrap(scroll) { done -> loadMessages(silent = true, onLoaded = done) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -3488,18 +3498,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             chatPreloadRunning = false
                             return@post
                         }
-                        val cursor = MessengerLocalCache.oldestMessageId(ctx, accountKey, cid)
-                            .ifBlank { page.optJSONObject(0)?.optString("id").orEmpty() }
-                        if (!MessengerLocalCache.isHistoryComplete(ctx, accountKey, cid) && cursor.isNotBlank()) {
-                            preloadOlderConversationPage(cid, cursor, accountKey) {
-                                chatPreloadInFlight.remove(cid)
-                                handler.postDelayed({ nextConversation() }, 350L)
-                            }
-                        } else {
-                            if (page.length() == 0) MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
-                            chatPreloadInFlight.remove(cid)
-                            handler.postDelayed({ nextConversation() }, 350L)
+                        // Cache only the newest page during background warmup.
+                        // Older pages are fetched when the user actually scrolls upward.
+                        if (page.length() == 0 || data?.optBoolean("has_more") != true) {
+                            MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
                         }
+                        chatPreloadInFlight.remove(cid)
+                        handler.postDelayed({ nextConversation() }, 350L)
                     }
                 }
             }
@@ -3599,6 +3604,40 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         fetchPage(beforeId)
     }
 
+    /** Load one older page only when the user reaches the top of the chat. */
+    private fun loadOlderMessages() {
+        val cid = activeConvId ?: return
+        if (!olderMessagesHasMore || olderMessagesLoading || messages.length() == 0) return
+        val beforeId = messages.optJSONObject(0)?.optString("id").orEmpty()
+        if (beforeId.isBlank()) return
+        val scroll = messagesScroll ?: return
+        val host = messagesHost ?: return
+        olderMessagesLoading = true
+        val previousHeight = host.height
+        val previousScrollY = scroll.scrollY
+        apiRequest(JSONObject().put("view", true).put("section", "messages")
+            .put("conv_id", cid).put("before_id", beforeId).put("limit", 60)) { data, error ->
+            olderMessagesLoading = false
+            if (cid != activeConvId || error != null) return@apiRequest
+            val page = data?.optJSONArray("messages") ?: JSONArray()
+            val nextCursor = page.optJSONObject(0)?.optString("id").orEmpty()
+            if (page.length() == 0 || nextCursor.isBlank() || nextCursor == beforeId) {
+                olderMessagesHasMore = false
+                MessengerLocalCache.markHistoryComplete(ctx, MessengerLocalCache.accountKey(ctx), cid)
+                return@apiRequest
+            }
+            olderMessagesHasMore = data?.optBoolean("has_more") == true
+            messages = mergeMessageArrays(page, messages)
+            io.execute { MessengerLocalCache.merge(ctx, MessengerLocalCache.accountKey(ctx), cid, page) }
+            lastMessageRenderSignature = ""
+            renderMessages()
+            scroll.post {
+                val delta = (host.height - previousHeight).coerceAtLeast(0)
+                scroll.scrollTo(0, previousScrollY + delta)
+            }
+        }
+    }
+
     private fun loadMessages(silent: Boolean, incremental: Boolean = false, onLoaded: (() -> Unit)? = null) {
         val cid = activeConvId ?: return
         val request = JSONObject().put("view", true).put("section", "messages").put("conv_id", cid).put("limit", 60)
@@ -3633,11 +3672,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             io.execute { MessengerLocalCache.merge(ctx, MessengerLocalCache.accountKey(ctx), cid, next) }
             if (changed || !silent) renderMessages()
             if (!incremental) {
-                val hasMore = data?.optBoolean("has_more") == true
-                val firstServerId = next.optJSONObject(0)?.optString("id").orEmpty()
-                if (hasMore && !MessengerLocalCache.isHistoryComplete(ctx, MessengerLocalCache.accountKey(ctx), cid)) {
-                    backfillConversationHistory(cid, firstServerId)
-                } else if (!hasMore) {
+                olderMessagesHasMore = data?.optBoolean("has_more") == true
+                if (!olderMessagesHasMore) {
                     MessengerLocalCache.markHistoryComplete(ctx, MessengerLocalCache.accountKey(ctx), cid)
                 }
             }
