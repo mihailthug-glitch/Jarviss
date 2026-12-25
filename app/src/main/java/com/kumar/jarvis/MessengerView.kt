@@ -174,6 +174,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var recordingHint: TextView? = null
     private var recordingCancelButton: TextView? = null
     private var recordingSendButton: TextView? = null
+    private var recordingPauseButton: TextView? = null
     private var recordingFlipButton: TextView? = null
     private var recordingActionButton: View? = null
     private var recordingLongPressTriggered = false
@@ -347,24 +348,31 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private var actionButton: ImageView? = null
 
-    /** One smart button: microphone while the field is empty, send when there is text, stop while recording. */
+    /** One smart button: microphone while empty, send with text, animated microphone while recording. */
     private fun refreshActionButton() {
         val b = actionButton ?: return
         val hasText = chatInput?.text?.toString()?.isNotBlank() == true
         val recording = recorder != null || circleCam != null
         setActionIcon(when {
-            recording -> R.drawable.ic_stop
+            recording -> R.drawable.ic_mic
             hasText -> R.drawable.ic_send
             videoCaptureMode -> R.drawable.ic_video
             else -> R.drawable.ic_mic
         })
-        setRecordingPulse(recording)
+        setRecordingPulse(recording && !recordingPaused && circleCam?.paused != true)
         val filled = recording || hasText || videoCaptureMode
         b.setColorFilter(if (filled) pal.onAccent else pal.muted)
-        b.background = if (filled) round(if (recording) KumarTheme.accent else pal.accent, 24) else null
+        b.background = if (filled) GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.rgb(255, 67, 82), Color.rgb(166, 8, 34))
+        ).apply {
+            cornerRadius = dp(30).toFloat()
+            setStroke(dp(1), Color.argb(190, 255, 111, 124))
+        } else null
+        b.elevation = if (recording) dp(8).toFloat() else dp(2).toFloat()
         b.setPadding(dp(11), dp(11), dp(11), dp(11))
         b.contentDescription = when {
-            recording -> "Запись идёт. Отпусти, чтобы отправить, или смахни влево, чтобы удалить"
+            recording -> "Запись идёт. Вверх — закрепить, влево — удалить"
             hasText -> "Отправить сообщение"
             else -> if (videoCaptureMode) "Нажми для режима голоса; удерживай для видеокружка" else "Нажми для режима видео; удерживай для голосового сообщения"
         }
@@ -2434,13 +2442,19 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val recordPanel = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(13), dp(7), dp(13), dp(7))
-            background = round(pal.glass, 16, pal.hair)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.rgb(35, 13, 20), Color.rgb(15, 13, 19), Color.rgb(20, 12, 17))
+            ).apply {
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.argb(105, 255, 46, 68))
+            }
             visibility = View.GONE
         }
         val recordInfo = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val recordTitle = tv("Запись голосового", 11.5f, pal.accent, true)
-        val recordHint = tv("Вверх: закрепить · влево: отмена", 9.5f, pal.muted)
+        val recordTitle = tv("●  00:00", 14f, Color.rgb(255, 70, 86), true)
+        val recordHint = tv("Вверх — закрепить · влево — удалить", 9.5f, pal.muted)
         recordingCaption = recordTitle
         recordingHint = recordHint
         recordInfo.addView(recordTitle)
@@ -2482,12 +2496,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         recordingCancelButton = cancel
         recordPanel.addView(cancel, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(5) })
         cancel.visibility = View.GONE
-        val finish = recordControl("✓", "Завершить и отправить запись", Color.rgb(35, 145, 95)) {
-            finishLockedRecording()
+        val finish = recordControl("✓", "Завершить и отправить запись", Color.rgb(220, 30, 56)) {
+            if (videoCaptureMode) finishLockedRecording()
+            else activeConvId?.let { stopRecording(recordingActionButton ?: actionButton ?: View(ctx), true, it) }
         }
         recordingSendButton = finish
         recordPanel.addView(finish, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(5) })
         finish.visibility = View.GONE
+        val pause = recordControl("Ⅱ", "Приостановить запись", Color.rgb(47, 37, 47)) {
+            if (videoCaptureMode) {
+                circleCam?.let { cam ->
+                    if (!circleReviewMode || !cam.paused) circleOverlay?.setPaused(cam.togglePause())
+                }
+            } else toggleVoiceRecordingPause()
+        }
+        recordingPauseButton = pause
+        recordPanel.addView(pause, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(5) })
+        pause.visibility = View.GONE
 
         recordingPanel = recordPanel
         root.addView(recordPanel, LinearLayout.LayoutParams(-1, -2).apply {
@@ -2571,8 +2596,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     val dy = event.rawY - recordingStartY
                     if (!recordingLocked && dy <= -dp(72) && kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
                         recordingLocked = true
-                        recordingCaption?.text = "Запись закреплена"
-                        recordingHint?.text = "Можешь отпустить палец · ✓ отправить · × отменить"
+                        recordingHint?.text = "Запись закреплена · отправить или удалить"
                         recordingSendButton?.visibility = View.VISIBLE
                         circleOverlay?.setLocked(true)
                     } else if (!recordingLocked && dx <= -dp(88)) {
@@ -2616,7 +2640,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 else -> true
             }
         }
-        composer.addView(action, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
+        composer.addView(action, LinearLayout.LayoutParams(dp(54), dp(54)).apply { leftMargin = dp(8) })
         refreshActionButton()
         root.addView(composer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(8)
@@ -3151,6 +3175,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val renderConversation = activeConvId.orEmpty()
         val signature = buildString {
             append(renderConversation).append('|').append(messages.length())
+            append("|voice:").append(playingVoiceId.orEmpty())
             for (i in 0 until messages.length()) {
                 val raw = messages.optJSONObject(i) ?: continue
                 val msg = resolve(raw)
@@ -5876,16 +5901,43 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var recorder: MediaRecorder? = null
     private var recordFile: java.io.File? = null
     private var recordStartedAt = 0L
+    private var recordingElapsedMs = 0L
+    private var recordingPaused = false
+    private var recordingReviewMode = false
+    private var circleReviewMode = false
     private val recordingMeterTask = object : Runnable {
         override fun run() {
             val active = recorder ?: return
-            val level = runCatching { active.maxAmplitude.toFloat() / 32767f }.getOrDefault(0f)
-            recordingWaveform?.setAmplitude(level)
-            if (!recordingCancelled) {
-                val elapsed = ((System.currentTimeMillis() - recordStartedAt) / 1000L).coerceAtLeast(0L)
-                recordingCaption?.text = "Запись  %02d:%02d".format(elapsed / 60L, elapsed % 60L)
+            val elapsed = recordingElapsedMs + if (recordingPaused) 0L else
+                (android.os.SystemClock.elapsedRealtime() - recordStartedAt).coerceAtLeast(0L)
+            recordingCaption?.text = "●  %02d:%02d".format(elapsed / 60_000L, (elapsed / 1000L) % 60L)
+            if (!recordingPaused) {
+                val level = runCatching { active.maxAmplitude.toFloat() / 32767f }.getOrDefault(0f)
+                recordingWaveform?.setAmplitude(level)
+                if (elapsed >= 60_000L) {
+                    try {
+                        active.pause()
+                        recordingElapsedMs = 60_000L
+                        recordingPaused = true
+                        recordingReviewMode = true
+                        recordingLocked = true
+                        recordingGestureActive = false
+                        recordingCaption?.text = "●  01:00"
+                        recordingHint?.text = "Лимит записи · отправить или удалить"
+                        recordingPauseButton?.visibility = View.GONE
+                        recordingSendButton?.visibility = View.VISIBLE
+                        recordingCancelButton?.visibility = View.VISIBLE
+                        recordingWaveform?.setAmplitude(0f)
+                        refreshActionButton()
+                        toast("Запись приостановлена. Отправь её или удали.")
+                    } catch (_: RuntimeException) {
+                        activeConvId?.let { stopRecording(recordingActionButton ?: actionButton ?: View(ctx), false, it) }
+                        toast("Не удалось приостановить запись по лимиту.")
+                        return
+                    }
+                }
             }
-            handler.postDelayed(this, 90L)
+            if (!recordingPaused) handler.postDelayed(this, 90L)
         }
     }
     private val voicePlaybackTicker = object : Runnable {
@@ -6128,13 +6180,32 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     handler.removeCallbacks(voicePlaybackTicker)
                     renderMessages()
                 }
+                setOnErrorListener { player, _, _ ->
+                    playingVoiceId = null
+                    voiceWaveform?.setProgress(0f)
+                    voiceWaveform = null
+                    player.release()
+                    voicePlayer = null
+                    handler.removeCallbacks(voicePlaybackTicker)
+                    renderMessages()
+                    toast("Не удалось воспроизвести голосовое.")
+                    true
+                }
                 prepare()
                 start()
             }
             playingVoiceId = id
             renderMessages()
             handler.post(voicePlaybackTicker)
-        } catch (_: Exception) { toast("Не удалось воспроизвести голосовое.") }
+        } catch (_: Exception) {
+            voicePlayer?.let { runCatching { it.release() } }
+            voicePlayer = null
+            playingVoiceId = null
+            voiceWaveform = null
+            handler.removeCallbacks(voicePlaybackTicker)
+            renderMessages()
+            toast("Не удалось воспроизвести голосовое.")
+        }
     }
 
     private fun pickImage() {
@@ -6300,7 +6371,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         } catch (_: Exception) { toast("Не удалось открыть видео.") }
     }
 
-    /** A voice note starts on press and is finalized on release. */
+    /** A voice note starts on press; release sends unless recording has been locked or paused. */
     @Suppress("DEPRECATION")
     private fun startVoiceRecording(button: View): Boolean {
         val cid = activeConvId ?: return false
@@ -6319,28 +6390,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioEncodingBitRate(32000)
                 setAudioSamplingRate(24000)
-                setMaxDuration(60_000)
                 setOutputFile(file.absolutePath)
-                setOnInfoListener { _, what, _ ->
-                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) handler.post {
-                        if (recorder != null) stopRecording(button, true, cid)
-                        recordingGestureActive = false
-                    }
-                }
                 prepare()
                 start()
             }
             recordFile = file
-            recordStartedAt = System.currentTimeMillis()
+            recordStartedAt = android.os.SystemClock.elapsedRealtime()
+            recordingElapsedMs = 0L
+            recordingPaused = false
+            recordingReviewMode = false
             recordingCancelled = false
             recordingPanel?.visibility = View.VISIBLE
             animateRecordPanelIn()
             recordingLocked = false
             recordingCancelButton?.visibility = View.VISIBLE
             recordingSendButton?.visibility = View.GONE
+            recordingPauseButton?.visibility = View.VISIBLE
+            recordingPauseButton?.text = "Ⅱ"
             recordingFlipButton?.visibility = View.GONE
-            recordingHint?.text = "Вверх: закрепить · влево: отмена"
-            recordingCaption?.text = "Запись  00:00"
+            recordingHint?.text = "Вверх — закрепить · влево — удалить"
+            recordingCaption?.text = "●  00:00"
             recordingWaveform?.setAmplitude(0f)
             chatInput?.isEnabled = false
             handler.removeCallbacks(recordingMeterTask)
@@ -6348,14 +6417,50 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             refreshActionButton()
             true
         } catch (_: Exception) {
+            handler.removeCallbacks(recordingMeterTask)
             recorder?.release()
             recorder = null
             recordFile?.delete()
             recordFile = null
             recordingPanel?.visibility = View.GONE
+            recordingPauseButton?.visibility = View.GONE
             chatInput?.isEnabled = true
             toast("Не удалось начать запись.")
             false
+        }
+    }
+
+    private fun toggleVoiceRecordingPause() {
+        val active = recorder ?: return
+        try {
+            if (recordingPaused) {
+                if (recordingReviewMode) return
+                active.resume()
+                recordingPaused = false
+                recordStartedAt = android.os.SystemClock.elapsedRealtime()
+                recordingPauseButton?.text = "Ⅱ"
+                recordingPauseButton?.contentDescription = "Приостановить запись"
+                recordingHint?.text = if (recordingLocked) "Запись закреплена · можно отправить или удалить"
+                    else "Вверх — закрепить · влево — удалить"
+                handler.removeCallbacks(recordingMeterTask)
+                handler.post(recordingMeterTask)
+                refreshActionButton()
+            } else {
+                recordingElapsedMs += (android.os.SystemClock.elapsedRealtime() - recordStartedAt).coerceAtLeast(0L)
+                active.pause()
+                recordingPaused = true
+                recordingLocked = true
+                recordingPauseButton?.text = "▶"
+                recordingPauseButton?.contentDescription = "Продолжить запись"
+                recordingSendButton?.visibility = View.VISIBLE
+                recordingHint?.text = "На паузе · отправить или удалить"
+                recordingWaveform?.setAmplitude(0f)
+                handler.removeCallbacks(recordingMeterTask)
+                recordingMeterTask.run()
+                refreshActionButton()
+            }
+        } catch (_: RuntimeException) {
+            toast("Не удалось изменить состояние записи.")
         }
     }
 
@@ -6367,7 +6472,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             circleTickAt = now
             circleOverlay?.setTime(circleElapsed, 15_000L)
             if (circleElapsed >= 15_000L) {
-                finishVideoCircleRecording(true, videoPendingCid)
+                if (!cam.paused) {
+                    circleOverlay?.setPaused(cam.togglePause())
+                }
+                circleReviewMode = true
+                recordingLocked = true
+                circleOverlay?.setReview(true)
+                refreshActionButton()
+                toast("Кружок приостановлен. Отправь его или удали.")
                 return
             }
             handler.postDelayed(this, 50L)
@@ -6392,6 +6504,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         videoStartedAt = System.currentTimeMillis()
         circleSeconds = 0
         recordingLocked = false
+        circleReviewMode = false
         circleElapsed = 0L
         chatInput?.isEnabled = false
 
@@ -6423,9 +6536,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             onFlash = {
                 val on = cam.toggleTorch()
                 circleOverlay?.setFlash(on)
-                circleOverlay?.setBackgroundColor(if (on && cam.front) Color.argb(245, 255, 244, 225) else Color.argb(225, 14, 18, 26))
+                circleOverlay?.setBackgroundColor(if (on && cam.front) Color.argb(245, 255, 244, 225) else Color.argb(238, 15, 8, 14))
             },
-            onPause = { circleOverlay?.setPaused(cam.togglePause()) },
+            onPause = {
+                circleOverlay?.setPaused(cam.togglePause())
+                refreshActionButton()
+            },
             onCancel = { cancelActiveRecording() },
             onSend = {
                 recordingLocked = false
@@ -6449,10 +6565,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         recordingWaveform?.visibility = View.VISIBLE
         recordingCancelButton?.visibility = View.GONE
         recordingSendButton?.visibility = View.GONE
+        recordingPauseButton?.visibility = View.GONE
         recordingFlipButton?.visibility = View.GONE
         recordingLocked = false
-        recordingCaption?.text = "Запись голосового"
-        recordingHint?.text = "Вверх: закрепить · влево: отмена"
+        circleReviewMode = false
+        recordingCaption?.text = "●  00:00"
+        recordingHint?.text = "Вверх — закрепить · влево — удалить"
         chatInput?.isEnabled = true
         refreshActionButton()
     }
@@ -6461,7 +6579,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val cam = circleCam ?: return
         cam.flip()
         circleOverlay?.setPaused(false)
-        circleOverlay?.setBackgroundColor(Color.argb(225, 14, 18, 26))
+        circleOverlay?.setBackgroundColor(Color.argb(238, 15, 8, 14))
     }
 
     private fun abortCircle(message: String) {
@@ -6572,7 +6690,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         handler.removeCallbacks(recordingMeterTask)
         val r = recorder ?: return
         recorder = null
-        val seconds = ((System.currentTimeMillis() - recordStartedAt) / 1000).toInt()
+        val elapsed = recordingElapsedMs + if (recordingPaused) 0L else
+            (android.os.SystemClock.elapsedRealtime() - recordStartedAt).coerceAtLeast(0L)
+        val seconds = (elapsed / 1000L).toInt()
         var ok = true
         try { r.stop() } catch (_: Exception) { ok = false }
         r.release()
@@ -6580,10 +6700,14 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         recordingWaveform?.setAmplitude(0f)
         recordingCancelButton?.visibility = View.GONE
         recordingSendButton?.visibility = View.GONE
+        recordingPauseButton?.visibility = View.GONE
         recordingFlipButton?.visibility = View.GONE
         recordingLocked = false
-        recordingCaption?.text = "Запись голосового"
-        recordingHint?.text = "Вверх: закрепить · влево: отмена"
+        recordingPaused = false
+        recordingReviewMode = false
+        recordingElapsedMs = 0L
+        recordingCaption?.text = "●  00:00"
+        recordingHint?.text = "Вверх — закрепить · влево — удалить"
         chatInput?.isEnabled = true
         refreshActionButton()
         val file = recordFile

@@ -61,8 +61,18 @@ class KumarCircleRecorderView(
         maxLines = 1
     }
     private val pauseButton = icon(R.drawable.ic_rec_pause, "Пауза") { onPause() }
+    private val cancelButton = TextView(ctx).apply {
+        text = "×"
+        textSize = 28f
+        gravity = Gravity.CENTER
+        setTextColor(Color.rgb(255, 71, 88))
+        contentDescription = "Удалить запись"
+        background = pill(Color.argb(170, 28, 18, 26))
+        setOnClickListener { onCancel() }
+    }
     private val flashButton = icon(R.drawable.ic_rec_flash_off, "Вспышка") { onFlash() }
     private var locked = false
+    private var review = false
 
     private val circleArea = object : FrameLayout(ctx) {
         // Круг всегда вписывается в свободное место: клавиатура не заставит его залезть на кнопки.
@@ -79,7 +89,7 @@ class KumarCircleRecorderView(
     }
 
     init {
-        setBackgroundColor(Color.argb(225, 14, 18, 26))
+        setBackgroundColor(Color.argb(238, 15, 8, 14))
         isClickable = true
 
         val circle = FrameLayout(ctx).apply {
@@ -94,12 +104,12 @@ class KumarCircleRecorderView(
         circleArea.addView(ring, LayoutParams(0, 0, Gravity.CENTER))
 
         val tools = LinearLayout(ctx).apply {
-            background = pill(Color.argb(150, 45, 50, 64))
+            background = pill(Color.argb(175, 48, 20, 31))
             setPadding(dp(4), 0, dp(4), 0)
             addView(icon(R.drawable.ic_rec_flip, "Сменить камеру") { onFlip() }, LinearLayout.LayoutParams(dp(48), dp(48)))
             addView(flashButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
-        pauseButton.background = pill(Color.argb(150, 45, 50, 64))
+        pauseButton.background = pill(Color.argb(175, 48, 20, 31))
         val middle = FrameLayout(ctx).apply {
             addView(tools, LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL))
             addView(pauseButton, LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = dp(8) })
@@ -108,7 +118,7 @@ class KumarCircleRecorderView(
         val dot = View(ctx).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(235, 86, 80)) } }
         val bar = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = pill(Color.argb(200, 40, 46, 60))
+            background = pill(Color.argb(210, 37, 17, 26))
             setPadding(dp(16), 0, dp(8), 0)
             addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)))
             addView(timer, LinearLayout.LayoutParams(dp(76), -2).apply { leftMargin = dp(10) })
@@ -120,6 +130,7 @@ class KumarCircleRecorderView(
         }
         val bottom = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
+            addView(cancelButton, LinearLayout.LayoutParams(dp(52), dp(52)).apply { rightMargin = dp(8) })
             addView(bar, LinearLayout.LayoutParams(0, dp(48), 1f))
             addView(send, LinearLayout.LayoutParams(dp(60), dp(60)).apply { leftMargin = dp(8) })
         }
@@ -157,14 +168,23 @@ class KumarCircleRecorderView(
     /** Пока палец держат, показываем подсказку жестов, после закрепления появляется «Отмена». */
     fun setLocked(value: Boolean) {
         locked = value
-        hint.text = if (value) "Отмена" else "‹ отмена · ↑ замок"
+        hint.text = when {
+            review -> "Отправить или удалить"
+            value -> "Отмена"
+            else -> "‹ удалить · ↑ замок"
+        }
         hint.setTextColor(if (value) Color.rgb(110, 180, 240) else Color.argb(170, 255, 255, 255))
         hint.setOnClickListener(if (value) OnClickListener { onCancel() } else null)
-        pauseButton.visibility = if (value) View.VISIBLE else View.INVISIBLE
+        pauseButton.visibility = if (value && !review) View.VISIBLE else View.INVISIBLE
     }
 
     fun showCancelHint() {
         if (!locked) hint.text = "Отпусти, чтобы удалить"
+    }
+
+    fun setReview(value: Boolean) {
+        review = value
+        setLocked(locked)
     }
 
     fun setTime(ms: Long, maxMs: Long) {

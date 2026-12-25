@@ -178,7 +178,7 @@ class KumarCircleCamera(
     }
 
     private fun finishAll() {
-        val result = if (sendOnStop) segments.toList() else emptyList()
+        val result = segments.toList()
         segments.clear()
         onDone(result, sendOnStop)
     }

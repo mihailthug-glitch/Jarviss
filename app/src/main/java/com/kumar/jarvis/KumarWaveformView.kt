@@ -7,6 +7,7 @@ import android.graphics.RectF
 import android.view.View
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.abs
 
 /** Lightweight animated waveform used by in-progress and sent voice notes. */
 class KumarWaveformView(context: Context) : View(context) {
@@ -18,6 +19,7 @@ class KumarWaveformView(context: Context) : View(context) {
     }
     private var amplitude = 0f
     private var progress = 0f
+    private var livePhase = 0f
     private var accent = KumarTheme.accent
     private var secondary = KumarTheme.muted
 
@@ -29,6 +31,7 @@ class KumarWaveformView(context: Context) : View(context) {
 
     fun setAmplitude(value: Float) {
         amplitude = value.coerceIn(0f, 1f)
+        livePhase += 0.72f
         invalidate()
     }
 
@@ -45,7 +48,9 @@ class KumarWaveformView(context: Context) : View(context) {
         val center = height / 2f
         val maxHeight = height * 0.88f
         heights.forEachIndexed { index, base ->
-            val live = if (amplitude > 0f) amplitude * (0.25f + (index % 7) * 0.06f) else 0f
+            val live = if (amplitude > 0f) {
+                amplitude * (0.12f + abs(sin(livePhase + index * 0.71f)) * 0.62f)
+            } else 0f
             val h = (maxHeight * (base * 0.72f + live)).coerceAtMost(maxHeight).coerceAtLeast(3f * density)
             val left = index * (barWidth + gap)
             paint.color = if (index.toFloat() / heights.size <= progress) accent else secondary
