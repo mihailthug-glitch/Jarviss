@@ -582,7 +582,8 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                             GlassToast.show(ctx, "Публикация удалена")
                             refresh()
                         } else {
-                            GlassToast.show(ctx, result?.optString("msg")?.ifBlank { null } ?: "Не удалось удалить публикацию")
+                            val message = result?.optString("msg").orEmpty().ifBlank { "Не удалось удалить публикацию" }
+                            GlassToast.show(ctx, message)
                         }
                     }
                 }
