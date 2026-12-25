@@ -64,7 +64,7 @@ class KumarCallEngine(
             statsHandler.postDelayed(this, 3000L)
         }
     }
-    @Volatile private var closed = false
+    private var closed = false
 
     /** Camera problems used to vanish silently (null handler): report them so the user sees why there is no video. */
     private val cameraEvents = object : CameraVideoCapturer.CameraEventsHandler {
@@ -396,7 +396,7 @@ class KumarCallEngine(
             override fun onSetSuccess() { callback(true) }
             override fun onSetFailure(error: String) { onError(error); callback(false) }
             override fun onCreateSuccess(desc: SessionDescription) {}
-            override fun onCreateFailure(error: String) { onError(error); callback(false) }
+            override fun onCreateFailure(error: String) { onError(error) }
         }, SessionDescription(type, sdp))
     }
 
