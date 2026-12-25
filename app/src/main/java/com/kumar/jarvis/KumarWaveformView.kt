@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.view.MotionEvent
 import android.view.View
 import kotlin.math.max
 import kotlin.math.sin
@@ -20,6 +21,12 @@ class KumarWaveformView(context: Context) : View(context) {
     private var progress = 0f
     private var accent = KumarTheme.accent
     private var secondary = KumarTheme.muted
+    private var seekEnabled = false
+    var onSeek: ((Float) -> Unit)? = null
+
+    init {
+        isClickable = true
+    }
 
     fun colors(active: Int, inactive: Int) {
         accent = active
@@ -35,6 +42,41 @@ class KumarWaveformView(context: Context) : View(context) {
     fun setProgress(value: Float) {
         progress = value.coerceIn(0f, 1f)
         invalidate()
+    }
+
+    fun setSeekEnabled(enabled: Boolean) {
+        seekEnabled = enabled
+        isFocusable = enabled
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!seekEnabled) return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                if (width > 0) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    val value = (event.x / width).coerceIn(0f, 1f)
+                    progress = value
+                    onSeek?.invoke(value)
+                    invalidate()
+                }
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    performClick()
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
     }
 
     override fun onDraw(canvas: Canvas) {
