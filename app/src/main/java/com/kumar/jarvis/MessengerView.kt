@@ -49,6 +49,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.VideoEncoderSettings
+import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportResult
@@ -6448,7 +6451,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val sequenceBuilder = EditedMediaItemSequence.Builder(items.first())
             for (index in 1 until items.size) sequenceBuilder.addItem(items[index])
             val composition = Composition.Builder(sequenceBuilder.build()).build()
+            val encoderFactory = DefaultEncoderFactory.Builder(ctx)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder().setBitrate(150_000).build()
+                )
+                .setRequestedAudioEncoderSettings(
+                    AudioEncoderSettings.Builder().setBitrate(24_000).build()
+                )
+                .build()
             val transformer = Transformer.Builder(ctx)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         try {
