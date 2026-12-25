@@ -108,7 +108,7 @@ class KumarCommunityView(private val ctx: Context) : FrameLayout(ctx) {
             setTextColor(KumarTheme.text)
             setHintTextColor(KumarTheme.muted)
             textSize = 14f
-            singleLine = true
+            setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
             background = null
             setOnEditorActionListener { _, _, _ -> query = text.toString().trim(); refresh(); true }
