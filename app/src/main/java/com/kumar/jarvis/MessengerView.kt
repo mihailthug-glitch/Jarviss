@@ -6161,7 +6161,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     handler.postDelayed(this, 250L)
                 }
             }
-            handler.removeCallbacks(videoTimerTask)
+            videoTimerTask?.let { handler.removeCallbacks(it) }
             videoTimerTask = meter
             handler.post(meter)
             if (videoStopRequested) finishVideoCircleRecording(videoStopShouldSend, cid)
