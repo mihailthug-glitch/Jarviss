@@ -70,8 +70,8 @@ object MessengerLocalCache {
     fun accountKey(context: Context): String {
         val server = (Brain.prefs(context).getString("url", Brain.DEFAULT_SERVER_URL)
             ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
-        val username = Auth.username(context).trim().lowercase()
-        val raw = "$server|$username"
+        val identity = E2ee.accountScope(context)
+        val raw = "$server|$identity"
         val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
