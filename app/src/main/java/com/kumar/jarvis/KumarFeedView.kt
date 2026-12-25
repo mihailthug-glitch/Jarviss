@@ -568,10 +568,10 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun confirmDeletePost(postId: Long) {
         if (postId <= 0) return
-        android.app.AlertDialog.Builder(ctx)
+        GlassDialog.Builder(ctx)
             .setTitle("Удалить публикацию?")
             .setMessage("Запись исчезнет из ленты и профиля. Это действие нельзя отменить.")
-            .setNegativeButton("Отмена", null)
+            .setNegativeButton("Отмена")
             .setPositiveButton("Удалить") { _, _ ->
                 thread {
                     val result = runCatching {
@@ -690,23 +690,85 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                     val name = row.optJSONObject("author")?.optString("name") ?: "Пользователь"
                     text.append(name).append(": ").append(row.optString("text")).append("\n\n")
                 }
-                val input = EditText(ctx).apply { hint = "Комментарий"; setTextColor(Color.WHITE) }
+                val commentsList = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(2), dp(2), dp(2), dp(6))
+                }
+                if (rows.length() == 0) {
+                    commentsList.addView(TextView(ctx).apply {
+                        text = "Комментариев пока нет. Будь первым."
+                        setTextColor(KumarTheme.muted)
+                        textSize = 13f
+                        setPadding(dp(4), dp(12), dp(4), dp(18))
+                    })
+                } else {
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val author = row.optJSONObject("author")?.optString("name").orEmpty().ifBlank { "Пользователь" }
+                        val item = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(dp(12), dp(10), dp(12), dp(10))
+                            background = GradientDrawable().apply {
+                                setColor(KumarTheme.alpha(KumarTheme.card, 230))
+                                cornerRadius = dp(14).toFloat()
+                                setStroke(dp(1), KumarTheme.alpha(KumarTheme.divider, 170))
+                            }
+                        }
+                        item.addView(TextView(ctx).apply {
+                            text = author
+                            textSize = 12.5f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(KumarTheme.accent)
+                        })
+                        item.addView(TextView(ctx).apply {
+                            text = row.optString("text")
+                            textSize = 13f
+                            setTextColor(KumarTheme.text)
+                            setPadding(0, dp(4), 0, 0)
+                        })
+                        commentsList.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
+                    }
+                }
+                val commentScroll = ScrollView(ctx).apply {
+                    isFillViewport = true
+                    addView(commentsList)
+                }
+                val input = EditText(ctx).apply {
+                    hint = "Написать комментарий…"
+                    minLines = 1
+                    maxLines = 4
+                    textSize = 14f
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    Glass.styleField(this)
+                }
                 val box = LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(dp(14), dp(8), dp(14), dp(4))
-                    addView(TextView(ctx).apply {
-                        this.text = text.toString().ifBlank { "Комментариев пока нет." }
-                        setTextColor(Color.WHITE); textSize = 13f
-                    })
-                    addView(input)
+                    addView(commentScroll, LinearLayout.LayoutParams(-1, dp(270)))
+                    addView(input, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
                 }
-                android.app.AlertDialog.Builder(ctx).setTitle("Комментарии").setView(box)
-                    .setNegativeButton("Закрыть", null)
-                    .setPositiveButton("Отправить") { _, _ ->
+                GlassDialog.Builder(ctx).bottom().setTitle("Комментарии").setView(box)
+                    .setNegativeButton("Закрыть")
+                    .setPositiveButtonStayOpen("Отправить") { dialog, _ ->
                         val comment = input.text.toString().trim()
-                        if (comment.isNotBlank()) thread {
-                            runCatching { call(JSONObject().put("action", "comment").put("post_id", id).put("text", comment)) }
-                            ui.post { refresh() }
+                        if (comment.isBlank()) {
+                            input.error = "Напиши комментарий"
+                            return@setPositiveButtonStayOpen
+                        }
+                        input.isEnabled = false
+                        thread {
+                            val posted = runCatching {
+                                call(JSONObject().put("action", "comment").put("post_id", id).put("text", comment))
+                            }.getOrNull()
+                            ui.post {
+                                input.isEnabled = true
+                                if (posted?.optBoolean("ok") == true) {
+                                    (dialog as? android.app.Dialog)?.dismiss()
+                                    GlassToast.show(ctx, "Комментарий отправлен")
+                                    refresh()
+                                } else {
+                                    GlassToast.show(ctx, posted?.optString("msg").orEmpty().ifBlank { "Не удалось отправить комментарий" })
+                                }
+                            }
                         }
                     }.show()
             }
