@@ -3679,6 +3679,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val cacheKey = MessengerDataCache.keyFor(body)
         if (cacheKey == null) { apiRequest(body, callback = callback); return }
         val accountKey = MessengerLocalCache.accountKey(ctx)
+        if (accountKey.isBlank()) { apiRequest(body, callback = callback); return }
         io.execute {
             val cached = try { MessengerDataCache.get(ctx, accountKey, cacheKey) } catch (_: Exception) { null }
             handler.post {
@@ -3762,8 +3763,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         "Адрес: $endpoint\nВремя ответа: ${elapsed} мс\nПричина: $serverMessage"
                     )
                 }
-                MessengerDataCache.keyFor(body)?.let { cacheKey ->
-                    try { MessengerDataCache.put(ctx, MessengerLocalCache.accountKey(ctx), cacheKey, json) } catch (_: Exception) { }
+                val cacheAccountKey = MessengerLocalCache.accountKey(ctx)
+                if (cacheAccountKey.isNotBlank()) {
+                    MessengerDataCache.keyFor(body)?.let { cacheKey ->
+                        try { MessengerDataCache.put(ctx, cacheAccountKey, cacheKey, json) } catch (_: Exception) { }
+                    }
                 }
                 handler.post { callback(json, null) }
             } catch (e: Exception) {
