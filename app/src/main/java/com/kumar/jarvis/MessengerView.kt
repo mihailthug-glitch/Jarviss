@@ -3604,6 +3604,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         fetchPage(beforeId)
     }
 
+    /** Avoid a blank short viewport by filling it with older pages, without loading the full archive. */
+    private fun fillShortHistoryViewport() {
+        val scroll = messagesScroll ?: return
+        val host = messagesHost ?: return
+        scroll.post {
+            if (activeConvId != null && scroll.scrollY <= dp(72) &&
+                host.height <= scroll.height + dp(24) && olderMessagesHasMore
+            ) loadOlderMessages()
+        }
+    }
+
     /** Load one older page only when the user reaches the top of the chat. */
     private fun loadOlderMessages() {
         val cid = activeConvId ?: return
@@ -3634,6 +3645,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             scroll.post {
                 val delta = (host.height - previousHeight).coerceAtLeast(0)
                 scroll.scrollTo(0, previousScrollY + delta)
+                fillShortHistoryViewport()
             }
         }
     }
