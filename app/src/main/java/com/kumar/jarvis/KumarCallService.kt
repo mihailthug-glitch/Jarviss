@@ -533,7 +533,9 @@ class KumarCallService : Service() {
         network.execute {
             var connection: HttpURLConnection? = null
             try {
+                if (!base.startsWith("https://", ignoreCase = true)) throw IllegalStateException("HTTPS is required for call signalling.")
                 connection = (URL("$base/jarvis/messenger/ws-ticket").openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"
                     connectTimeout = 8000
                     readTimeout = 8000
@@ -548,7 +550,7 @@ class KumarCallService : Service() {
                     throw IllegalStateException(json.optString("msg", "Не удалось получить билет сигнализации"))
                 }
                 val ticket = URLEncoder.encode(json.optString("ticket"), "UTF-8")
-                val wsBase = base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+                val wsBase = "wss://" + base.removePrefix("https://").removePrefix("HTTPS://")
                 val request = Request.Builder().url("$wsBase/jarvis/messenger/ws?ticket=$ticket").build()
                 handler.post {
                     if (activeCallId == null) {
@@ -714,7 +716,9 @@ class KumarCallService : Service() {
             try {
                 val body = JSONObject().put("action", "state").put("call_id", id)
                     .toString().toByteArray(Charsets.UTF_8)
+                if (!base.startsWith("https://", ignoreCase = true)) throw IllegalStateException("HTTPS is required for call API.")
                 connection = (URL("$base/jarvis/messenger/call").openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"
                     connectTimeout = 7000
                     readTimeout = 7000
