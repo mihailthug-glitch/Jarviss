@@ -756,7 +756,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val user = data?.optJSONObject("user") ?: JSONObject()
             column.addView(profileCard(user, false), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             val relationHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-            column.addView(relationHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            column.addView(relationHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             loadPeerRelationship(userId, relationHost)
             val mediaHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             column.addView(mediaHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
@@ -4880,7 +4880,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(15), dp(16), dp(15))
+            setPadding(dp(14), dp(13), dp(14), dp(13))
             background = round(pal.panel, 22, theme)
         }
         val cover = profilePhoto(user.optJSONObject("cover_photo"))
@@ -4889,10 +4889,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = round(pal.bg, 16)
             clipToOutline = true
-        }, LinearLayout.LayoutParams(-1, dp(112)).apply { bottomMargin = dp(13) })
+        }, LinearLayout.LayoutParams(-1, dp(96)).apply { bottomMargin = dp(10) })
 
         val identity = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val avatar = marketAvatarView(user, name.take(1).uppercase().ifBlank { "K" }, 76)
+        val avatar = marketAvatarView(user, name.take(1).uppercase().ifBlank { "K" }, 68)
         identity.addView(avatar, LinearLayout.LayoutParams(dp(76), dp(76)))
         val details = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
         val marks = listOf(style?.optJSONObject("badge")?.optString("value").orEmpty(),
@@ -5064,20 +5064,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         column.setPadding(dp(14), dp(12), dp(14), dp(28))
 
         val top = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        top.addView(tv("Профиль", 24f, pal.text, true), LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(tv("Профиль", 22f, pal.text, true), LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(profileAction("Изменить") { showEditProfile(user) })
         top.addView(profileAction("Настройки") { onOpenAppSettings?.invoke() ?: showSettings() }.apply {
             setPadding(dp(10), dp(11), dp(10), dp(11))
         }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         column.addView(top)
-        val profileShortcuts = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        profileShortcuts.addView(profileAction("Открыть ёлочку") { onOpenTree?.invoke() },
-            LinearLayout.LayoutParams(-1, -2))
-        column.addView(profileShortcuts, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-
         val hero = FrameLayout(ctx).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 intArrayOf(themeAccent, pal.panel, pal.bg)).apply { cornerRadius = dp(24).toFloat() }
@@ -5097,7 +5089,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(22), dp(14), dp(18))
         }
-        val avatarSize = 76
+        val avatarSize = 66
         val avatar = marketAvatarView(user, name.take(1).uppercase().ifBlank { "K" }, avatarSize).apply {
             contentDescription = "Сменить аватар"
             setOnClickListener { pickProfileImage() }
@@ -5106,7 +5098,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         identity.addView(avatar, LinearLayout.LayoutParams(dp(avatarSize), dp(avatarSize)))
         val details = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, 0, 0) }
         val displayName = name + marketBadge(user).let { if (it.isNotBlank()) " $it" else "" }
-        details.addView(tv("", 19f, marketNameColor(user), true).apply {
+        details.addView(tv("", 18f, marketNameColor(user), true).apply {
             val verified = user.optBoolean("verified")
             text = VerifiedBadge.name(ctx, displayName, verified, 22)
             if (verified) setOnClickListener { dialog().setMessage(VerifiedBadge.INFO).setPositiveButton("Понятно", null).show() }
@@ -5132,13 +5124,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             hero.addView(marketEffectView(it), FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START)
                 .apply { setMargins(dp(12), dp(12), 0, 0) })
         }
-        column.addView(hero, LinearLayout.LayoutParams(-1, dp(150)).apply { topMargin = dp(14) })
+        column.addView(hero, LinearLayout.LayoutParams(-1, dp(138)).apply { topMargin = dp(12) })
 
         val quick = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        quick.addView(profileAction("Фото") { pickProfileImage() },
-            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
         quick.addView(profileAction("Оформление") { onOpenMarket?.invoke() },
-            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(3); rightMargin = dp(3) })
+            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(5) })
+        quick.addView(profileAction("Ёлочка") { onOpenTree?.invoke() },
+            LinearLayout.LayoutParams(0, -2, 0.72f).apply { leftMargin = dp(3); rightMargin = dp(3) })
         quick.addView(profileAction("Поделиться") {
             val share = Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_TEXT, if (id == "—") "Мой профиль Kumar" else "Мой Kumar ID: $id")
