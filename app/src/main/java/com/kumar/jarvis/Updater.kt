@@ -7,7 +7,7 @@ import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Проверка новой версии в GitHub Releases (build-signed-N). Сравниваем номер build из versionName. */
+/** Проверка новой версии в GitHub Releases. Tag build-signed-N совпадает с versionCode; старые build-N versionName тоже поддерживаются. */
 object Updater {
     const val REPO = "mihailthug-glitch/Jarviss"
     data class Info(val build: Int, val apkUrl: String, val pageUrl: String, val notes: String)
