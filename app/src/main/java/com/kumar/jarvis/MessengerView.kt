@@ -5626,7 +5626,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val recordingMeterTask = object : Runnable {
         override fun run() {
             val active = recorder ?: return
-            val level = runCatching { active.maxAmplitude().toFloat() / 32767f }.getOrDefault(0f)
+            val level = runCatching { active.maxAmplitude.toFloat() / 32767f }.getOrDefault(0f)
             recordingWaveform?.setAmplitude(level)
             if (!recordingCancelled) {
                 val elapsed = ((System.currentTimeMillis() - recordStartedAt) / 1000L).coerceAtLeast(0L)
