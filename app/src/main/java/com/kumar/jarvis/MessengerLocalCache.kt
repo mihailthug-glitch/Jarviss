@@ -16,6 +16,9 @@ import java.security.MessageDigest
 object MessengerLocalCache {
     private const val DB_NAME = "kumar_messenger_cache.db"
     private const val DB_VERSION = 2
+    private const val MAX_ACCOUNT_ROWS = 16_000L
+    private const val MAX_ACCOUNT_BYTES = 48L * 1024L * 1024L
+    private const val EVICTION_BATCH_ROWS = 1_000
 
     private class Helper(context: Context) : SQLiteOpenHelper(
         context.applicationContext, DB_NAME, null, DB_VERSION
@@ -109,9 +112,60 @@ object MessengerLocalCache {
                     }
                     database.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_REPLACE)
                 }
+                trimAccountCache(database, accountKey)
                 database.setTransactionSuccessful()
             } finally {
                 database.endTransaction()
+            }
+        }
+    }
+
+
+    /**
+     * Bound the account-scoped mirror so old media/history cannot grow without limit.
+     * Any conversation that loses old rows is marked incomplete and can be backfilled
+     * from the authoritative server when the user opens it again.
+     */
+    private fun trimAccountCache(database: SQLiteDatabase, accountKey: String) {
+        while (true) {
+            var rowCount = 0L
+            var payloadBytes = 0L
+            database.rawQuery(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)),0) FROM messages WHERE account_key=?",
+                arrayOf(accountKey)
+            ).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    rowCount = cursor.getLong(0)
+                    payloadBytes = cursor.getLong(1)
+                }
+            }
+            if (rowCount <= MAX_ACCOUNT_ROWS && payloadBytes <= MAX_ACCOUNT_BYTES) return
+
+            val affectedConversations = linkedSetOf<String>()
+            database.rawQuery(
+                "SELECT DISTINCT conv_id FROM (SELECT conv_id FROM messages WHERE account_key=? ORDER BY created ASC, rowid ASC LIMIT $EVICTION_BATCH_ROWS)",
+                arrayOf(accountKey)
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }?.let(affectedConversations::add)
+                }
+            }
+            if (affectedConversations.isEmpty()) return
+
+            database.delete(
+                "messages",
+                "rowid IN (SELECT rowid FROM messages WHERE account_key=? ORDER BY created ASC, rowid ASC LIMIT $EVICTION_BATCH_ROWS)",
+                arrayOf(accountKey)
+            )
+            for (conversationId in affectedConversations) {
+                val state = ContentValues().apply {
+                    put("account_key", accountKey)
+                    put("conv_id", conversationId)
+                    put("history_complete", 0)
+                }
+                database.insertWithOnConflict(
+                    "cache_state", null, state, SQLiteDatabase.CONFLICT_REPLACE
+                )
             }
         }
     }
