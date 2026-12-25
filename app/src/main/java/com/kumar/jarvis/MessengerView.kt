@@ -158,6 +158,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var messagesScroll: ScrollView? = null
     private var pinnedMessageBar: LinearLayout? = null
     private var chatInput: EditText? = null
+    private var recordingPanel: LinearLayout? = null
+    private var recordingWaveform: KumarWaveformView? = null
+    private var recordingCaption: TextView? = null
+    private var recordingGestureActive = false
+    private var recordingCancelled = false
+    private var recordingStartX = 0f
     private var screenVisible = false
     private var chatsTitleTapCount = 0
     private var chatsTitleLastTapAt = 0L
@@ -258,6 +264,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     var onPalette: (MPalette) -> Unit = {}
     var onOwnProfileUpdated: (() -> Unit)? = null
     var onOpenMarket: (() -> Unit)? = null
+    var onOpenAppSettings: (() -> Unit)? = null
+    var onOpenTree: (() -> Unit)? = null
+    var onConversationVisibilityChanged: ((Boolean) -> Unit)? = null
     private var ownProfile: JSONObject? = null
     private var ownProfileLoaded = false
     private var ownProfileLoading = false
@@ -320,7 +329,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         b.setColorFilter(if (filled) pal.onAccent else pal.muted)
         b.background = if (filled) round(if (recording) KumarTheme.accent else pal.accent, 24) else null
         b.setPadding(dp(11), dp(11), dp(11), dp(11))
-        b.contentDescription = when { recording -> "Остановить и отправить"; hasText -> "Отправить сообщение"; else -> "Записать голосовое" }
+        b.contentDescription = when {
+            recording -> "Запись идёт. Отпусти, чтобы отправить, или смахни влево, чтобы удалить"
+            hasText -> "Отправить сообщение"
+            else -> "Зажми, чтобы записать голосовое сообщение"
+        }
     }
 
     private fun conversationById(id: String): JSONObject? {
@@ -1176,7 +1189,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 overlay.bringToFront()
             }
         }
+        onConversationVisibilityChanged?.invoke(activeConvId != null || activeKumarAi)
     }
+
+    fun isConversationOpen(): Boolean = activeConvId != null || activeKumarAi
 
     private fun buildHomeScreen() {
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -2283,6 +2299,30 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         root.addView(bar)
         updateReplyBar()
 
+        val recordPanel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(13), dp(7), dp(13), dp(7))
+            background = round(pal.glass, 16, pal.hair)
+            visibility = View.GONE
+        }
+        val recordInfo = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val recordTitle = tv("Запись голосового", 11.5f, pal.accent, true)
+        val recordHint = tv("Отпусти, чтобы отправить · смахни влево, чтобы удалить", 9.5f, pal.muted)
+        recordingCaption = recordTitle
+        recordInfo.addView(recordTitle)
+        recordInfo.addView(recordHint, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+        recordPanel.addView(recordInfo, LinearLayout.LayoutParams(dp(142), -2))
+        val wave = KumarWaveformView(ctx).apply { colors(pal.accent, pal.muted) }
+        recordingWaveform = wave
+        recordPanel.addView(wave, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+            leftMargin = dp(8); rightMargin = dp(2)
+        })
+        recordingPanel = recordPanel
+        root.addView(recordPanel, LinearLayout.LayoutParams(-1, -2).apply {
+            leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(6)
+        })
+
         val composer = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(6), dp(6), dp(6))
@@ -2313,17 +2353,41 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         chatInput = input
         composer.addView(flatIcon(R.drawable.ic_plus, "Прикрепить") { showAttachMenu() }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        composer.addView(tv("😊", 21f, pal.text).apply {
-            gravity = Gravity.CENTER
-            setOnClickListener { showMarketStickerPicker() }
-            contentDescription = "Стикеры Kumar Market"
-            Glass.pressable(this)
-        }, LinearLayout.LayoutParams(dp(38), dp(42)))
+        composer.addView(flatIcon(R.drawable.ic_sticker, "Стикеры") { showMarketStickerPicker() },
+            LinearLayout.LayoutParams(dp(38), dp(42)))
         composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(2) })
         val action = ImageView(ctx)
         actionButton = action
         action.setOnClickListener {
-            if (recorder == null && chatInput?.text?.toString()?.isNotBlank() == true) sendText() else toggleVoiceRecording(action)
+            if (chatInput?.text?.toString()?.isNotBlank() == true) sendText()
+        }
+        action.setOnTouchListener { view, event ->
+            if (chatInput?.text?.toString()?.isNotBlank() == true) return@setOnTouchListener false
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    recordingStartX = event.rawX
+                    recordingCancelled = false
+                    recordingGestureActive = startVoiceRecording(view)
+                    recordingGestureActive
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (!recordingGestureActive) return@setOnTouchListener false
+                    if (!recordingCancelled && event.rawX <= recordingStartX - dp(88)) {
+                        recordingCancelled = true
+                        recordingCaption?.text = "Отпусти, чтобы удалить запись"
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (!recordingGestureActive) return@setOnTouchListener false
+                    val shouldSend = event.actionMasked == android.view.MotionEvent.ACTION_UP && !recordingCancelled
+                    recordingGestureActive = false
+                    val cid = activeConvId
+                    if (cid != null) stopRecording(view, shouldSend, cid)
+                    true
+                }
+                else -> recordingGestureActive
+            }
         }
         Glass.pressable(action)
         composer.addView(action, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
@@ -3029,13 +3093,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    /** Стикеры доступны только из реально приобретённых наборов Kumar Market. */
+    /** Single unified picker: frequent items first, then built-in packs and Market stickers. */
     private fun showMarketStickerPicker() {
         if (activeConvId.isNullOrBlank()) return
         apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
             if (error != null) { toast(error); return@apiRequest }
+            val prefs = MessengerPrefs.p(ctx)
+            val usage = runCatching {
+                JSONObject(prefs.getString("sticker_usage", "{}") ?: "{}")
+            }.getOrDefault(JSONObject())
+            val recent = usage.keys().asSequence().toList()
+                .sortedByDescending { usage.optInt(it) }
+                .take(24)
+            val builtIn = linkedMapOf(
+                "Кумар" to "🩸🔥💀🕷🦇🖤🕯👁⛓🌹⚡",
+                "Эмоции" to "😀😂🥹😍😎🤯🥶😡😭🙄🤔😴",
+                "Жесты" to "👍👎👏🙌🤝🙏💪✌🫶🤙👀🤞",
+                "Разное" to "🎉🎁🍕☕🚀💎🏆🌙🎧📌💡"
+            )
+            val marketStickers = mutableListOf<String>()
             val packs = data?.optJSONObject("user")?.optJSONObject("market")?.optJSONArray("stickers")
-            val stickers = mutableListOf<String>()
             for (i in 0 until (packs?.length() ?: 0)) {
                 val pack = packs?.optString(i).orEmpty()
                 val iterator = BreakIterator.getCharacterInstance(Locale.ROOT)
@@ -3044,45 +3121,63 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 var end = iterator.next()
                 while (end != BreakIterator.DONE) {
                     val value = pack.substring(start, end).trim()
-                    if (value.isNotEmpty()) stickers += value
+                    if (value.isNotEmpty()) marketStickers += value
                     start = end
                     end = iterator.next()
                 }
             }
-            val unique = stickers.distinct()
-            if (unique.isEmpty()) {
-                toast("У тебя пока нет наборов стикеров. Их можно купить в Kumar Market.")
-                return@apiRequest
-            }
             val scroll = ScrollView(ctx)
-            val grid = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(8)) }
-            val dlg = dialog().bottom().setTitle("Стикеры Kumar Market").setView(scroll)
-                .setNegativeButton("Закрыть", null).create()
-            var index = 0
-            while (index < unique.size) {
-                val line = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-                for (offset in 0 until 5) {
-                    val sticker = unique.getOrNull(index + offset) ?: continue
-                    line.addView(tv(sticker, 27f, pal.text).apply {
-                        gravity = Gravity.CENTER
-                        background = round(pal.panel, 14, pal.stroke)
-                        setPadding(dp(8), dp(9), dp(8), dp(9))
-                        setOnClickListener {
-                            dlg.dismiss()
-                            chatInput?.setText(sticker)
-                            chatInput?.setSelection(chatInput?.text?.length ?: 0)
-                            sendText()
-                        }
-                        Glass.pressable(this)
-                    }, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
-                        leftMargin = dp(3); rightMargin = dp(3); bottomMargin = dp(6)
-                    })
-                }
-                grid.addView(line)
-                index += 5
+            val grid = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(12))
             }
+            var dlg: android.app.Dialog? = null
+            fun addGroup(title: String, values: List<String>) {
+                val unique = values.distinct().filter { it.isNotBlank() }
+                if (unique.isEmpty()) return
+                grid.addView(tv(title, 11f, pal.accent, true).apply {
+                    setPadding(dp(4), dp(12), dp(4), dp(7))
+                })
+                unique.chunked(5).forEach { items ->
+                    val line = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER
+                    }
+                    items.forEach { sticker ->
+                        line.addView(tv(sticker, 27f, pal.text).apply {
+                            gravity = Gravity.CENTER
+                            background = round(pal.panel, 14, pal.stroke)
+                            setPadding(dp(7), dp(8), dp(7), dp(8))
+                            contentDescription = "Отправить стикер $sticker"
+                            setOnClickListener {
+                                usage.put(sticker, usage.optInt(sticker) + 1)
+                                prefs.edit().putString("sticker_usage", usage.toString()).apply()
+                                dlg?.dismiss()
+                                sendPayload("text", sticker, null) { }
+                            }
+                            Glass.pressable(this)
+                        }, LinearLayout.LayoutParams(0, dp(50), 1f).apply {
+                            leftMargin = dp(3); rightMargin = dp(3); bottomMargin = dp(6)
+                        })
+                    }
+                    repeat((5 - items.size).coerceAtLeast(0)) {
+                        line.addView(View(ctx), LinearLayout.LayoutParams(0, dp(50), 1f))
+                    }
+                    grid.addView(line)
+                }
+            }
+            val recentSet = recent.toSet()
+            addGroup("Наиболее часто используемые", recent)
+            builtIn.forEach { (name, pack) ->
+                val values = pack.codePoints().toArray().map { String(Character.toChars(it)) }
+                addGroup(name, values.filterNot { it in recentSet })
+            }
+            addGroup("Из Kumar Market", marketStickers.filterNot { it in recentSet })
             scroll.addView(grid)
-            dlg.show()
+            val built = dialog().bottom().setTitle("Стикеры").setView(scroll)
+                .setNegativeButton("Закрыть", null).create()
+            dlg = built
+            built.show()
         }
     }
 
@@ -4812,10 +4907,19 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val top = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         top.addView(tv("Профиль", 24f, pal.text, true), LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(profileAction("Изменить") { showEditProfile(user) })
-        top.addView(profileAction("Настройки") { showSettings() }.apply {
+        top.addView(profileAction("Настройки") { onOpenAppSettings?.invoke() ?: showSettings() }.apply {
             setPadding(dp(10), dp(11), dp(10), dp(11))
         }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         column.addView(top)
+        val profileShortcuts = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        profileShortcuts.addView(profileAction("Ёлочка") { onOpenTree?.invoke() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        profileShortcuts.addView(profileAction("Настройки чата") { showSettings() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
+        column.addView(profileShortcuts, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
         val hero = FrameLayout(ctx).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
@@ -5481,9 +5585,30 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var introPlayer: MediaPlayer? = null
     private var introFadeRunnable: Runnable? = null
     private var playingVoiceId: String? = null
+    private var voiceWaveform: KumarWaveformView? = null
     private var recorder: MediaRecorder? = null
     private var recordFile: java.io.File? = null
     private var recordStartedAt = 0L
+    private val recordingMeterTask = object : Runnable {
+        override fun run() {
+            val active = recorder ?: return
+            val level = runCatching { active.maxAmplitude().toFloat() / 32767f }.getOrDefault(0f)
+            recordingWaveform?.setAmplitude(level)
+            if (!recordingCancelled) {
+                val elapsed = ((System.currentTimeMillis() - recordStartedAt) / 1000L).coerceAtLeast(0L)
+                recordingCaption?.text = "Запись  %02d:%02d".format(elapsed / 60L, elapsed % 60L)
+            }
+            handler.postDelayed(this, 90L)
+        }
+    }
+    private val voicePlaybackTicker = object : Runnable {
+        override fun run() {
+            val player = voicePlayer ?: return
+            val duration = player.duration
+            if (duration > 0) voiceWaveform?.setProgress(player.currentPosition.toFloat() / duration.toFloat())
+            if (runCatching { player.isPlaying }.getOrDefault(false)) handler.postDelayed(this, 75L)
+        }
+    }
 
     private fun mediaViewFor(msg: JSONObject, type: String, mine: Boolean): View? {
         val id = msg.optString("id")
@@ -5575,10 +5700,31 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val secs = media.optInt("duration")
                 val label = "%d:%02d".format(secs / 60, secs % 60)
                 val playing = playingVoiceId == id
-                return tv((if (playing) "⏸  " else "▶  ") + "Голосовое · " + label, 14f, if (mine) pal.onAccent else pal.text, true).apply {
-                    setPadding(0, dp(4), dp(8), dp(4))
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(4), dp(4), dp(4))
+                    contentDescription = "Голосовое сообщение, длительность $label"
+                }
+                val play = TextView(ctx).apply {
+                    text = if (playing) "Ⅱ" else "▶"
+                    textSize = 17f
+                    gravity = Gravity.CENTER
+                    setTextColor(if (mine) pal.onAccent else pal.accent)
+                    background = round(if (mine) Color.argb(45, 255, 255, 255) else pal.glass, 24)
+                    contentDescription = if (playing) "Пауза голосового сообщения" else "Воспроизвести голосовое сообщение"
                     setOnClickListener { toggleVoice(id, media.optString("data")) }
                 }
+                row.addView(play, LinearLayout.LayoutParams(dp(34), dp(34)))
+                val wave = KumarWaveformView(ctx).apply {
+                    colors(if (mine) pal.onAccent else pal.accent, if (mine) Color.argb(120, 255,255,255) else pal.muted)
+                    if (playing) voiceWaveform = this
+                }
+                row.addView(wave, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+                    leftMargin = dp(10); rightMargin = dp(8)
+                })
+                row.addView(tv(label, 10.5f, if (mine) pal.onAccent else pal.muted, true))
+                return row
             }
         }
         return null
@@ -5586,20 +5732,33 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun toggleVoice(id: String, base64: String) {
         val wasPlaying = playingVoiceId == id
+        handler.removeCallbacks(voicePlaybackTicker)
         voicePlayer?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
-        voicePlayer = null; playingVoiceId = null
+        voicePlayer = null
+        playingVoiceId = null
+        voiceWaveform = null
         if (wasPlaying) { renderMessages(); return }
         try {
             val file = java.io.File(ctx.cacheDir, "voice_" + id + ".m4a")
             if (!file.exists()) file.writeBytes(Base64.decode(base64, Base64.DEFAULT))
             voicePlayer = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
-                setOnCompletionListener { playingVoiceId = null; release(); voicePlayer = null; renderMessages() }
-                prepare(); start()
+                setOnCompletionListener {
+                    playingVoiceId = null
+                    voiceWaveform?.setProgress(0f)
+                    voiceWaveform = null
+                    release()
+                    voicePlayer = null
+                    handler.removeCallbacks(voicePlaybackTicker)
+                    renderMessages()
+                }
+                prepare()
+                start()
             }
             playingVoiceId = id
+            renderMessages()
+            handler.post(voicePlaybackTicker)
         } catch (_: Exception) { toast("Не удалось воспроизвести голосовое.") }
-        renderMessages()
     }
 
     private fun pickImage() {
@@ -5734,53 +5893,81 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         } catch (_: Exception) { toast("Не удалось открыть видео.") }
     }
 
-    /** Tap to start recording, tap again to stop and send (max 30 s). */
+    /** A voice note starts on press and is finalized on release. */
     @Suppress("DEPRECATION")
-    private fun toggleVoiceRecording(button: View) {
-        val cid = activeConvId ?: return
-        if (recorder != null) { stopRecording(button, true, cid); return }
+    private fun startVoiceRecording(button: View): Boolean {
+        val cid = activeConvId ?: return false
+        if (recorder != null) return true
         if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             (ctx as? android.app.Activity)?.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 14)
-            toast("Разреши микрофон и повтори.")
-            return
+            toast("Разреши доступ к микрофону и повтори.")
+            return false
         }
-        if (activeCallId != null) { toast("Во время звонка запись недоступна."); return }
-        try {
+        if (activeCallId != null) { toast("Во время звонка запись недоступна."); return false }
+        return try {
             val file = java.io.File(ctx.cacheDir, "rec_" + System.currentTimeMillis() + ".m4a")
             recorder = MediaRecorder().apply {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(24000)
-                setAudioSamplingRate(16000)
-                setMaxDuration(30_000)
+                setAudioEncodingBitRate(32000)
+                setAudioSamplingRate(24000)
+                setMaxDuration(60_000)
                 setOutputFile(file.absolutePath)
                 setOnInfoListener { _, what, _ ->
-                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) handler.post { stopRecording(button, true, cid) }
+                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) handler.post {
+                        if (recorder != null) stopRecording(button, true, cid)
+                        recordingGestureActive = false
+                    }
                 }
-                prepare(); start()
+                prepare()
+                start()
             }
             recordFile = file
             recordStartedAt = System.currentTimeMillis()
+            recordingCancelled = false
+            recordingPanel?.visibility = View.VISIBLE
+            recordingCaption?.text = "Запись  00:00"
+            recordingWaveform?.setAmplitude(0f)
+            chatInput?.isEnabled = false
+            handler.removeCallbacks(recordingMeterTask)
+            handler.post(recordingMeterTask)
             refreshActionButton()
-            toast("Идёт запись. Нажми ещё раз, чтобы отправить.")
+            true
         } catch (_: Exception) {
-            recorder?.release(); recorder = null
+            recorder?.release()
+            recorder = null
+            recordFile?.delete()
+            recordFile = null
+            recordingPanel?.visibility = View.GONE
+            chatInput?.isEnabled = true
             toast("Не удалось начать запись.")
+            false
         }
     }
 
     private fun stopRecording(button: View, send: Boolean, cid: String) {
+        handler.removeCallbacks(recordingMeterTask)
         val r = recorder ?: return
         recorder = null
         val seconds = ((System.currentTimeMillis() - recordStartedAt) / 1000).toInt()
         var ok = true
         try { r.stop() } catch (_: Exception) { ok = false }
         r.release()
+        recordingPanel?.visibility = View.GONE
+        recordingWaveform?.setAmplitude(0f)
+        recordingCaption?.text = "Запись голосового"
+        chatInput?.isEnabled = true
         refreshActionButton()
-        val file = recordFile; recordFile = null
-        if (!send || !ok || file == null || seconds < 1) { file?.delete(); if (send) toast("Слишком короткая запись."); return }
-        val bytes = file.readBytes(); file.delete()
+        val file = recordFile
+        recordFile = null
+        if (!send || !ok || file == null || seconds < 1) {
+            file?.delete()
+            if (send) toast("Удерживай кнопку хотя бы секунду.")
+            return
+        }
+        val bytes = file.readBytes()
+        file.delete()
         if (bytes.size > 120_000) { toast("Запись слишком длинная."); return }
         sendMedia(cid, "voice", "audio/mp4", bytes, seconds)
     }
@@ -6055,14 +6242,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showAttachMenu() {
-        val items = mutableListOf("📷  Фото", "🎬  Видео", "📍  Геопозиция", "😀  Стикеры")
-        if (activeConversation?.optString("type") == "group") items += "📊  Опрос"
+        val items = mutableListOf("📷  Фото", "🎬  Видео", "📍  Геопозиция")
+        if (activeConversation?.optString("type") in setOf("group", "global")) items += "📊  Опрос"
         dialog().bottom().setItems(items.toTypedArray()) { _, which ->
             when (items[which].substring(3).trim()) {
                 "Фото" -> pickImage()
                 "Видео" -> pickVideo()
                 "Геопозиция" -> shareLocation()
-                "Стикеры" -> showStickers()
                 "Опрос" -> showPollCreator()
             }
         }.show()
