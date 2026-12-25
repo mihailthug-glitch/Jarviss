@@ -1,6 +1,5 @@
 package com.kumar.jarvis
 
-import android.app.AlertDialog
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.content.Context
@@ -1489,13 +1488,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(4), dp(4), dp(4))
             setOnClickListener {
-                AlertDialog.Builder(ctx).setItems(arrayOf("Очистить историю")) { _, _ ->
-                    kumarChatRequest(JSONObject().put("action", "clear")) { data, error ->
-                        if (error != null) toast(error) else {
-                            kumarAiMessages = data?.optJSONArray("messages") ?: JSONArray()
-                            renderKumarAiMessages()
-                        }
-                    }
+                GlassDialog.Builder(ctx).bottom().setItems(arrayOf("Очистить историю")) { _, _ ->
+                    GlassDialog.Builder(ctx).setTitle("Очистить историю?")
+                        .setMessage("Все сообщения этого AI-диалога будут удалены.")
+                        .setNegativeButton("Отмена")
+                        .setPositiveButton("Очистить") { _, _ ->
+                            kumarChatRequest(JSONObject().put("action", "clear")) { data, error ->
+                                if (error != null) toast(error) else {
+                                    kumarAiMessages = data?.optJSONArray("messages") ?: JSONArray()
+                                    renderKumarAiMessages()
+                                }
+                            }
+                        }.show()
                 }.show()
             }
         })
@@ -2491,6 +2495,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (chatInput?.text?.toString()?.isNotBlank() == true) sendText()
         }
         action.setOnTouchListener { view, event ->
+            if (KumarTheme.animationsEnabled) {
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.94f).scaleY(0.94f).alpha(0.86f).setDuration(80).start()
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                        view.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(150).start()
+                }
+            }
             if (chatInput?.text?.toString()?.isNotBlank() == true) return@setOnTouchListener false
             when (event.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
@@ -2551,7 +2562,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 else -> true
             }
         }
-        Glass.pressable(action)
         composer.addView(action, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
         refreshActionButton()
         root.addView(composer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -4035,27 +4045,29 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 }
                 val selected = linkedSetOf<Int>()
                 val labels = candidates.map { it.second }.toTypedArray()
-                AlertDialog.Builder(ctx)
+                GlassDialog.Builder(ctx).bottom()
                     .setTitle("Добавить в звонок")
-                    .setMultiChoiceItems(labels, null) { dialog, which, checked ->
+                    .setMessage("Выбери участников группы. В одном звонке может быть до 8 человек.")
+                    .setMultiChoiceItems(labels) { _, which, checked ->
                         val id = candidates[which].first
-                        val isAlreadyInvited = candidates[which].third
-                        val newSelected = selected.count { it !in participants }
-                        if (checked && !isAlreadyInvited && newSelected >= slots) {
-                            (dialog as? AlertDialog)?.listView?.setItemChecked(which, false)
-                            toast("В звонке максимум 8 участников.")
-                        } else if (checked) selected.add(id) else selected.remove(id)
+                        if (checked) selected.add(id) else selected.remove(id)
                     }
-                    .setNegativeButton("Отмена", null)
-                    .setPositiveButton("Пригласить") { _, _ ->
+                    .setNegativeButton("Отмена")
+                    .setPositiveButtonStayOpen("Пригласить") { dialog, _ ->
                         if (selected.isEmpty()) {
                             toast("Сначала выбери участников.")
-                            return@setPositiveButton
+                            return@setPositiveButtonStayOpen
+                        }
+                        val newSelected = selected.count { it !in participants }
+                        if (newSelected > slots) {
+                            toast("В звонке максимум 8 участников. Можно выбрать ещё $slots.")
+                            return@setPositiveButtonStayOpen
                         }
                         callRequest(JSONObject().put("action", "invite").put("call_id", callId)
                             .put("members", JSONArray(selected.toList()))) { result, error ->
                             if (error != null) toast(error) else {
                                 val count = result?.optJSONArray("invited")?.length() ?: selected.size
+                                (dialog as? android.app.Dialog)?.dismiss()
                                 toast("Приглашение отправлено: $count")
                             }
                         }
@@ -5132,14 +5144,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val quick = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         quick.addView(profileAction("Оформление") { onOpenMarket?.invoke() },
             LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(5) })
-        quick.addView(profileAction("Ёлочка") { onOpenTree?.invoke() },
-            LinearLayout.LayoutParams(0, -2, 0.72f).apply { leftMargin = dp(3); rightMargin = dp(3) })
         quick.addView(profileAction("Поделиться") {
             val share = Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_TEXT, if (id == "—") "Мой профиль Kumar" else "Мой Kumar ID: $id")
             try { ctx.startActivity(Intent.createChooser(share, "Поделиться профилем")) }
             catch (_: Exception) { toast("Не удалось открыть отправку.") }
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(5) })
         column.addView(quick, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
 
         val stats = LinearLayout(ctx).apply {
@@ -5201,6 +5211,36 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setPadding(0, dp(8), 0, 0)
         })
         column.addView(wardrobe, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        val treeSection = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(15), dp(14), dp(15), dp(14))
+            background = round(pal.panel, 18, pal.hair)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Открыть новогоднюю ёлочку"
+            setOnClickListener { onOpenTree?.invoke() }
+        }
+        val treeBadge = FrameLayout(ctx).apply {
+            background = round(KumarTheme.alpha(pal.accent, 28), 15, KumarTheme.alpha(pal.accent, 85))
+            addView(tv("🎄", 25f, pal.text).apply { gravity = Gravity.CENTER },
+                FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER))
+        }
+        treeSection.addView(treeBadge, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val treeLabels = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(8), 0)
+            addView(tv("НОВОГОДНЯЯ ЁЛОЧКА", 11f, pal.text, true))
+            addView(tv("Укрась её вместе с пользователями Kumar", 11f, pal.muted).apply {
+                setPadding(0, dp(4), 0, 0)
+                maxLines = 2
+            })
+        }
+        treeSection.addView(treeLabels, LinearLayout.LayoutParams(0, -2, 1f))
+        treeSection.addView(tv("›", 28f, pal.accent, true))
+        Glass.pressable(treeSection)
+        column.addView(treeSection, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
         val music = user.optJSONObject("intro_music")
         val musicCard = LinearLayout(ctx).apply {
