@@ -32,6 +32,10 @@ object Auth {
     fun logout(ctx: Context) {
         val refresh = SecretStore.get(ctx, REFRESH)
         clear(ctx)
+        Brain.prefs(ctx).edit()
+            .remove("e2ee_account_id")
+            .remove("e2ee_account_username")
+            .apply()
         if (refresh.isBlank()) return
         val app = ctx.applicationContext
         Thread {
@@ -73,7 +77,12 @@ object Auth {
                 if (!store(ctx, json)) {
                     return Result(false, "Не удалось безопасно сохранить сессию. Проверь память телефона и повтори вход.")
                 }
-                Brain.prefs(ctx).edit().putString("username", u).apply()
+                val previousUsername = username(ctx).trim().lowercase()
+                val prefs = Brain.prefs(ctx)
+                if (previousUsername.isNotBlank() && previousUsername != u) {
+                    prefs.edit().remove("e2ee_account_id").remove("e2ee_account_username").apply()
+                }
+                prefs.edit().putString("username", u).apply()
                 Result(true, if (path.endsWith("register")) "Аккаунт создан, ты вошёл как $u" else "Ты вошёл как $u")
             } else {
                 Result(false, json.optString("msg").ifBlank { "Ошибка сервера: HTTP $code" })
