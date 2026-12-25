@@ -5013,8 +5013,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        profileShortcuts.addView(profileAction("Ёлочка") { onOpenTree?.invoke() },
-            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        profileShortcuts.addView(profileAction("Открыть ёлочку") { onOpenTree?.invoke() },
+            LinearLayout.LayoutParams(-1, -2))
         column.addView(profileShortcuts, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
         val hero = FrameLayout(ctx).apply {
