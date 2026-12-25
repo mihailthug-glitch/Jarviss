@@ -4761,9 +4761,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             root.addView(
                 santaHat,
-                FrameLayout.LayoutParams((boxPx * 0.60f).toInt(), (boxPx * 0.50f).toInt(), Gravity.TOP or Gravity.START).apply {
-                    leftMargin = (boxPx * 0.02f).toInt()
-                    topMargin = (boxPx * 0.01f).toInt()
+                FrameLayout.LayoutParams((boxPx * 0.44f).toInt(), (boxPx * 0.34f).toInt(), Gravity.TOP or Gravity.START).apply {
+                    leftMargin = (boxPx * 0.01f).toInt()
+                    topMargin = 0
                 }
             )
         }
