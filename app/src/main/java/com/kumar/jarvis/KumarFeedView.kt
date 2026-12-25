@@ -140,8 +140,10 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
         if (token.isBlank()) return JSONObject().put("ok", false).put("msg", "Войди в аккаунт.")
         val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
             ?: "https://kumar-os.duckdns.org").trimEnd('/')
+        require(base.startsWith("https://", ignoreCase = true)) { "Для ленты требуется HTTPS." }
         val c = URL(base + "/jarvis/feed").openConnection() as HttpURLConnection
         return try {
+            c.instanceFollowRedirects = false
             c.requestMethod = "POST"
             c.connectTimeout = 10000
             c.readTimeout = 20000
@@ -162,8 +164,10 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
         require(token.isNotBlank()) { "Войди в аккаунт." }
         val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
             ?: "https://kumar-os.duckdns.org").trimEnd('/')
+        require(base.startsWith("https://", ignoreCase = true)) { "Для загрузки медиа требуется HTTPS." }
         val c = URL(base + "/jarvis/media/upload").openConnection() as HttpURLConnection
         return try {
+            c.instanceFollowRedirects = false
             c.requestMethod = "POST"
             c.connectTimeout = 15000
             c.readTimeout = 90000
@@ -206,8 +210,10 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
         require(token.isNotBlank()) { "Войди в аккаунт." }
         val base = (Brain.prefs(ctx).getString("url", "https://kumar-os.duckdns.org")
             ?: "https://kumar-os.duckdns.org").trimEnd('/')
+        require(base.startsWith("https://", ignoreCase = true)) { "Для скачивания медиа требуется HTTPS." }
         val c = URL(base + "/jarvis/media/" + mediaId).openConnection() as HttpURLConnection
         try {
+            c.instanceFollowRedirects = false
             c.requestMethod = "GET"
             c.connectTimeout = 15000
             c.readTimeout = 90000
