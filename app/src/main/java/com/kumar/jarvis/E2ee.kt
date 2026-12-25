@@ -18,6 +18,7 @@ import javax.crypto.spec.SecretKeySpec
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * End-to-end encryption for direct chats.
@@ -32,6 +33,7 @@ import org.json.JSONObject
 object E2ee {
     private const val PREFIX = "e2e1:"
     private val rng = SecureRandom()
+    private val sessionKeys = ConcurrentHashMap<String, SecretKeySpec>()
 
     private fun owner(ctx: Context): String = Auth.username(ctx).ifBlank { "legacy" }
     private fun privField(ctx: Context) = "e2ee_priv_" + owner(ctx)
@@ -49,9 +51,16 @@ object E2ee {
         if (storedPub != null && SecretStore.get(ctx, privField(ctx)).isNotBlank()) return storedPub
         val gen = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1"), rng) }
         val pair = gen.generateKeyPair()
-        SecretStore.put(ctx, Base64.encodeToString(pair.private.encoded, Base64.NO_WRAP), privField(ctx))
+        val privateValue = Base64.encodeToString(pair.private.encoded, Base64.NO_WRAP)
+        check(SecretStore.put(ctx, privateValue, privField(ctx))) {
+            "Не удалось сохранить приватный ключ в Android Keystore."
+        }
         val pub = Base64.encodeToString(pair.public.encoded, Base64.NO_WRAP)
-        prefs.edit().putString(pubPref(ctx), pub).apply()
+        if (!prefs.edit().putString(pubPref(ctx), pub).commit()) {
+            SecretStore.put(ctx, "", privField(ctx))
+            throw IllegalStateException("Не удалось сохранить публичный ключ.")
+        }
+        sessionKeys.clear()
         return pub
     }
 
@@ -74,13 +83,19 @@ object E2ee {
 
     private fun sessionKey(ctx: Context, peerPubB64: String): SecretKeySpec? {
         val mine = myKeyPair(ctx) ?: return null
+        val minePub = Base64.encodeToString(mine.public.encoded, Base64.NO_WRAP)
+        val cacheId = owner(ctx) + ":" + minePub + ":" + peerPubB64
+        sessionKeys[cacheId]?.let { return it }
         return try {
             val peerPub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(Base64.decode(peerPubB64, Base64.NO_WRAP)))
             val secret = KeyAgreement.getInstance("ECDH").apply { init(mine.private); doPhase(peerPub, true) }.generateSecret()
             val keys = listOf(mine.public.encoded, peerPub.encoded).sortedBy { Base64.encodeToString(it, Base64.NO_WRAP) }
             val salt = MessageDigest.getInstance("SHA-256").digest("kumar-e2ee-v1".toByteArray() + keys[0] + keys[1])
             val prk = hmac(salt, secret)
-            SecretKeySpec(hmac(prk, "kumar-chat-key".toByteArray() + byteArrayOf(1)), "AES")
+            SecretKeySpec(hmac(prk, "kumar-chat-key".toByteArray() + byteArrayOf(1)), "AES").also {
+                if (sessionKeys.size > 64) sessionKeys.clear()
+                sessionKeys[cacheId] = it
+            }
         } catch (_: Exception) { null }
     }
 
