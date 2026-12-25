@@ -490,7 +490,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         item("Уведомления чата") { showNotificationSettings() }
         item("Поиск по чату") { showChatSearch() }
         item("Kumar Music") { showMusicRoomForCurrentChat() }
-        item("Исчезающие сообщения") { showSecurityMenu() }
+        item(if (dm) "🔒  Защита чата" else "Исчезающие сообщения") { showSecurityMenu() }
         dialog().bottom().setItems(labels.toTypedArray()) { _, i -> actions[i]() }.show()
     }
 
@@ -6698,10 +6698,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         lockButton?.text = "⚙"
     }
 
-    /** New messages are plain chat payloads. Keep legacy E2E decryption below for old history only. */
+    /** Publish the account public key before allowing encrypted direct messages. */
     fun ensureKeyPublished() {
-        // Intentionally disabled: do not generate or publish E2E identity keys.
-        keyBootstrapPending = false
+        if (!isDm() || myKeyPublished || keyBootstrapPending) return
+        keyBootstrapPending = true
+        publishLocalE2eeKey()
     }
 
     private fun publishLocalE2eeKey() {
@@ -6715,6 +6716,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", mine)) { _, error ->
                     keyBootstrapPending = false
                     myKeyPublished = error == null
+                    updateLockIcon()
+                    if (error != null) toast("Не удалось включить шифрование: $error")
                 }
             }
         }
@@ -6734,7 +6737,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         peerKey = key
                         peerKeyState = E2ee.checkPin(ctx, peerId(), key)
                     }
-                    e2eeReady = error == null
+                    e2eeReady = error == null && key.isNotBlank()
                     decrypted.clear()
                     updateLockIcon()
                     renderMessages()
@@ -6799,11 +6802,33 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val body = JSONObject().put("action", "send").put("conv_id", cid).put("idempotency_key", UUID.randomUUID().toString())
         replyTo?.optString("id")?.takeIf { it.isNotBlank() }?.let { body.put("reply_to", it) }
         ttlSeconds(cid).takeIf { it > 0 }?.let { body.put("ttl", it) }
-        // Plain message payload for both direct and group chats. The API remains protected by
-        // authenticated HTTPS; message bodies are not passed to third-party AI services.
-        body.put("type", type).put("text", text)
-        media?.let { body.put("media", it) }
-        extra?.invoke(body)
+        if (isDm()) {
+            if (!encryptionActive()) {
+                ensureKeyPublished()
+                val reason = when {
+                    peerKeyState == E2ee.Pin.CHANGED -> "Ключ собеседника изменился. Сначала проверь код безопасности."
+                    peerKey.isBlank() -> "У собеседника пока нет ключа шифрования. Пусть обновит Jarviss и откроет этот чат."
+                    keyBootstrapPending || !myKeyPublished -> "Подготавливаю ключ шифрования. Повтори отправку через несколько секунд."
+                    else -> "Не удалось безопасно подготовить шифрование. Сообщение не отправлено."
+                }
+                toast(reason)
+                done(reason)
+                return
+            }
+            val plaintext = E2eePayload.encode(type, text, media)
+            val encrypted = E2ee.encrypt(ctx, peerKey, cid, plaintext)
+            if (encrypted.isNullOrBlank()) {
+                val reason = "Не удалось зашифровать сообщение. Оно не отправлено."
+                toast(reason)
+                done(reason)
+                return
+            }
+            body.put("type", "e2e").put("text", encrypted)
+        } else {
+            body.put("type", type).put("text", text)
+            media?.let { body.put("media", it) }
+            extra?.invoke(body)
+        }
         apiRequest(body) { data, error ->
             if (error != null) showDiagnosticError(error) else {
                 replyTo = null
@@ -6830,8 +6855,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showSecurityMenu() {
-        // The menu now contains only the disappearing-message timer.
-        showTtlPicker()
+        if (!isDm()) { showTtlPicker(); return }
+        dialog().bottom().setTitle("Защита личного чата")
+            .setItems(arrayOf("Исчезающие сообщения", "Синхронизация ключа", "Код безопасности")) { _, which ->
+                when (which) {
+                    0 -> showTtlPicker()
+                    1 -> showKeySyncMenu()
+                    2 -> showSafetyNumber()
+                }
+            }.show()
     }
 
     private fun showKeySyncMenu() {
