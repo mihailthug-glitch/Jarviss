@@ -684,12 +684,6 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
             val result = runCatching { call(JSONObject().put("action", "comments").put("post_id", id)) }.getOrNull()
             ui.post {
                 val rows = result?.optJSONArray("comments") ?: JSONArray()
-                val text = StringBuilder()
-                for (i in 0 until rows.length()) {
-                    val row = rows.optJSONObject(i) ?: continue
-                    val name = row.optJSONObject("author")?.optString("name") ?: "Пользователь"
-                    text.append(name).append(": ").append(row.optString("text")).append("\n\n")
-                }
                 val commentsList = LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(2), dp(2), dp(2), dp(6))
