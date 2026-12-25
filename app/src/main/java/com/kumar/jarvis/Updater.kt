@@ -127,7 +127,7 @@ object Updater {
                 }
                 c.disconnect()
                 if (out.length() < 1_000_000L) throw IllegalStateException("Файл загружен не полностью")
-                val actualSha256 = sha256.digest().joinToString("") { "%02x".format(it) }
+                val actualSha256 = sha256.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
                 if (info.sha256.isNotBlank() && !actualSha256.equals(info.sha256, ignoreCase = true)) {
                     throw IllegalStateException("Контрольная сумма APK не совпала. Файл удалён.")
                 }
