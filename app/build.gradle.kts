@@ -23,6 +23,16 @@ android {
         // Public app version stays semantic; CI build number remains available in the release tag.
         versionName = "1.0"
     }
+    // Publish ABI-specific APKs so devices download only the native libraries they need.
+    // Keep a universal APK as a manual fallback for older updater clients.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86_64")
+            isUniversalApk = true
+        }
+    }
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
