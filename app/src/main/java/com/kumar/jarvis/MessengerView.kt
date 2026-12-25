@@ -6322,6 +6322,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         } catch (e: Exception) {
             videoPendingStart = false
             releaseVideoCapture()
+            videoOutputFile?.delete()
+            videoOutputFile = null
+            videoSegmentFiles.forEach { it.delete() }
+            videoSegmentFiles.clear()
             recordingPanel?.visibility = View.GONE
             recordingWaveform?.visibility = View.VISIBLE
             recordingCancelButton?.visibility = View.GONE
@@ -6492,6 +6496,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         try { rec?.reset() } catch (_: Exception) {}
         try { rec?.release() } catch (_: Exception) {}
         releaseVideoCameraOnly()
+        videoOutputFile?.delete()
+        videoOutputFile = null
     }
 
     private fun cancelActiveRecording() {
