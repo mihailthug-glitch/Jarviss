@@ -350,12 +350,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val b = actionButton ?: return
         val hasText = chatInput?.text?.toString()?.isNotBlank() == true
         val recording = recorder != null || circleCam != null
-        b.setImageResource(when {
+        setActionIcon(when {
             recording -> R.drawable.ic_stop
             hasText -> R.drawable.ic_send
             videoCaptureMode -> R.drawable.ic_video
             else -> R.drawable.ic_mic
         })
+        setRecordingPulse(recording)
         val filled = recording || hasText || videoCaptureMode
         b.setColorFilter(if (filled) pal.onAccent else pal.muted)
         b.background = if (filled) round(if (recording) KumarTheme.accent else pal.accent, 24) else null
@@ -365,6 +366,64 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             hasText -> "Отправить сообщение"
             else -> if (videoCaptureMode) "Нажми для режима голоса; удерживай для видеокружка" else "Нажми для режима видео; удерживай для голосового сообщения"
         }
+    }
+
+    private var actionIconRes = 0
+    private var actionPulse: android.animation.ObjectAnimator? = null
+
+    /** Смена иконки с переходом: кнопка уменьшается, поворачивается и появляется уже с новой иконкой. */
+    private fun setActionIcon(res: Int) {
+        val b = actionButton ?: return
+        if (res == actionIconRes) return
+        val first = actionIconRes == 0
+        actionIconRes = res
+        if (first || !KumarTheme.animationsEnabled) {
+            b.setImageResource(res)
+            return
+        }
+        b.animate().cancel()
+        b.animate().rotation(90f).scaleX(0.5f).scaleY(0.5f).alpha(0f).setDuration(110)
+            .withEndAction {
+                b.setImageResource(res)
+                b.rotation = -90f
+                b.animate().rotation(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(220)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1.3f)).start()
+            }.start()
+    }
+
+    /** Пока идёт запись, кнопка мягко пульсирует. */
+    private fun setRecordingPulse(on: Boolean) {
+        val b = actionButton ?: return
+        if (!on || !KumarTheme.animationsEnabled) {
+            actionPulse?.cancel()
+            actionPulse = null
+            b.scaleX = 1f
+            b.scaleY = 1f
+            return
+        }
+        if (actionPulse != null) return
+        actionPulse = android.animation.ObjectAnimator.ofPropertyValuesHolder(
+            b,
+            android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.14f),
+            android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.14f),
+        ).apply {
+            duration = 650
+            repeatCount = android.animation.ObjectAnimator.INFINITE
+            repeatMode = android.animation.ObjectAnimator.REVERSE
+            interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+            start()
+        }
+    }
+
+    /** Панель записи выезжает снизу с затуханием. */
+    private fun animateRecordPanelIn() {
+        val p = recordingPanel ?: return
+        if (!KumarTheme.animationsEnabled) return
+        p.animate().cancel()
+        p.alpha = 0f
+        p.translationY = dp(24).toFloat()
+        p.animate().alpha(1f).translationY(0f).setDuration(240)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
     }
 
     private fun conversationById(id: String): JSONObject? {
@@ -6256,6 +6315,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             recordStartedAt = System.currentTimeMillis()
             recordingCancelled = false
             recordingPanel?.visibility = View.VISIBLE
+            animateRecordPanelIn()
             recordingLocked = false
             recordingCancelButton?.visibility = View.VISIBLE
             recordingSendButton?.visibility = View.GONE
@@ -6314,6 +6374,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         circleSeconds = 0
         recordingLocked = false
         recordingPanel?.visibility = View.VISIBLE
+        animateRecordPanelIn()
         recordingCancelButton?.visibility = View.VISIBLE
         recordingSendButton?.visibility = View.GONE
         recordingFlipButton?.visibility = View.VISIBLE
@@ -6357,6 +6418,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             addView(cam.detachPreview(), FrameLayout.LayoutParams(-1, -1))
         }
         column.addView(circle, LinearLayout.LayoutParams(size, size))
+        if (KumarTheme.animationsEnabled) {
+            circle.scaleX = 0.5f; circle.scaleY = 0.5f; circle.alpha = 0f
+            circle.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(320)
+                .setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+        }
         val timer = tv("00:00", 16f, Color.WHITE, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, 0) }
         column.addView(timer, LinearLayout.LayoutParams(-2, -2))
         val flip = TextView(ctx).apply {
