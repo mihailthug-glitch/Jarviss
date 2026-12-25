@@ -1,16 +1,18 @@
 package com.kumar.jarvis
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /** Проверка новой версии в GitHub Releases. Tag build-signed-N совпадает с versionCode; старые build-N versionName тоже поддерживаются. */
 object Updater {
     const val REPO = "mihailthug-glitch/Jarviss"
-    data class Info(val build: Int, val apkUrl: String, val pageUrl: String, val notes: String)
+    data class Info(val build: Int, val apkUrl: String, val pageUrl: String, val notes: String, val sha256: String = "")
 
     internal fun releaseBuildNumber(versionName: String?, versionCode: Int): Int =
         Regex("^build-(\\d+)$").find(versionName.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
@@ -32,7 +34,7 @@ object Updater {
             val b = p.getInt("update_build", 0)
             val u = p.getString("update_url", "") ?: ""
             if (b > currentBuild(app) && u.isNotBlank()) {
-                post { cb(Info(b, u, p.getString("update_page", u) ?: u, p.getString("update_notes", "") ?: ""), null) }
+                post { cb(Info(b, u, p.getString("update_page", u) ?: u, p.getString("update_notes", "") ?: "", p.getString("update_sha256", "") ?: ""), null) }
             }
             return
         }
@@ -54,14 +56,24 @@ object Updater {
                         val n = Regex("^build-signed-(\\d+)$").find(r.optString("tag_name"))?.groupValues?.get(1)?.toIntOrNull() ?: continue
                         if (n <= best) continue
                         val assets = r.optJSONArray("assets") ?: continue
-                        var apk = ""
+                        val apkAssets = mutableMapOf<String, Pair<String, String>>()
                         for (j in 0 until assets.length()) {
-                            val a = assets.getJSONObject(j)
-                            if (a.optString("name").endsWith(".apk")) { apk = a.optString("browser_download_url"); break }
+                            val asset = assets.getJSONObject(j)
+                            val name = asset.optString("name")
+                            val url = asset.optString("browser_download_url")
+                            if (name.endsWith(".apk") && url.startsWith("https://")) {
+                                val digest = asset.optString("digest").removePrefix("sha256:")
+                                apkAssets[name] = url to digest.takeIf { it.matches(Regex("^[0-9a-fA-F]{64}$")) }.orEmpty()
+                            }
                         }
+                        val preferred = Build.SUPPORTED_ABIS.asSequence()
+                            .mapNotNull { abi -> apkAssets["Jarviss-$abi.apk"] }
+                            .firstOrNull()
+                        val selected = preferred ?: apkAssets["Jarviss.apk"] ?: apkAssets.values.firstOrNull()
+                        val apk = selected?.first.orEmpty()
                         if (apk.isBlank()) continue
                         best = n
-                        result = Info(n, apk, r.optString("html_url", apk), r.optString("body", "").take(1800))
+                        result = Info(n, apk, r.optString("html_url", apk), r.optString("body", "").take(1800), selected?.second.orEmpty())
                     }
                 }
                 c.disconnect()
@@ -72,6 +84,7 @@ object Updater {
                 .putString("update_url", info?.apkUrl ?: "")
                 .putString("update_page", info?.pageUrl ?: "")
                 .putString("update_notes", info?.notes ?: "")
+                .putString("update_sha256", info?.sha256 ?: "")
                 .apply()
             post { cb(if (info != null && info.build > currentBuild(app)) info else null, err) }
         }.start()
@@ -82,15 +95,18 @@ object Updater {
         val app = ctx.applicationContext
         Thread {
             var file: java.io.File? = null
+            var partial: java.io.File? = null
             var err: String? = null
             try {
                 val dir = java.io.File(app.cacheDir, "updates").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
                 val out = java.io.File(dir, "Jarviss-${info.build}.apk")
+                partial = out
                 val c = URL(info.apkUrl).openConnection() as HttpURLConnection
                 c.connectTimeout = 10000; c.readTimeout = 20000
                 c.setRequestProperty("User-Agent", "KumarJarviss")
                 if (c.responseCode != 200) throw IllegalStateException("Сервер ответил ${c.responseCode}")
                 val total = c.contentLengthLong
+                val sha256 = MessageDigest.getInstance("SHA-256")
                 c.inputStream.use { input ->
                     out.outputStream().use { o ->
                         val buf = ByteArray(64 * 1024)
@@ -100,6 +116,7 @@ object Updater {
                             val n = input.read(buf)
                             if (n < 0) break
                             o.write(buf, 0, n)
+                            sha256.update(buf, 0, n)
                             read += n
                             if (total > 0) {
                                 val pc = (read * 100 / total).toInt()
@@ -110,8 +127,15 @@ object Updater {
                 }
                 c.disconnect()
                 if (out.length() < 1_000_000L) throw IllegalStateException("Файл загружен не полностью")
+                val actualSha256 = sha256.digest().joinToString("") { "%02x".format(it) }
+                if (info.sha256.isNotBlank() && !actualSha256.equals(info.sha256, ignoreCase = true)) {
+                    throw IllegalStateException("Контрольная сумма APK не совпала. Файл удалён.")
+                }
                 file = out
-            } catch (e: Exception) { err = e.message ?: "нет связи" }
+            } catch (e: Exception) {
+                partial?.delete()
+                err = e.message ?: "нет связи"
+            }
             post { done(file, err) }
         }.start()
     }
