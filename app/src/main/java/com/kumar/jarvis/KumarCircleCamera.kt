@@ -32,7 +32,7 @@ class KumarCircleCamera(
 ) : LifecycleOwner {
 
     private val registry = LifecycleRegistry(this)
-    override val lifecycle: Lifecycle get() = registry
+    override fun getLifecycle(): Lifecycle = registry
 
     val previewView: PreviewView = PreviewView(ctx).apply {
         scaleType = PreviewView.ScaleType.FILL_CENTER
