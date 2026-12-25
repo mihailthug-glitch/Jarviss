@@ -35,13 +35,66 @@ object E2ee {
     private val rng = SecureRandom()
     private val sessionKeys = ConcurrentHashMap<String, SecretKeySpec>()
 
-    private fun owner(ctx: Context): String = Auth.username(ctx).ifBlank { "legacy" }
+    /** Stable account scope. A missing authenticated user ID must never fall back to a shared "legacy" key. */
+    fun accountScope(ctx: Context): String {
+        val prefs = Brain.prefs(ctx)
+        val username = Auth.username(ctx).trim().lowercase()
+        val accountId = prefs.getString("e2ee_account_id", "").orEmpty()
+        val boundUsername = prefs.getString("e2ee_account_username", "").orEmpty().trim().lowercase()
+        return when {
+            accountId.isNotBlank() && boundUsername == username -> "uid_$accountId"
+            username.isNotBlank() -> "user_$username"
+            else -> "pending"
+        }
+    }
+
+    private fun owner(ctx: Context): String =
+        accountScope(ctx).also { check(it != "pending") { "Жду подтверждения ID аккаунта от сервера перед созданием E2EE-ключа." } }
+
     private fun privField(ctx: Context) = "e2ee_priv_" + owner(ctx)
     private fun pubPref(ctx: Context) = "e2ee_pub_" + owner(ctx)
 
-    fun hasLocalIdentity(ctx: Context): Boolean =
+    /**
+     * Bind local E2EE material to the server-authenticated identity. Existing username-scoped
+     * keys/pins are migrated once; one account's uid-scoped identity is never copied to another.
+     */
+    @Synchronized
+    fun bindServerAccount(ctx: Context, userId: Long) {
+        if (userId == 0L) return
+        val prefs = Brain.prefs(ctx)
+        val currentUsername = Auth.username(ctx).trim().lowercase()
+        val oldOwner = accountScope(ctx)
+        val newOwner = "uid_$userId"
+        if (oldOwner != newOwner && !oldOwner.startsWith("uid_") && oldOwner != "pending") {
+            val oldPrivate = SecretStore.get(ctx, "e2ee_priv_$oldOwner")
+            val oldPublic = prefs.getString("e2ee_pub_$oldOwner", null).orEmpty()
+            if (oldPrivate.isNotBlank() && oldPublic.isNotBlank() &&
+                SecretStore.get(ctx, "e2ee_priv_$newOwner").isBlank()
+            ) {
+                if (SecretStore.put(ctx, oldPrivate, "e2ee_priv_$newOwner")) {
+                    prefs.edit().putString("e2ee_pub_$newOwner", oldPublic).apply()
+                }
+            }
+            val oldPinPrefix = "e2ee_pin_${oldOwner}_"
+            val editor = prefs.edit()
+            prefs.all.forEach { (key, value) ->
+                if (key.startsWith(oldPinPrefix) && value is String) {
+                    editor.putString("e2ee_pin_${newOwner}_${key.removePrefix(oldPinPrefix)}", value)
+                }
+            }
+            editor.apply()
+        }
+        prefs.edit()
+            .putString("e2ee_account_id", userId.toString())
+            .putString("e2ee_account_username", currentUsername)
+            .commit()
+        sessionKeys.clear()
+    }
+
+    fun hasLocalIdentity(ctx: Context): Boolean = runCatching {
         Brain.prefs(ctx).getString(pubPref(ctx), null).orEmpty().isNotBlank() &&
             SecretStore.get(ctx, privField(ctx)).isNotBlank()
+    }.getOrDefault(false)
 
     /** Returns the base64 public key of this account, creating the key pair on first use. */
     @Synchronized
