@@ -6757,7 +6757,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     val blob = msg.optString("text")
                     io.execute {
                         val plain = E2ee.decrypt(ctx, key, cid, blob)
-                        val parsed = plain?.let { try { JSONObject(it) } catch (_: Exception) { null } }
+                        val parsed = plain?.let { E2eePayload.decode(it) }
                         handler.post {
                             decrypting.remove(id)
                             if (cid == activeConvId && key == peerKey) {
