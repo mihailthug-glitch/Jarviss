@@ -578,6 +578,8 @@ class MainActivity : Activity() {
         messenger.onKumarPhoneCommand = { sendPhoneCommand(it) }
         content.addView(feed, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(messenger, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val communities = KumarCommunitiesView(this)
+        content.addView(communities, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val christmasTree = ChristmasTreeView(this)
         val treePage = KumarPull.wrap(christmasTree) { done -> christmasTree.refresh(); KumarPull.later(christmasTree, done) }
         content.addView(treePage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -606,26 +608,28 @@ class MainActivity : Activity() {
         }
         val tabHome = tab(R.drawable.ic_home_feed, "Главная")
         val tabMsg = tab(R.drawable.ic_chat, "Чаты")
-        val tabTree = tab(R.drawable.ic_christmas_tree, "Ёлочка").apply { getChildAt(0).setTag("christmas") }
+        val tabCommunities = tab(R.drawable.ic_community, "Сообщества")
         val tabWallet = tab(R.drawable.ic_wallet, "Market")
         val tabProfile = tab(R.drawable.ic_person, "Профиль")
-        val tabSettings = tab(R.drawable.ic_settings, "Настройки")
-        for (item in listOf(tabHome, tabMsg, tabTree, tabWallet, tabProfile, tabSettings)) {
+        for (item in listOf(tabHome, tabMsg, tabCommunities, tabWallet, tabProfile)) {
             bar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (item !== tabSettings) rightMargin = dp(3)
+                if (item !== tabProfile) rightMargin = dp(3)
             })
         }
         val frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         frame.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         frame.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         var current = 0
+        var profileSubpage: View? = null
+        var chatConversationOpen = false
+        val mainPages = listOf<View>(feed, messenger, communities, marketPage, profilePage)
         fun paint() {
             val mp = messenger.palette()
             val accent = mp.accent
             val dim = mp.muted
             bar.setBackgroundColor(mp.glass)
             window.navigationBarColor = mp.panel
-            val navItems = listOf(tabHome to 0, tabMsg to 1, tabTree to 2, tabWallet to 3, tabProfile to 4, tabSettings to 5)
+            val navItems = listOf(tabHome to 0, tabMsg to 1, tabCommunities to 2, tabWallet to 3, tabProfile to 4)
             for ((t, pageIndex) in navItems) {
                 val on = pageIndex == current
                 val tint = if (on) accent else dim
@@ -637,30 +641,64 @@ class MainActivity : Activity() {
                 (t.getChildAt(1) as TextView).setTextColor(tint)
             }
         }
+        fun showProfileSubpage(page: View) {
+            profileSubpage = page
+            mainPages.forEach { it.visibility = View.GONE }
+            treePage.visibility = if (page === treePage) View.VISIBLE else View.GONE
+            settingsPage.visibility = if (page === settingsPage) View.VISIBLE else View.GONE
+            bar.visibility = View.VISIBLE
+            if (page === treePage) christmasTree.refresh()
+            if (page === settingsPage) refreshDashboard()
+            paint()
+        }
+        fun returnToProfile(): Boolean {
+            if (profileSubpage == null) return false
+            profileSubpage = null
+            treePage.visibility = View.GONE
+            settingsPage.visibility = View.GONE
+            mainPages.forEach { it.visibility = if (it === profilePage) View.VISIBLE else View.GONE }
+            bar.visibility = View.VISIBLE
+            messenger.loadProfile()
+            paint()
+            return true
+        }
         fun select(idx: Int, animate: Boolean) {
-            val pages = listOf<View>(feed, messenger, treePage, marketPage, profilePage, settingsPage)
+            if (idx !in 0..4) return
+            profileSubpage = null
             val forward = idx > current
             current = idx
-            p.edit().putString("nav_tab", listOf("home", "msg", "tree", "market", "profile", "settings")[idx]).apply()
-            for ((i, page) in pages.withIndex()) {
+            p.edit().putString("nav_tab", listOf("home", "msg", "communities", "market", "profile")[idx]).apply()
+            for ((i, page) in mainPages.withIndex()) {
                 page.animate().cancel()
                 page.alpha = 1f; page.translationX = 0f
                 page.visibility = if (i == idx) View.VISIBLE else View.GONE
             }
+            treePage.visibility = View.GONE
+            settingsPage.visibility = View.GONE
+            bar.visibility = if (idx == 1 && chatConversationOpen) View.GONE else View.VISIBLE
             if (animate && KumarTheme.animationsEnabled) {
-                val show = pages[idx]
+                val show = mainPages[idx]
                 show.alpha = 0f; show.translationX = dp(if (forward) 24 else -24).toFloat()
                 show.animate().alpha(1f).translationX(0f).setDuration(180).start()
             }
             paint()
             messenger.setScreenVisible(idx == 1)
-            if (idx == 2) christmasTree.refresh()
+            if (idx == 2) communities.refresh()
             if (idx == 3) market.onSelected()
             if (idx == 4) messenger.loadProfile()
-            if (idx == 5) refreshDashboard()
             window.statusBarColor = messenger.palette().bg
         }
         messenger.onOpenProfile = { if (current != 4) select(4, true) }
+        messenger.onOpenSettings = { showProfileSubpage(settingsPage) }
+        messenger.onOpenTree = { showProfileSubpage(treePage) }
+        messenger.onConversationVisibility = { visible ->
+            chatConversationOpen = visible
+            if (current == 1 && profileSubpage == null) bar.visibility = if (visible) View.GONE else View.VISIBLE
+        }
+        communities.onOpenConversation = { conversation ->
+            if (current != 1) select(1, true)
+            messenger.openConversationFromExternal(conversation)
+        }
         messenger.onOpenFeedPost = { postId ->
             if (current != 0) select(0, true)
             feedView?.openPost(postId)
@@ -671,23 +709,19 @@ class MainActivity : Activity() {
         market.onItemsChanged = { messenger.refreshProfileAppearance() }
         openMessengerTab = { if (current != 1) select(1, false) }
         backHandler = {
-            if (current == 1) {
-                messenger.handleBackPressed()
-            } else if (current == 5 && currentPanel != "home") {
-                showPanel("home")
-                true
-            } else {
-                select(1, true)
-                true
+            when {
+                returnToProfile() -> true
+                current == 1 -> messenger.handleBackPressed()
+                currentPanel != "home" -> { showPanel("home"); true }
+                else -> { select(1, true); true }
             }
         }
         messenger.onPalette = { paint(); window.statusBarColor = it.bg }
-        tabHome.setOnClickListener { if (current != 0) select(0, true) }
-        tabMsg.setOnClickListener { if (current != 1) select(1, true) }
-        tabTree.setOnClickListener { if (current != 2) select(2, true) }
-        tabWallet.setOnClickListener { if (current != 3) select(3, true) }
-        tabProfile.setOnClickListener { if (current != 4) select(4, true) }
-        tabSettings.setOnClickListener { if (current != 5) select(5, true) }
+        tabHome.setOnClickListener { if (current != 0 || profileSubpage != null) select(0, true) }
+        tabMsg.setOnClickListener { if (current != 1 || profileSubpage != null) select(1, true) }
+        tabCommunities.setOnClickListener { if (current != 2 || profileSubpage != null) select(2, true) }
+        tabWallet.setOnClickListener { if (current != 3 || profileSubpage != null) select(3, true) }
+        tabProfile.setOnClickListener { if (current != 4 || profileSubpage != null) select(4, true) }
         setContentView(frame)
         select(current, false)
         consumeIncomingCallIntent(intent)
