@@ -2415,7 +2415,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
         }
         videoPreview = preview
-        recordPanel.addView(preview, LinearLayout.LayoutParams(dp(58), dp(58)).apply { leftMargin = dp(6) })
+        recordPanel.addView(preview, LinearLayout.LayoutParams(dp(96), dp(96)).apply { leftMargin = dp(6) })
 
         fun recordControl(label: String, description: String, color: Int, action: () -> Unit) =
             TextView(ctx).apply {
@@ -5665,83 +5665,114 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showSettings() {
+        val prefs = MessengerPrefs.p(ctx)
+        val page = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.bg)
+            isClickable = true
+        }
+        fun close() { removeView(page) }
+        fun reopen() { removeView(page); showSettings() }
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(10), dp(12), dp(10))
+            background = round(pal.panel, 0)
+            elevation = dp(4).toFloat()
+        }
+        header.addView(flatIcon(R.drawable.ic_back, "Назад") { close() }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        header.addView(tv("Настройки мессенджера", 17f, pal.text, true), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
+        page.addView(header, LinearLayout.LayoutParams(-1, -2))
+        val content = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(32)) }
+        val scroll = ScrollView(ctx).apply { isFillViewport = true; addView(content) }
+        page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun section(name: String) {
+            content.addView(tv(name.uppercase(), 11f, pal.accent, true).apply { setPadding(dp(4), dp(18), 0, dp(8)) })
+        }
+        fun row(name: String, value: String, action: () -> Unit) {
+            val item = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(14), dp(14), dp(14))
+                background = round(pal.panel, 16, pal.hair)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { action() }
+            }
+            item.addView(tv(name, 14f, pal.text, true), LinearLayout.LayoutParams(0, -2, 1f))
+            item.addView(tv(value, 12f, pal.accent, true))
+            content.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        fun choose(title: String, options: Array<String>, onPick: (Int) -> Unit) {
+            dialog().setTitle(title).setItems(options) { _, i -> onPick(i) }.setNegativeButton("Отмена", null).show()
+        }
+        fun onOff(value: Boolean) = if (value) "ВКЛ" else "ВЫКЛ"
         val themes = arrayOf("Как в системе", "Тёмная", "Светлая")
-        val keys = arrayOf("system", "dark", "light")
-        val sizes = arrayOf("Мелкий", "Обычный", "Крупный")
+        val themeKeys = arrayOf("system", "dark", "light")
         val schemes = arrayOf("Blood Red", "Ocean", "Violet", "Emerald")
         val schemeKeys = arrayOf("blood", "ocean", "violet", "emerald")
         val wallpapers = arrayOf("Стандартные обои", "Чёрный графит", "Красный градиент", "Фиолетовый космос")
-        val items = arrayOf(
-            "Оформление: " + themes[keys.indexOf(MessengerPrefs.theme(ctx)).coerceAtLeast(0)],
-            "Цветовая схема: " + schemes[schemeKeys.indexOf(MessengerPrefs.p(ctx).getString("scheme", "blood")).coerceAtLeast(0)],
-            "Обои чатов: " + wallpapers[MessengerPrefs.p(ctx).getInt("chat_wallpaper", 0).coerceIn(0, 3)],
-            "Анимированный аватар: " + if (MessengerPrefs.p(ctx).getBoolean("animated_avatar", true)) "ВКЛ" else "ВЫКЛ",
-            "Моё музыкальное приветствие: " + if (MessengerPrefs.p(ctx).getBoolean("profile_intro_enabled", true)) "ВКЛ" else "ВЫКЛ",
-            "Проигрывать приветствия собеседников: " + if (MessengerPrefs.p(ctx).getBoolean("play_profile_greetings", true)) "ВКЛ" else "ВЫКЛ",
-            "Размер текста: " + sizes[when { MessengerPrefs.textScale(ctx) < 0.95f -> 0; MessengerPrefs.textScale(ctx) > 1.05f -> 2; else -> 1 }],
-            "Новогоднее оформление: " + if (MessengerPrefs.p(ctx).getBoolean("christmas_theme", true)) "ВКЛ" else "ВЫКЛ",
-            "Kumar Music • музыкальные комнаты",
-            "Проверить авторизацию и сервер",
-            "О приложении (build " + Updater.currentBuild(ctx) + ")"
-        )
-        dialog().setTitle("Настройки мессенджера").setItems(items) { _, i ->
-            when (i) {
-                0 -> dialog().setTitle("Оформление").setItems(themes) { _, j ->
-                    MessengerPrefs.p(ctx).edit().putString("theme", keys[j]).apply()
-                    rebuild()
-                }.show()
-                1 -> dialog().setTitle("Цветовая схема").setItems(schemes) { _, j ->
-                    MessengerPrefs.p(ctx).edit().putString("scheme", schemeKeys[j]).apply()
-                    rebuild()
-                }.show()
-                2 -> dialog().setTitle("Обои чатов").setItems(wallpapers) { _, j ->
-                    MessengerPrefs.p(ctx).edit().putInt("chat_wallpaper", j).apply()
-                    rebuild()
-                }.show()
-                3 -> {
-                    val enabled = !MessengerPrefs.p(ctx).getBoolean("animated_avatar", true)
-                    MessengerPrefs.p(ctx).edit().putBoolean("animated_avatar", enabled).apply()
-                    toast(if (enabled) "Анимация аватара включена." else "Анимация аватара выключена.")
-                    rebuild()
-                }
-                4 -> {
-                    val enabled = !MessengerPrefs.p(ctx).getBoolean("profile_intro_enabled", true)
-                    MessengerPrefs.p(ctx).edit().putBoolean("profile_intro_enabled", enabled).apply()
-                    apiRequest(JSONObject().put("action", "profile_music_update").put("enabled", enabled)) { _, err ->
-                        if (err != null) toast(err) else toast(if (enabled) "Музыкальное приветствие включено." else "Музыкальное приветствие выключено.")
-                    }
-                }
-                5 -> {
-                    val enabled = !MessengerPrefs.p(ctx).getBoolean("play_profile_greetings", true)
-                    MessengerPrefs.p(ctx).edit().putBoolean("play_profile_greetings", enabled).apply()
-                    if (!enabled) {
-                        introFadeRunnable?.let { handler.removeCallbacks(it) }
-                        try { introPlayer?.stop() } catch (_: Exception) {}
-                        try { introPlayer?.release() } catch (_: Exception) {}
-                        introPlayer = null
-                    }
-                    toast(if (enabled) "Музыка собеседников включена." else "Музыка собеседников отключена.")
-                }
-                6 -> dialog().setTitle("Размер текста").setItems(sizes) { _, j ->
-                    MessengerPrefs.p(ctx).edit().putFloat("text_scale", floatArrayOf(0.9f, 1f, 1.15f)[j]).apply()
-                    rebuild()
-                }.show()
-                7 -> {
-                    val enabled = !MessengerPrefs.p(ctx).getBoolean("christmas_theme", true)
-                    MessengerPrefs.p(ctx).edit().putBoolean("christmas_theme", enabled).apply()
-                    onFestiveThemeChanged?.invoke(enabled)
-                    toast(if (enabled) "Новогоднее оформление включено." else "Новогоднее оформление выключено.")
-                    rebuild()
-                }
-                8 -> showMusicRoomInfo()
-                9 -> checkServer()
-                10 -> dialog().setTitle("Kumar Messenger").setMessage(
-                    "Jarviss build " + Updater.currentBuild(ctx) + ".\nПрофиль с QR-кодом, локальная персонализация, чаты и звонки."
-                ).setPositiveButton("OK", null).show()
-            }
-        }.setNegativeButton("Закрыть", null).show()
-    }
+        val sizes = arrayOf("Мелкий", "Обычный", "Крупный")
 
+        section("Внешний вид")
+        row("Тема приложения", themes[themeKeys.indexOf(MessengerPrefs.theme(ctx)).coerceAtLeast(0)]) {
+            choose("Тема приложения", themes) { i -> prefs.edit().putString("theme", themeKeys[i]).apply(); close(); rebuild() }
+        }
+        row("Цветовая схема", schemes[schemeKeys.indexOf(prefs.getString("scheme", "blood")).coerceAtLeast(0)]) {
+            choose("Цветовая схема", schemes) { i -> prefs.edit().putString("scheme", schemeKeys[i]).apply(); close(); rebuild() }
+        }
+        row("Обои чатов", wallpapers[prefs.getInt("chat_wallpaper", 0).coerceIn(0, 3)]) {
+            choose("Обои чатов", wallpapers) { i -> prefs.edit().putInt("chat_wallpaper", i).apply(); close(); rebuild() }
+        }
+        row("Размер текста", sizes[when { MessengerPrefs.textScale(ctx) < 0.95f -> 0; MessengerPrefs.textScale(ctx) > 1.05f -> 2; else -> 1 }]) {
+            choose("Размер текста", sizes) { i ->
+                prefs.edit().putFloat("text_scale", floatArrayOf(0.9f, 1f, 1.15f)[i]).apply(); close(); rebuild()
+            }
+        }
+        row("Новогоднее оформление", onOff(prefs.getBoolean("christmas_theme", true))) {
+            val enabled = !prefs.getBoolean("christmas_theme", true)
+            prefs.edit().putBoolean("christmas_theme", enabled).apply()
+            onFestiveThemeChanged?.invoke(enabled)
+            toast(if (enabled) "Новогоднее оформление включено." else "Новогоднее оформление выключено.")
+            close(); rebuild()
+        }
+
+        section("Профиль и музыка")
+        row("Анимированный аватар", onOff(prefs.getBoolean("animated_avatar", true))) {
+            val enabled = !prefs.getBoolean("animated_avatar", true)
+            prefs.edit().putBoolean("animated_avatar", enabled).apply()
+            reopen()
+        }
+        row("Моё музыкальное приветствие", onOff(prefs.getBoolean("profile_intro_enabled", true))) {
+            val enabled = !prefs.getBoolean("profile_intro_enabled", true)
+            prefs.edit().putBoolean("profile_intro_enabled", enabled).apply()
+            apiRequest(JSONObject().put("action", "profile_music_update").put("enabled", enabled)) { _, err ->
+                toast(err ?: if (enabled) "Музыкальное приветствие включено." else "Музыкальное приветствие выключено.")
+            }
+            reopen()
+        }
+        row("Приветствия собеседников", onOff(prefs.getBoolean("play_profile_greetings", true))) {
+            val enabled = !prefs.getBoolean("play_profile_greetings", true)
+            prefs.edit().putBoolean("play_profile_greetings", enabled).apply()
+            if (!enabled) {
+                introFadeRunnable?.let { handler.removeCallbacks(it) }
+                try { introPlayer?.stop() } catch (_: Exception) {}
+                try { introPlayer?.release() } catch (_: Exception) {}
+                introPlayer = null
+            }
+            reopen()
+        }
+        row("Kumar Music", "Комнаты") { close(); showMusicRoomInfo() }
+
+        section("Диагностика")
+        row("Проверить сервер", "Тест") { close(); checkServer() }
+        row("О приложении", "Build ${Updater.currentBuild(ctx)}") {
+            dialog().setTitle("Kumar Messenger").setMessage(
+                "Jarviss build " + Updater.currentBuild(ctx) + ".\nПрофиль с QR-кодом, локальная персонализация, чаты и звонки."
+            ).setPositiveButton("OK", null).show()
+        }
+        addView(page, FrameLayout.LayoutParams(-1, -1))
+    }
 
     private fun showMusicRoomInfo() {
         if (activeConvId != null) { showMusicRoomForCurrentChat(); return }
@@ -5785,6 +5816,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var introPlayer: MediaPlayer? = null
     private var introFadeRunnable: Runnable? = null
     private var playingVoiceId: String? = null
+    private var activeCircleVideo: android.widget.VideoView? = null
     private var voiceWaveform: KumarWaveformView? = null
     private var recorder: MediaRecorder? = null
     private var recordFile: java.io.File? = null
@@ -5812,87 +5844,120 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Round video-note preview with a real frame thumbnail and a clear play affordance. */
     private fun videoNoteBubble(id: String, media: JSONObject, mine: Boolean): View {
-        val size = dp(112)
-        val frame = FrameLayout(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(size, size).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(4)
-            }
-            clipToOutline = true
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.rgb(40, 16, 25))
-                setStroke(dp(2), if (mine) Color.WHITE else pal.accent)
-            }
-            elevation = dp(3).toFloat()
-            contentDescription = "Видеокружок, длительность ${media.optInt("duration")} секунд"
-            setOnClickListener { playVideoAttachment(id, media) }
-        }
-        val thumbnail = ImageView(ctx).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(if (mine) KumarTheme.alpha(pal.accent, 190) else Color.rgb(77, 20, 38))
-            }
-            clipToOutline = true
-        }
-        frame.addView(thumbnail, FrameLayout.LayoutParams(-1, -1))
-        frame.addView(View(ctx).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(10, 0, 0, 0), Color.argb(100, 0, 0, 0))
-            ).apply { shape = GradientDrawable.OVAL }
-        }, FrameLayout.LayoutParams(-1, -1))
-        frame.addView(TextView(ctx).apply {
-            text = "▶"
-            textSize = 23f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(165, 12, 12, 16))
-                setStroke(dp(1), Color.argb(180, 255, 255, 255))
-            }
-            elevation = dp(4).toFloat()
-        }, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER))
         val seconds = media.optInt("duration").coerceAtLeast(0)
-        frame.addView(TextView(ctx).apply {
-            text = "%d:%02d".format(seconds / 60, seconds % 60)
-            textSize = 10f
+        val total = "%d:%02d".format(seconds / 60, seconds % 60)
+        val size = (resources.displayMetrics.widthPixels * 0.5f).toInt().coerceIn(dp(150), dp(200))
+        val column = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val frame = FrameLayout(ctx).apply {
+            clipToOutline = true
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(20, 12, 18))
+                setStroke(dp(3), if (mine) Color.WHITE else pal.accent)
+            }
+            contentDescription = "Видеокружок, длительность $total"
+        }
+        val video = android.widget.VideoView(ctx)
+        frame.addView(video, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        val badge = TextView(ctx).apply {
+            text = "▶"
+            textSize = 24f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.argb(170, 0, 0, 0))
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.argb(150, 0, 0, 0)) }
+        }
+        frame.addView(badge, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER))
+        val seek = android.widget.SeekBar(ctx).apply {
+            max = seconds * 1000
+            progressTintList = android.content.res.ColorStateList.valueOf(pal.accent)
+            thumbTintList = android.content.res.ColorStateList.valueOf(pal.accent)
+        }
+        val timer = tv("0:00 / $total", 10.5f, pal.muted, true).apply { gravity = Gravity.CENTER }
+        var prepared = false
+        val tick = object : Runnable {
+            override fun run() {
+                if (!prepared) return
+                seek.progress = video.currentPosition
+                timer.text = "%d:%02d / %s".format(video.currentPosition / 60000, (video.currentPosition / 1000) % 60, total)
+                if (video.isPlaying) handler.postDelayed(this, 250)
             }
-            setPadding(dp(7), dp(3), dp(7), dp(3))
-        }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = dp(8)
+        }
+        fun showPlaying(playing: Boolean) {
+            badge.text = if (playing) "❚❚" else "▶"
+            badge.alpha = if (playing) 0.25f else 1f
+        }
+        fun stopCircle() {
+            handler.removeCallbacks(tick)
+            if (activeCircleVideo === video) activeCircleVideo = null
+            try { video.stopPlayback() } catch (_: Exception) {}
+            showPlaying(false)
+        }
+        seek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
+                if (fromUser && prepared) video.seekTo(progress)
+            }
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar) {}
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar) {}
         })
-        val file = java.io.File(ctx.cacheDir, "chat_video_${id}.mp4")
-        val encoded = media.optString("data")
-        if (file.exists() || encoded.isNotBlank()) {
+        frame.setOnClickListener {
+            if (prepared) {
+                if (video.isPlaying) {
+                    video.pause(); handler.removeCallbacks(tick); showPlaying(false)
+                } else {
+                    activeCircleVideo?.takeIf { it !== video }?.let { try { it.pause() } catch (_: Exception) {} }
+                    activeCircleVideo = video
+                    video.start(); showPlaying(true); handler.post(tick)
+                }
+                return@setOnClickListener
+            }
+            val file = java.io.File(ctx.cacheDir, "chat_video_$id.mp4")
+            val encoded = media.optString("data")
+            if (!file.exists() && encoded.isBlank()) { toast("Видео недоступно."); return@setOnClickListener }
             io.execute {
-                val bitmap = try {
+                val ready = try {
                     if (!file.exists()) {
                         val bytes = Base64.decode(encoded, Base64.DEFAULT)
-                        if (bytes.size > 450_000 || bytes.isEmpty()) throw IllegalStateException("Invalid video")
+                        if (bytes.isEmpty() || bytes.size > 450_000) throw IllegalStateException("Invalid video")
                         file.writeBytes(bytes)
                     }
-                    val retriever = android.media.MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(file.absolutePath)
-                        retriever.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    } finally {
-                        retriever.release()
+                    true
+                } catch (_: Exception) { false }
+                handler.post {
+                    if (!ready) { toast("Не удалось открыть кружок."); return@post }
+                    if (!frame.isAttachedToWindow) return@post
+                    video.setVideoPath(file.absolutePath)
+                    video.setOnPreparedListener { player ->
+                        prepared = true
+                        seek.max = player.duration.coerceAtLeast(1)
+                        activeCircleVideo?.takeIf { it !== video }?.let { try { it.pause() } catch (_: Exception) {} }
+                        activeCircleVideo = video
+                        player.start()
+                        showPlaying(true)
+                        handler.post(tick)
                     }
-                } catch (_: Exception) { null }
-                if (bitmap != null) handler.post {
-                    if (thumbnail.isAttachedToWindow) thumbnail.setImageBitmap(bitmap)
+                    video.setOnCompletionListener {
+                        handler.removeCallbacks(tick)
+                        seek.progress = 0
+                        timer.text = "0:00 / $total"
+                        showPlaying(false)
+                        it.seekTo(0)
+                    }
+                    video.setOnErrorListener { _, _, _ -> toast("Этот формат кружка не поддерживается."); stopCircle(); true }
                 }
             }
         }
-        return frame
+        frame.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) { stopCircle() }
+        })
+        column.addView(frame, LinearLayout.LayoutParams(size, size).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        column.addView(seek, LinearLayout.LayoutParams(size, -2).apply { topMargin = dp(6) })
+        column.addView(timer, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(2) })
+        return column
     }
 
     private fun mediaViewFor(msg: JSONObject, type: String, mine: Boolean): View? {
@@ -5981,37 +6046,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     setOnClickListener { playVideoAttachment(id, media) }
                 }
             }
-            "voice" -> {
-                val media = msg.optJSONObject("media") ?: return null
-                val secs = media.optInt("duration")
-                val label = "%d:%02d".format(secs / 60, secs % 60)
-                val playing = playingVoiceId == id
-                val row = LinearLayout(ctx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, dp(4), dp(4), dp(4))
-                    contentDescription = "Голосовое сообщение, длительность $label"
-                }
-                val play = TextView(ctx).apply {
-                    text = if (playing) "Ⅱ" else "▶"
-                    textSize = 17f
-                    gravity = Gravity.CENTER
-                    setTextColor(if (mine) pal.onAccent else pal.accent)
-                    background = round(if (mine) Color.argb(45, 255, 255, 255) else pal.glass, 24)
-                    contentDescription = if (playing) "Пауза голосового сообщения" else "Воспроизвести голосовое сообщение"
-                    setOnClickListener { toggleVoice(id, media.optString("data")) }
-                }
-                row.addView(play, LinearLayout.LayoutParams(dp(34), dp(34)))
-                val wave = KumarWaveformView(ctx).apply {
-                    colors(if (mine) pal.onAccent else pal.accent, if (mine) Color.argb(120, 255,255,255) else pal.muted)
-                    if (playing) voiceWaveform = this
-                }
-                row.addView(wave, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
-                    leftMargin = dp(10); rightMargin = dp(8)
-                })
-                row.addView(tv(label, 10.5f, if (mine) pal.onAccent else pal.muted, true))
-                return row
-            }
+            "voice" -> return voiceCardView(id, media = msg.optJSONObject("media") ?: return null, mine = mine)
         }
         return null
     }
@@ -6148,6 +6183,37 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 handler.post { toast(message) }
             }
         }
+    }
+
+    private fun voiceCardView(id: String, media: JSONObject, mine: Boolean): View {
+        val secs = media.optInt("duration").coerceAtLeast(0)
+        val label = "%d:%02d".format(secs / 60, secs % 60)
+        val playing = playingVoiceId == id
+        val accent = if (mine) pal.onAccent else pal.accent
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(12), dp(8))
+            background = round(if (mine) Color.argb(40, 255, 255, 255) else pal.glass, 18)
+            contentDescription = "Голосовое сообщение, длительность $label"
+        }
+        val play = TextView(ctx).apply {
+            text = if (playing) "❚❚" else "▶"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(if (mine) pal.accent else pal.onAccent)
+            background = round(accent, 22)
+            contentDescription = if (playing) "Пауза" else "Воспроизвести"
+            setOnClickListener { toggleVoice(id, media.optString("data")) }
+        }
+        card.addView(play, LinearLayout.LayoutParams(dp(44), dp(44)))
+        val wave = KumarWaveformView(ctx).apply {
+            colors(accent, if (mine) Color.argb(110, 255, 255, 255) else pal.muted)
+            if (playing) voiceWaveform = this
+        }
+        card.addView(wave, LinearLayout.LayoutParams(0, dp(32), 1f).apply { leftMargin = dp(10); rightMargin = dp(10) })
+        card.addView(tv(label, 11f, if (mine) pal.onAccent else pal.muted, true))
+        return card
     }
 
     private fun playVideoAttachment(id: String, media: JSONObject) {

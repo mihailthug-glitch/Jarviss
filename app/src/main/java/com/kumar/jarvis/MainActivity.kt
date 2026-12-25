@@ -609,18 +609,19 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(TextView(this@MainActivity).apply {
                 text = "Настройки мессенджера  ›"
-                textSize = 14f
+                textSize = 13f
                 setTextColor(Color.WHITE)
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), 0, dp(16), 0)
+                setPadding(dp(14), 0, dp(14), 0)
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(15).toFloat()
+                    cornerRadius = dp(20).toFloat()
                     setColor(KumarTheme.accent)
                 }
                 setOnClickListener { messenger.openMessengerSettings() }
-            }, LinearLayout.LayoutParams(-1, dp(48)).apply {
-                leftMargin = dp(16); rightMargin = dp(16); bottomMargin = dp(10)
+            }, LinearLayout.LayoutParams(-2, dp(40)).apply {
+                gravity = Gravity.END
+                leftMargin = dp(16); rightMargin = dp(16); topMargin = dp(8); bottomMargin = dp(8)
             })
             addView(settingsPage, LinearLayout.LayoutParams(-1, 0, 1f))
         }
