@@ -5714,6 +5714,91 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
+    /** Round video-note preview with a real frame thumbnail and a clear play affordance. */
+    private fun videoNoteBubble(id: String, media: JSONObject, mine: Boolean): View {
+        val size = dp(112)
+        val frame = FrameLayout(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            }
+            clipToOutline = true
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(40, 16, 25))
+                setStroke(dp(2), if (mine) Color.WHITE else pal.accent)
+            }
+            elevation = dp(3).toFloat()
+            contentDescription = "Видеокружок, длительность ${media.optInt("duration")} секунд"
+            setOnClickListener { playVideoAttachment(id, media) }
+        }
+        val thumbnail = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (mine) KumarTheme.alpha(pal.accent, 190) else Color.rgb(77, 20, 38))
+            }
+            clipToOutline = true
+        }
+        frame.addView(thumbnail, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(View(ctx).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.argb(10, 0, 0, 0), Color.argb(100, 0, 0, 0))
+            ).apply { shape = GradientDrawable.OVAL }
+        }, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(TextView(ctx).apply {
+            text = "▶"
+            textSize = 23f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(165, 12, 12, 16))
+                setStroke(dp(1), Color.argb(180, 255, 255, 255))
+            }
+            elevation = dp(4).toFloat()
+        }, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER))
+        val seconds = media.optInt("duration").coerceAtLeast(0)
+        frame.addView(TextView(ctx).apply {
+            text = "%d:%02d".format(seconds / 60, seconds % 60)
+            textSize = 10f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.argb(170, 0, 0, 0))
+            }
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(8)
+        })
+        val file = java.io.File(ctx.cacheDir, "chat_video_${id}.mp4")
+        val encoded = media.optString("data")
+        if (file.exists() || encoded.isNotBlank()) {
+            io.execute {
+                val bitmap = try {
+                    if (!file.exists()) {
+                        val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                        if (bytes.size > 450_000 || bytes.isEmpty()) throw IllegalStateException("Invalid video")
+                        file.writeBytes(bytes)
+                    }
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(file.absolutePath)
+                        retriever.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } finally {
+                        retriever.release()
+                    }
+                } catch (_: Exception) { null }
+                if (bitmap != null) handler.post {
+                    if (thumbnail.isAttachedToWindow) thumbnail.setImageBitmap(bitmap)
+                }
+            }
+        }
+        return frame
+    }
+
     private fun mediaViewFor(msg: JSONObject, type: String, mine: Boolean): View? {
         val id = msg.optString("id")
         when (type) {
@@ -5793,26 +5878,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "file" -> {
                 val media = msg.optJSONObject("media") ?: return null
                 if (!media.optString("mime").lowercase().startsWith("video/")) return null
-                if (media.optString("name") == "video_note") {
-                    return TextView(ctx).apply {
-                        text = "▶\\nВидеокружок"
-                        textSize = 11f
-                        gravity = Gravity.CENTER
-                        setTextColor(if (mine) pal.onAccent else Color.WHITE)
-                        typeface = Typeface.DEFAULT_BOLD
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(if (mine) KumarTheme.alpha(pal.accent, 190) else Color.rgb(77, 20, 38))
-                            setStroke(dp(2), if (mine) Color.WHITE else pal.accent)
-                        }
-                        elevation = dp(3).toFloat()
-                        contentDescription = "Воспроизвести видеокружок, длительность ${media.optInt("duration")} секунд"
-                        setOnClickListener { playVideoAttachment(id, media) }
-                        layoutParams = LinearLayout.LayoutParams(dp(82), dp(82)).apply {
-                            topMargin = dp(4); bottomMargin = dp(4)
-                        }
-                    }
-                }
+                if (media.optString("name") == "video_note") return videoNoteBubble(id, media, mine)
                 return tv("▶  Видео · " + media.optString("name").ifBlank { "Открыть" }, 13f,
                     if (mine) pal.onAccent else pal.accent, true).apply {
                     setPadding(0, dp(7), dp(8), dp(4))
