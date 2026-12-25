@@ -56,9 +56,8 @@ class KumarCircleRecorderView(
         text = "0:00,0"
     }
     private val hint = TextView(ctx).apply {
-        textSize = 14f
-        gravity = Gravity.CENTER
-        maxLines = 1
+        visibility = View.GONE
+        contentDescription = "Управление записью видеокружка"
     }
     private val pauseButton = icon(R.drawable.ic_rec_pause, "Пауза") { onPause() }
     private val cancelButton = TextView(ctx).apply {
@@ -122,7 +121,6 @@ class KumarCircleRecorderView(
             setPadding(dp(16), 0, dp(8), 0)
             addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)))
             addView(timer, LinearLayout.LayoutParams(dp(76), -2).apply { leftMargin = dp(10) })
-            addView(hint, LinearLayout.LayoutParams(0, -1, 1f))
         }
         val send = icon(R.drawable.ic_rec_send, "Отправить кружок") { onSend() }.apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accent) }
@@ -165,21 +163,16 @@ class KumarCircleRecorderView(
         setOnClickListener { action() }
     }
 
-    /** Пока палец держат, показываем подсказку жестов, после закрепления появляется «Отмена». */
+    /** Gesture controls remain available without showing instructional overlays. */
     fun setLocked(value: Boolean) {
         locked = value
-        hint.text = when {
-            review -> "Отправить или удалить"
-            value -> "Отмена"
-            else -> "‹ удалить · ↑ замок"
-        }
-        hint.setTextColor(if (value) Color.rgb(110, 180, 240) else Color.argb(170, 255, 255, 255))
-        hint.setOnClickListener(if (value) OnClickListener { onCancel() } else null)
-        pauseButton.visibility = if (value && !review) View.VISIBLE else View.INVISIBLE
+        hint.visibility = View.GONE
+        hint.setOnClickListener(null)
+        pauseButton.visibility = if (value && !review) View.VISIBLE else View.GONE
     }
 
     fun showCancelHint() {
-        if (!locked) hint.text = "Отпусти, чтобы удалить"
+        hint.visibility = View.GONE
     }
 
     fun setReview(value: Boolean) {

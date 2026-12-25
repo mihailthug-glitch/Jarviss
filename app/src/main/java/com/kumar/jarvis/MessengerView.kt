@@ -359,7 +359,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             videoCaptureMode -> R.drawable.ic_video
             else -> R.drawable.ic_mic
         })
-        setRecordingPulse(recording && !recordingPaused && circleCam?.paused != true)
         val filled = recording || hasText || videoCaptureMode
         b.setColorFilter(if (filled) pal.onAccent else pal.muted)
         b.background = if (filled) GradientDrawable(
@@ -370,7 +369,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setStroke(dp(1), Color.argb(190, 255, 111, 124))
         } else null
         b.elevation = if (recording) dp(8).toFloat() else dp(2).toFloat()
-        b.setPadding(dp(11), dp(11), dp(11), dp(11))
+        b.setPadding(dp(15), dp(15), dp(15), dp(15))
         b.contentDescription = when {
             recording -> "Запись идёт. Вверх — закрепить, влево — удалить"
             hasText -> "Отправить сообщение"
@@ -379,50 +378,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private var actionIconRes = 0
-    private var actionPulse: android.animation.ObjectAnimator? = null
 
-    /** Смена иконки с переходом: кнопка уменьшается, поворачивается и появляется уже с новой иконкой. */
+    /** Replace the drawable directly: never animate the ImageView itself, so its icon cannot fade out or fight touch feedback. */
     private fun setActionIcon(res: Int) {
-        val b = actionButton ?: return
-        if (res == actionIconRes) return
-        val first = actionIconRes == 0
+        val button = actionButton ?: return
+        if (res == actionIconRes && button.drawable != null) return
         actionIconRes = res
-        if (first || !KumarTheme.animationsEnabled) {
-            b.setImageResource(res)
-            return
-        }
-        b.animate().cancel()
-        b.animate().rotation(90f).scaleX(0.5f).scaleY(0.5f).alpha(0f).setDuration(110)
-            .withEndAction {
-                b.setImageResource(res)
-                b.rotation = -90f
-                b.animate().rotation(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(220)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(1.3f)).start()
-            }.start()
-    }
-
-    /** Пока идёт запись, кнопка мягко пульсирует. */
-    private fun setRecordingPulse(on: Boolean) {
-        val b = actionButton ?: return
-        if (!on || !KumarTheme.animationsEnabled) {
-            actionPulse?.cancel()
-            actionPulse = null
-            b.scaleX = 1f
-            b.scaleY = 1f
-            return
-        }
-        if (actionPulse != null) return
-        actionPulse = android.animation.ObjectAnimator.ofPropertyValuesHolder(
-            b,
-            android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.14f),
-            android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.14f),
-        ).apply {
-            duration = 650
-            repeatCount = android.animation.ObjectAnimator.INFINITE
-            repeatMode = android.animation.ObjectAnimator.REVERSE
-            interpolator = android.view.animation.AccelerateDecelerateInterpolator()
-            start()
-        }
+        button.animate().cancel()
+        button.alpha = 1f
+        button.rotation = 0f
+        button.scaleX = 1f
+        button.scaleY = 1f
+        button.setImageResource(res)
     }
 
     /** Панель записи выезжает снизу с затуханием. */
@@ -2454,11 +2421,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         val recordInfo = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val recordTitle = tv("●  00:00", 14f, Color.rgb(255, 70, 86), true)
-        val recordHint = tv("Вверх — закрепить · влево — удалить", 9.5f, pal.muted)
+        val recordHint = tv("", 9.5f, pal.muted).apply { visibility = View.GONE }
         recordingCaption = recordTitle
         recordingHint = recordHint
         recordInfo.addView(recordTitle)
-        recordInfo.addView(recordHint, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
         recordPanel.addView(recordInfo, LinearLayout.LayoutParams(0, -2, 1f))
         val wave = KumarWaveformView(ctx).apply { colors(pal.accent, pal.muted) }
         recordingWaveform = wave
@@ -2552,19 +2518,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         composer.addView(flatIcon(R.drawable.ic_sticker, "Стикеры") { showMarketStickerPicker() },
             LinearLayout.LayoutParams(dp(38), dp(42)))
         composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(2) })
-        val action = ImageView(ctx)
+        val action = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            isClickable = true
+            isFocusable = true
+        }
         actionButton = action
         action.setOnClickListener {
             if (chatInput?.text?.toString()?.isNotBlank() == true) sendText()
         }
         action.setOnTouchListener { view, event ->
-            if (KumarTheme.animationsEnabled) {
-                when (event.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.94f).scaleY(0.94f).alpha(0.86f).setDuration(80).start()
-                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
-                        view.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(150).start()
-                }
-            }
             if (chatInput?.text?.toString()?.isNotBlank() == true) return@setOnTouchListener false
             when (event.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
@@ -2620,7 +2583,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         if (event.actionMasked == android.view.MotionEvent.ACTION_UP) {
                             videoCaptureMode = !videoCaptureMode
                             refreshActionButton()
-                            toast(if (videoCaptureMode) "Режим видеокружка. Зажми кнопку для записи." else "Режим голосового. Зажми кнопку для записи.")
                         }
                         return@setOnTouchListener true
                     }
