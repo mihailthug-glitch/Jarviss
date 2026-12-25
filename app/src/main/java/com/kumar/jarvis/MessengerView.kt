@@ -280,6 +280,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     var onOpenAppSettings: (() -> Unit)? = null
     var onOpenTree: (() -> Unit)? = null
     var onConversationVisibilityChanged: ((Boolean) -> Unit)? = null
+    var onFestiveThemeChanged: ((Boolean) -> Unit)? = null
+
+    fun openMessengerSettings() = showSettings()
     private var ownProfile: JSONObject? = null
     private var ownProfileLoaded = false
     private var ownProfileLoading = false
@@ -1235,6 +1238,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setOnClickListener { handleChatsTitleTap() }
         }
         festiveTree.isClickable = false
+        festiveTree.visibility = if (MessengerPrefs.p(ctx).getBoolean("christmas_theme", true)) View.VISIBLE else View.GONE
         chatsHeading.addView(festiveTree, LinearLayout.LayoutParams(dp(25), dp(29)).apply {
             leftMargin = dp(7)
         })
@@ -4754,7 +4758,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         root.addView(circle, FrameLayout.LayoutParams(-1, -1).apply {
             if (!group) setMargins((boxPx * 0.07f).toInt(), (boxPx * 0.14f).toInt(), (boxPx * 0.07f).toInt(), 0)
         })
-        if (!group) {
+        if (!group && MessengerPrefs.p(ctx).getBoolean("christmas_theme", true)) {
             val santaHat = SantaHatView(ctx).apply {
                 contentDescription = "Новогодняя шапочка"
                 elevation = dp(3).toFloat()
@@ -5011,8 +5015,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         profileShortcuts.addView(profileAction("Ёлочка") { onOpenTree?.invoke() },
             LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
-        profileShortcuts.addView(profileAction("Настройки чата") { showSettings() },
-            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
         column.addView(profileShortcuts, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
         val hero = FrameLayout(ctx).apply {
@@ -5581,6 +5583,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "Моё музыкальное приветствие: " + if (MessengerPrefs.p(ctx).getBoolean("profile_intro_enabled", true)) "ВКЛ" else "ВЫКЛ",
             "Проигрывать приветствия собеседников: " + if (MessengerPrefs.p(ctx).getBoolean("play_profile_greetings", true)) "ВКЛ" else "ВЫКЛ",
             "Размер текста: " + sizes[when { MessengerPrefs.textScale(ctx) < 0.95f -> 0; MessengerPrefs.textScale(ctx) > 1.05f -> 2; else -> 1 }],
+            "Новогоднее оформление: " + if (MessengerPrefs.p(ctx).getBoolean("christmas_theme", true)) "ВКЛ" else "ВЫКЛ",
             "Kumar Music • музыкальные комнаты",
             "Проверить авторизацию и сервер",
             "О приложении (build " + Updater.currentBuild(ctx) + ")"
@@ -5627,9 +5630,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     MessengerPrefs.p(ctx).edit().putFloat("text_scale", floatArrayOf(0.9f, 1f, 1.15f)[j]).apply()
                     rebuild()
                 }.show()
-                7 -> showMusicRoomInfo()
-                8 -> checkServer()
-                9 -> dialog().setTitle("Kumar Messenger").setMessage(
+                7 -> {
+                    val enabled = !MessengerPrefs.p(ctx).getBoolean("christmas_theme", true)
+                    MessengerPrefs.p(ctx).edit().putBoolean("christmas_theme", enabled).apply()
+                    onFestiveThemeChanged?.invoke(enabled)
+                    toast(if (enabled) "Новогоднее оформление включено." else "Новогоднее оформление выключено.")
+                    rebuild()
+                }
+                8 -> showMusicRoomInfo()
+                9 -> checkServer()
+                10 -> dialog().setTitle("Kumar Messenger").setMessage(
                     "Jarviss build " + Updater.currentBuild(ctx) + ".\nПрофиль с QR-кодом, локальная персонализация, чаты и звонки."
                 ).setPositiveButton("OK", null).show()
             }
