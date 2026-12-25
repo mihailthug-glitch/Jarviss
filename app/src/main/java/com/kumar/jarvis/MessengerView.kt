@@ -1515,6 +1515,40 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         renderKumarAiMessages()
     }
 
+    /** Render the safe Markdown subset returned by Kumar AI without exposing raw markers. */
+    private fun formatKumarAiMarkdown(raw: String): CharSequence {
+        val out = android.text.SpannableStringBuilder()
+        val lines = raw.replace("\r\n", "\n").replace("\r", "\n").split('\n')
+        lines.forEachIndexed { index, original ->
+            val line = original.trimStart()
+            val heading = Regex("^#{1,6}\\s+").find(line)
+            val bullet = line.startsWith("- ") || line.startsWith("* ") || line.startsWith("• ")
+            val content = when {
+                heading != null -> line.substring(heading.range.last + 1)
+                bullet -> "•  " + line.substring(2)
+                else -> original
+            }
+            val start = out.length
+            var pos = 0
+            while (pos < content.length) {
+                val boldAt = content.indexOf("**", pos)
+                if (boldAt < 0) { out.append(content.substring(pos)); break }
+                out.append(content.substring(pos, boldAt))
+                val close = content.indexOf("**", boldAt + 2)
+                if (close < 0) { out.append(content.substring(boldAt)); break }
+                val boldStart = out.length
+                out.append(content.substring(boldAt + 2, close))
+                if (out.length > boldStart) out.setSpan(android.text.style.StyleSpan(Typeface.BOLD), boldStart, out.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                pos = close + 2
+            }
+            if (heading != null && out.length > start) {
+                out.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, out.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                out.setSpan(android.text.style.RelativeSizeSpan(1.08f), start, out.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (index < lines.lastIndex) out.append('\n')
+        }
+        return out
+    }
     private fun renderKumarAiMessages() {
         val host = kumarAiHost ?: return
         host.removeAllViews()
@@ -1534,7 +1568,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setPadding(0, dp(3), 0, dp(3))
             }
             val bubble = TextView(ctx).apply {
-                text = item.optString("text")
+                text = formatKumarAiMarkdown(item.optString("text"))
                 textSize = sp(14f); setTextColor(pal.text)
                 setPadding(dp(13), dp(10), dp(13), dp(10))
                 background = round(if (mine) pal.bubbleOut else pal.cardFill, 17,
