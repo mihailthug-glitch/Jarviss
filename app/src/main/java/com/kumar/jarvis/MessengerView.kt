@@ -3426,6 +3426,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 onComplete?.invoke()
                 return@apiRequestCached
             }
+            val authenticatedUserId = data?.optLong("self_id", 0L) ?: 0L
+            if (authenticatedUserId != 0L) E2ee.bindServerAccount(ctx, authenticatedUserId)
             conversations = data?.optJSONArray("conversations") ?: JSONArray()
             serverState = "● Kumar подключён"
             serverOk = true
@@ -6763,9 +6765,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         updateLockIcon()
         if (!isDm()) return
         val cid = activeConvId
-        ensureKeyPublished()
         apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", peerId())) { data, error ->
                     if (cid != activeConvId) return@apiRequest
+                    val authenticatedUserId = data?.optLong("self_id", 0L) ?: 0L
+                    if (authenticatedUserId != 0L) E2ee.bindServerAccount(ctx, authenticatedUserId)
+                    ensureKeyPublished()
                     val key = if (error == null) data?.optString("key").orEmpty() else ""
                     if (key.isNotBlank()) {
                         peerKey = key
