@@ -6445,13 +6445,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         header.addView(tv("ВИДЕОКРУЖОК", 12f, pal.accent, true), LinearLayout.LayoutParams(0,-2,1f))
         val close = TextView(ctx).apply {
             text = "×"; textSize = 27f; gravity = Gravity.CENTER; setTextColor(pal.text)
-            background = round(pal.card,20,pal.divider)
+            background = round(pal.cardFill,20,pal.hair)
             contentDescription = "Закрыть видеокружок"
         }
         header.addView(close, LinearLayout.LayoutParams(dp(42),dp(42)))
         root.addView(header, LinearLayout.LayoutParams(-1,-2))
         val stage = FrameLayout(ctx).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.surface); setStroke(dp(2),pal.accent) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(pal.panel); setStroke(dp(2),pal.accent) }
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: android.graphics.Outline) { outline.setOval(0,0,view.width,view.height) }
