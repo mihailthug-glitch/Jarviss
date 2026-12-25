@@ -1,5 +1,6 @@
 package com.kumar.jarvis
 
+import android.app.Activity
 import android.content.Context
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -77,9 +78,10 @@ object RemoteConfig {
 
     fun revision(ctx: Context): Long = cached(ctx)?.optLong("revision", 0L)?.coerceAtLeast(0L) ?: 0L
 
-    /** Background refresh; new values take effect the next time the UI is built. */
+    /** Background refresh. A newer palette is applied immediately when the caller is an Activity. */
     fun refresh(ctx: Context) {
         val app = ctx.applicationContext
+        val activity = ctx as? Activity
         val prefs = Brain.prefs(app)
         val now = System.currentTimeMillis()
         if (now - prefs.getLong(KEY_CHECKED, 0L) < INTERVAL_MS) return
@@ -105,7 +107,26 @@ object RemoteConfig {
                         }
                     }
                     val raw = String(out.toByteArray(), Charsets.UTF_8)
-                    if (parse(raw) != null) prefs.edit().putString(KEY_JSON, raw).apply()
+                    val parsed = parse(raw) ?: return@Thread
+                    val oldRevision = cached(app)?.optLong("revision", 0L) ?: 0L
+                    val newRevision = parsed.optLong("revision", 0L).coerceAtLeast(0L)
+                    if (newRevision > oldRevision) {
+                        prefs.edit().putString(KEY_JSON, raw).apply()
+                        activity?.runOnUiThread {
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                KumarTheme.load(activity)
+                                activity.recreate()
+                            }
+                        }
+                    } else if (oldRevision == 0L && parsed.length() > 0) {
+                        prefs.edit().putString(KEY_JSON, raw).apply()
+                        activity?.runOnUiThread {
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                KumarTheme.load(activity)
+                                activity.recreate()
+                            }
+                        }
+                    }
                 } finally { c.disconnect() }
             } catch (_: Exception) { }
         }.start()
