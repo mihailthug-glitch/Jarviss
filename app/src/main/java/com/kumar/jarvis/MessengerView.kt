@@ -3707,6 +3707,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 if (!base.startsWith("https://")) throw IllegalStateException("Для Messenger требуется HTTPS.")
                 endpoint = "$base/jarvis/messenger"
                 connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"
                     connectTimeout = 10000
                     readTimeout = 15000
@@ -4129,7 +4130,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val token = Auth.accessToken(ctx)
                 if (token.isBlank()) throw IllegalStateException("Войди в аккаунт Kumar.")
                 val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
+                if (!base.startsWith("https://", ignoreCase = true)) throw IllegalStateException("Для звонков требуется HTTPS.")
                 connection = (URL("$base/jarvis/messenger/call").openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"
                     connectTimeout = 8000
                     readTimeout = 12000
@@ -4541,7 +4544,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 if (token.isBlank()) throw IllegalStateException("Not signed in")
                 val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
                 if (!base.startsWith("https://")) throw IllegalStateException("HTTPS required")
+                if (!base.startsWith("https://", ignoreCase = true)) throw IllegalStateException("Для realtime требуется HTTPS.")
                 connection = (URL("$base/jarvis/messenger/ws-ticket").openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"
                     connectTimeout = 8000
                     readTimeout = 8000
@@ -4554,7 +4559,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val json = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
                 if (status !in 200..299 || !json.optBoolean("ok")) throw IllegalStateException(json.optString("msg", "Не удалось открыть realtime."))
                 val ticket = json.optString("ticket")
-                val wsBase = base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+                val wsBase = "wss://" + base.removePrefix("https://").removePrefix("HTTPS://")
                 val encoded = URLEncoder.encode(ticket, "UTF-8")
                 val request = Request.Builder().url("$wsBase/jarvis/messenger/ws?ticket=$encoded").build()
                 handler.post {
@@ -4768,8 +4773,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val task = object : Runnable {
             override fun run() {
                 if (!screenVisible) return
-                loadCurrentScreen()
-                handler.postDelayed(this, 15000)
+                // Realtime delivers updates while connected; poll only as a fallback.
+                if (socket == null) loadCurrentScreen()
+                handler.postDelayed(this, if (socket == null) 15_000L else 60_000L)
             }
         }
         fallbackRunnable = task
@@ -7113,8 +7119,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         val lock = if (isDm()) when {
             peerKeyState == E2ee.Pin.CHANGED -> "⚠ "
-            peerKey.isNotBlank() -> "🔒 "
-            else -> ""
+            encryptionActive() -> "🔒 "
+            keyBootstrapPending || !myKeyPublished -> "⏳ "
+            else -> "🔒 "
         } else ""
         view.text = lock + text
         view.setTextColor(color)
