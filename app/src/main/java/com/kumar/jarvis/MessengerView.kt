@@ -3456,6 +3456,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (cid.isBlank() || chatPreloadInFlight.contains(cid)) continue
             if (now - (chatPreloadLastAt[cid] ?: 0L) < 60_000L) continue
             queue += cid to MessengerLocalCache.latestMessageId(ctx, accountKey, cid)
+            // Warm only the most recent chats. Older conversations are cached on demand,
+            // avoiding a burst of history downloads and unbounded local storage.
+            if (queue.size >= 8) break
         }
         if (queue.isEmpty()) return
         chatPreloadRunning = true
