@@ -173,6 +173,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var videoPreviewReady = false
     private var videoPendingStart = false
     private var videoStopRequested = false
+    private var videoStopShouldSend = true
     private var videoPendingCid = ""
     private var videoOutputFile: java.io.File? = null
     private var videoStartedAt = 0L
@@ -5782,6 +5783,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "file" -> {
                 val media = msg.optJSONObject("media") ?: return null
                 if (!media.optString("mime").lowercase().startsWith("video/")) return null
+                if (media.optString("name") == "video_note") {
+                    return TextView(ctx).apply {
+                        text = "▶\\nВидеокружок"
+                        textSize = 11f
+                        gravity = Gravity.CENTER
+                        setTextColor(if (mine) pal.onAccent else Color.WHITE)
+                        typeface = Typeface.DEFAULT_BOLD
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(if (mine) KumarTheme.alpha(pal.accent, 190) else Color.rgb(77, 20, 38))
+                            setStroke(dp(2), if (mine) Color.WHITE else pal.accent)
+                        }
+                        elevation = dp(3).toFloat()
+                        contentDescription = "Воспроизвести видеокружок, длительность ${media.optInt("duration")} секунд"
+                        setOnClickListener { playVideoAttachment(id, media) }
+                        layoutParams = LinearLayout.LayoutParams(dp(82), dp(82)).apply {
+                            topMargin = dp(4); bottomMargin = dp(4)
+                        }
+                    }
+                }
                 return tv("▶  Видео · " + media.optString("name").ifBlank { "Открыть" }, 13f,
                     if (mine) pal.onAccent else pal.accent, true).apply {
                     setPadding(0, dp(7), dp(8), dp(4))
@@ -6143,7 +6164,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             handler.removeCallbacks(videoTimerTask)
             videoTimerTask = meter
             handler.post(meter)
-            if (videoStopRequested) finishVideoCircleRecording(true, cid)
+            if (videoStopRequested) finishVideoCircleRecording(videoStopShouldSend, cid)
         } catch (e: Exception) {
             videoPendingStart = false
             releaseVideoCapture()
@@ -6162,6 +6183,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun finishVideoCircleRecording(send: Boolean, cid: String) {
         if (videoPendingStart) {
             videoStopRequested = true
+            videoStopShouldSend = send
             return
         }
         val rec = videoRecorder
