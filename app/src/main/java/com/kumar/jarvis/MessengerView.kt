@@ -2451,7 +2451,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         recordingSendButton = finish
         recordControls.addView(finish, LinearLayout.LayoutParams(dp(44), dp(44)))
         finish.visibility = View.GONE
-        recordPanel.addView(recordControls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        recordPanel.addView(recordControls, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(5) })
 
         recordingPanel = recordPanel
         root.addView(recordPanel, LinearLayout.LayoutParams(-1, -2).apply {
@@ -6444,7 +6444,7 @@ private fun playVideoAttachment(id: String, media: JSONObject) {
                 visibility = View.GONE
                 layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply { leftMargin = dp(6) }
             }
-            controls?.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = 0 }
+            controls?.layoutParams = LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(5) }
         }
         panel.requestLayout()
     }
