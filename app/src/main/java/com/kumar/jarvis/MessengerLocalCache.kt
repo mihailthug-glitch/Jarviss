@@ -82,15 +82,17 @@ object MessengerLocalCache {
         if (accountKey.isBlank()) return out
         synchronized(lock) {
             val database = db(context).readableDatabase
+            val recent = mutableListOf<JSONObject>()
             database.query(
                 "messages", arrayOf("payload"),
                 "account_key=? AND conv_id=?",
-                arrayOf(accountKey, convId), null, null, "created ASC, rowid ASC"
+                arrayOf(accountKey, convId), null, null, "created DESC, rowid DESC", "60"
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    try { out.put(JSONObject(cursor.getString(0))) } catch (_: Exception) { }
+                    try { recent.add(JSONObject(cursor.getString(0))) } catch (_: Exception) { }
                 }
             }
+            recent.asReversed().forEach { out.put(it) }
         }
         return out
     }
