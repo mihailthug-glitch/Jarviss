@@ -118,4 +118,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/release/app-release.apk Jarviss.apk
-          gh release create "build-signed-${{ github.run_number }}" Jarviss.apk --title "Jarviss 1.0 (build ${{ github.run_number }})" --notes "Jarviss 1.0 stable release. Signed APK for installation and updates." --latest
+          gh release create "build-signed-${{ github.run_number }}" Jarviss.apk --title "Jarviss 1.0 (build ${{ github.run_number }})" --notes-file .github/release-notes.md --latest

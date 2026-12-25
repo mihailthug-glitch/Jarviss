@@ -48,6 +48,10 @@ import android.widget.SeekBar
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.VideoEncoderSettings
+import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportResult
@@ -158,6 +162,34 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var messagesScroll: ScrollView? = null
     private var pinnedMessageBar: LinearLayout? = null
     private var chatInput: EditText? = null
+    private var recordingPanel: LinearLayout? = null
+    private var recordingWaveform: KumarWaveformView? = null
+    private var recordingCaption: TextView? = null
+    private var recordingGestureActive = false
+    private var recordingCancelled = false
+    private var recordingStartX = 0f
+    private var recordingStartY = 0f
+    private var recordingLocked = false
+    private var recordingHint: TextView? = null
+    private var recordingCancelButton: TextView? = null
+    private var recordingSendButton: TextView? = null
+    private var recordingFlipButton: TextView? = null
+    private var recordingActionButton: View? = null
+    private var recordingLongPressTriggered = false
+    private var pendingRecordingStart: Runnable? = null
+    private var videoCaptureMode = false
+    private var videoCamera: android.hardware.Camera? = null
+    private var videoRecorder: MediaRecorder? = null
+    private var videoFrontFacing = true
+    private val videoSegmentFiles = mutableListOf<java.io.File>()
+    private var videoPreview: android.view.SurfaceView? = null
+    private var videoPreviewReady = false
+    private var videoPendingStart = false
+    private var videoStopRequested = false
+    private var videoStopShouldSend = true
+    private var videoPendingCid = ""
+    private var videoOutputFile: java.io.File? = null
+    private var videoStartedAt = 0L
     private var screenVisible = false
     private var chatsTitleTapCount = 0
     private var chatsTitleLastTapAt = 0L
@@ -258,6 +290,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     var onPalette: (MPalette) -> Unit = {}
     var onOwnProfileUpdated: (() -> Unit)? = null
     var onOpenMarket: (() -> Unit)? = null
+    var onOpenAppSettings: (() -> Unit)? = null
+    var onOpenTree: (() -> Unit)? = null
+    var onConversationVisibilityChanged: ((Boolean) -> Unit)? = null
+    var onFestiveThemeChanged: ((Boolean) -> Unit)? = null
+
+    fun openMessengerSettings() = showSettings()
     private var ownProfile: JSONObject? = null
     private var ownProfileLoaded = false
     private var ownProfileLoading = false
@@ -314,13 +352,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun refreshActionButton() {
         val b = actionButton ?: return
         val hasText = chatInput?.text?.toString()?.isNotBlank() == true
-        val recording = recorder != null
-        b.setImageResource(when { recording -> R.drawable.ic_stop; hasText -> R.drawable.ic_send; else -> R.drawable.ic_mic })
-        val filled = recording || hasText
+        val recording = recorder != null || videoRecorder != null || videoPendingStart
+        b.setImageResource(when {
+            recording -> R.drawable.ic_stop
+            hasText -> R.drawable.ic_send
+            videoCaptureMode -> R.drawable.ic_video
+            else -> R.drawable.ic_mic
+        })
+        val filled = recording || hasText || videoCaptureMode
         b.setColorFilter(if (filled) pal.onAccent else pal.muted)
         b.background = if (filled) round(if (recording) KumarTheme.accent else pal.accent, 24) else null
         b.setPadding(dp(11), dp(11), dp(11), dp(11))
-        b.contentDescription = when { recording -> "Остановить и отправить"; hasText -> "Отправить сообщение"; else -> "Записать голосовое" }
+        b.contentDescription = when {
+            recording -> "Запись идёт. Отпусти, чтобы отправить, или смахни влево, чтобы удалить"
+            hasText -> "Отправить сообщение"
+            else -> if (videoCaptureMode) "Нажми для режима голоса; удерживай для видеокружка" else "Нажми для режима видео; удерживай для голосового сообщения"
+        }
     }
 
     private fun conversationById(id: String): JSONObject? {
@@ -712,7 +759,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val user = data?.optJSONObject("user") ?: JSONObject()
             column.addView(profileCard(user, false), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             val relationHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-            column.addView(relationHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            column.addView(relationHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             loadPeerRelationship(userId, relationHost)
             val mediaHost = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             column.addView(mediaHost, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
@@ -1176,7 +1223,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 overlay.bringToFront()
             }
         }
+        onConversationVisibilityChanged?.invoke(activeConvId != null || activeKumarAi)
     }
+
+    fun isConversationOpen(): Boolean = activeConvId != null || activeKumarAi
 
     private fun buildHomeScreen() {
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -1201,6 +1251,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             setOnClickListener { handleChatsTitleTap() }
         }
         festiveTree.isClickable = false
+        festiveTree.visibility = if (MessengerPrefs.p(ctx).getBoolean("christmas_theme", true)) View.VISIBLE else View.GONE
         chatsHeading.addView(festiveTree, LinearLayout.LayoutParams(dp(25), dp(29)).apply {
             leftMargin = dp(7)
         })
@@ -1499,6 +1550,40 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         renderKumarAiMessages()
     }
 
+    /** Render the safe Markdown subset returned by Kumar AI without exposing raw markers. */
+    private fun formatKumarAiMarkdown(raw: String): CharSequence {
+        val out = android.text.SpannableStringBuilder()
+        val lines = raw.replace("\r\n", "\n").replace("\r", "\n").split('\n')
+        lines.forEachIndexed { index, original ->
+            val line = original.trimStart()
+            val heading = Regex("^#{1,6}\\s+").find(line)
+            val bullet = line.startsWith("- ") || line.startsWith("* ") || line.startsWith("• ")
+            val content = when {
+                heading != null -> line.substring(heading.range.last + 1)
+                bullet -> "•  " + line.substring(2)
+                else -> original
+            }
+            val start = out.length
+            var pos = 0
+            while (pos < content.length) {
+                val boldAt = content.indexOf("**", pos)
+                if (boldAt < 0) { out.append(content.substring(pos)); break }
+                out.append(content.substring(pos, boldAt))
+                val close = content.indexOf("**", boldAt + 2)
+                if (close < 0) { out.append(content.substring(boldAt)); break }
+                val boldStart = out.length
+                out.append(content.substring(boldAt + 2, close))
+                if (out.length > boldStart) out.setSpan(android.text.style.StyleSpan(Typeface.BOLD), boldStart, out.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                pos = close + 2
+            }
+            if (heading != null && out.length > start) {
+                out.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, out.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                out.setSpan(android.text.style.RelativeSizeSpan(1.08f), start, out.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (index < lines.lastIndex) out.append('\n')
+        }
+        return out
+    }
     private fun renderKumarAiMessages() {
         val host = kumarAiHost ?: return
         host.removeAllViews()
@@ -1518,7 +1603,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 setPadding(0, dp(3), 0, dp(3))
             }
             val bubble = TextView(ctx).apply {
-                text = item.optString("text")
+                text = formatKumarAiMarkdown(item.optString("text"))
                 textSize = sp(14f); setTextColor(pal.text)
                 setPadding(dp(13), dp(10), dp(13), dp(10))
                 background = round(if (mine) pal.bubbleOut else pal.cardFill, 17,
@@ -2283,6 +2368,90 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         root.addView(bar)
         updateReplyBar()
 
+        val recordPanel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(13), dp(7), dp(13), dp(7))
+            background = round(pal.glass, 16, pal.hair)
+            visibility = View.GONE
+        }
+        val recordInfo = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val recordTitle = tv("Запись голосового", 11.5f, pal.accent, true)
+        val recordHint = tv("Вверх: закрепить · влево: отмена", 9.5f, pal.muted)
+        recordingCaption = recordTitle
+        recordingHint = recordHint
+        recordInfo.addView(recordTitle)
+        recordInfo.addView(recordHint, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+        recordPanel.addView(recordInfo, LinearLayout.LayoutParams(0, -2, 1f))
+        val wave = KumarWaveformView(ctx).apply { colors(pal.accent, pal.muted) }
+        recordingWaveform = wave
+        recordPanel.addView(wave, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+            leftMargin = dp(7); rightMargin = dp(2)
+        })
+        val preview = android.view.SurfaceView(ctx).apply {
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.BLACK)
+                setStroke(dp(2), pal.accent)
+            }
+            clipToOutline = true
+            holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                    videoPreviewReady = true
+                    if (videoPendingStart) prepareVideoCircleRecording(holder, videoPendingCid)
+                }
+                override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+                    if (videoPendingStart) prepareVideoCircleRecording(holder, videoPendingCid)
+                }
+                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                    videoPreviewReady = false
+                    if (videoRecorder != null) finishVideoCircleRecording(false, videoPendingCid)
+                }
+            })
+        }
+        videoPreview = preview
+        recordPanel.addView(preview, LinearLayout.LayoutParams(dp(58), dp(58)).apply { leftMargin = dp(6) })
+
+        fun recordControl(label: String, description: String, color: Int, action: () -> Unit) =
+            TextView(ctx).apply {
+                text = label
+                contentDescription = description
+                textSize = 19f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(color)
+                    setStroke(dp(1), Color.argb(80, 255, 255, 255))
+                }
+                isClickable = true
+                setOnClickListener { action() }
+            }
+        val flip = recordControl("⇄", "Переключить фронтальную и основную камеру", Color.rgb(65, 65, 75)) {
+            switchVideoCircleCamera()
+        }
+        recordingFlipButton = flip
+        recordPanel.addView(flip, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(5) })
+        flip.visibility = View.GONE
+        val cancel = recordControl("×", "Отменить запись", Color.rgb(180, 34, 55)) {
+            cancelActiveRecording()
+        }
+        recordingCancelButton = cancel
+        recordPanel.addView(cancel, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(5) })
+        cancel.visibility = View.GONE
+        val finish = recordControl("✓", "Завершить и отправить запись", Color.rgb(35, 145, 95)) {
+            finishLockedRecording()
+        }
+        recordingSendButton = finish
+        recordPanel.addView(finish, LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(5) })
+        finish.visibility = View.GONE
+
+        recordingPanel = recordPanel
+        root.addView(recordPanel, LinearLayout.LayoutParams(-1, -2).apply {
+            leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(6)
+        })
+
         val composer = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(6), dp(6), dp(6))
@@ -2313,17 +2482,74 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         chatInput = input
         composer.addView(flatIcon(R.drawable.ic_plus, "Прикрепить") { showAttachMenu() }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        composer.addView(tv("😊", 21f, pal.text).apply {
-            gravity = Gravity.CENTER
-            setOnClickListener { showMarketStickerPicker() }
-            contentDescription = "Стикеры Kumar Market"
-            Glass.pressable(this)
-        }, LinearLayout.LayoutParams(dp(38), dp(42)))
+        composer.addView(flatIcon(R.drawable.ic_sticker, "Стикеры") { showMarketStickerPicker() },
+            LinearLayout.LayoutParams(dp(38), dp(42)))
         composer.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(2) })
         val action = ImageView(ctx)
         actionButton = action
         action.setOnClickListener {
-            if (recorder == null && chatInput?.text?.toString()?.isNotBlank() == true) sendText() else toggleVoiceRecording(action)
+            if (chatInput?.text?.toString()?.isNotBlank() == true) sendText()
+        }
+        action.setOnTouchListener { view, event ->
+            if (chatInput?.text?.toString()?.isNotBlank() == true) return@setOnTouchListener false
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    recordingStartX = event.rawX
+                    recordingStartY = event.rawY
+                    recordingLocked = false
+                    recordingActionButton = view
+                    recordingCancelled = false
+                    recordingLongPressTriggered = false
+                    val start = Runnable {
+                        recordingLongPressTriggered = true
+                        recordingGestureActive = if (videoCaptureMode) startVideoCircleRecording() else startVoiceRecording(view)
+                    }
+                    pendingRecordingStart = start
+                    handler.postDelayed(start, 180L)
+                    true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (!recordingLongPressTriggered || !recordingGestureActive || recordingCancelled) return@setOnTouchListener true
+                    val dx = event.rawX - recordingStartX
+                    val dy = event.rawY - recordingStartY
+                    if (!recordingLocked && dy <= -dp(72) && kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
+                        recordingLocked = true
+                        recordingCaption?.text = "Запись закреплена"
+                        recordingHint?.text = "Можешь отпустить палец · ✓ отправить · × отменить"
+                        recordingSendButton?.visibility = View.VISIBLE
+                    } else if (!recordingLocked && dx <= -dp(88)) {
+                        recordingCancelled = true
+                        recordingCaption?.text = "Отпусти, чтобы удалить запись"
+                        recordingHint?.text = "Запись будет отменена"
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    pendingRecordingStart?.let { handler.removeCallbacks(it) }
+                    pendingRecordingStart = null
+                    if (!recordingLongPressTriggered) {
+                        if (event.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                            videoCaptureMode = !videoCaptureMode
+                            refreshActionButton()
+                            toast(if (videoCaptureMode) "Режим видеокружка. Зажми кнопку для записи." else "Режим голосового. Зажми кнопку для записи.")
+                        }
+                        return@setOnTouchListener true
+                    }
+                    if (recordingLocked && event.actionMasked == android.view.MotionEvent.ACTION_UP && !recordingCancelled) {
+                        recordingGestureActive = false
+                        return@setOnTouchListener true
+                    }
+                    val shouldSend = event.actionMasked == android.view.MotionEvent.ACTION_UP && !recordingCancelled
+                    recordingGestureActive = false
+                    val cid = activeConvId
+                    if (cid != null) {
+                        if (videoCaptureMode) finishVideoCircleRecording(shouldSend, cid)
+                        else stopRecording(view, shouldSend, cid)
+                    }
+                    true
+                }
+                else -> true
+            }
         }
         Glass.pressable(action)
         composer.addView(action, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) })
@@ -3029,13 +3255,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    /** Стикеры доступны только из реально приобретённых наборов Kumar Market. */
+    /** Single unified picker: frequent items first, then built-in packs and Market stickers. */
     private fun showMarketStickerPicker() {
         if (activeConvId.isNullOrBlank()) return
         apiRequest(JSONObject().put("view", true).put("section", "profile")) { data, error ->
             if (error != null) { toast(error); return@apiRequest }
+            val prefs = MessengerPrefs.p(ctx)
+            val usage = runCatching {
+                JSONObject(prefs.getString("sticker_usage", "{}") ?: "{}")
+            }.getOrDefault(JSONObject())
+            val recent = usage.keys().asSequence().toList()
+                .sortedByDescending { usage.optInt(it) }
+                .take(24)
+            val builtIn = linkedMapOf(
+                "Кумар" to "🩸🔥💀🕷🦇🖤🕯👁⛓🌹⚡",
+                "Эмоции" to "😀😂🥹😍😎🤯🥶😡😭🙄🤔😴",
+                "Жесты" to "👍👎👏🙌🤝🙏💪✌🫶🤙👀🤞",
+                "Разное" to "🎉🎁🍕☕🚀💎🏆🌙🎧📌💡"
+            )
+            val marketStickers = mutableListOf<String>()
             val packs = data?.optJSONObject("user")?.optJSONObject("market")?.optJSONArray("stickers")
-            val stickers = mutableListOf<String>()
             for (i in 0 until (packs?.length() ?: 0)) {
                 val pack = packs?.optString(i).orEmpty()
                 val iterator = BreakIterator.getCharacterInstance(Locale.ROOT)
@@ -3044,45 +3283,63 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 var end = iterator.next()
                 while (end != BreakIterator.DONE) {
                     val value = pack.substring(start, end).trim()
-                    if (value.isNotEmpty()) stickers += value
+                    if (value.isNotEmpty()) marketStickers += value
                     start = end
                     end = iterator.next()
                 }
             }
-            val unique = stickers.distinct()
-            if (unique.isEmpty()) {
-                toast("У тебя пока нет наборов стикеров. Их можно купить в Kumar Market.")
-                return@apiRequest
-            }
             val scroll = ScrollView(ctx)
-            val grid = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(8)) }
-            val dlg = dialog().bottom().setTitle("Стикеры Kumar Market").setView(scroll)
-                .setNegativeButton("Закрыть", null).create()
-            var index = 0
-            while (index < unique.size) {
-                val line = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-                for (offset in 0 until 5) {
-                    val sticker = unique.getOrNull(index + offset) ?: continue
-                    line.addView(tv(sticker, 27f, pal.text).apply {
-                        gravity = Gravity.CENTER
-                        background = round(pal.panel, 14, pal.stroke)
-                        setPadding(dp(8), dp(9), dp(8), dp(9))
-                        setOnClickListener {
-                            dlg.dismiss()
-                            chatInput?.setText(sticker)
-                            chatInput?.setSelection(chatInput?.text?.length ?: 0)
-                            sendText()
-                        }
-                        Glass.pressable(this)
-                    }, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
-                        leftMargin = dp(3); rightMargin = dp(3); bottomMargin = dp(6)
-                    })
-                }
-                grid.addView(line)
-                index += 5
+            val grid = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(12))
             }
+            var dlg: android.app.Dialog? = null
+            fun addGroup(title: String, values: List<String>) {
+                val unique = values.distinct().filter { it.isNotBlank() }
+                if (unique.isEmpty()) return
+                grid.addView(tv(title, 11f, pal.accent, true).apply {
+                    setPadding(dp(4), dp(12), dp(4), dp(7))
+                })
+                unique.chunked(5).forEach { items ->
+                    val line = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER
+                    }
+                    items.forEach { sticker ->
+                        line.addView(tv(sticker, 27f, pal.text).apply {
+                            gravity = Gravity.CENTER
+                            background = round(pal.panel, 14, pal.stroke)
+                            setPadding(dp(7), dp(8), dp(7), dp(8))
+                            contentDescription = "Отправить стикер $sticker"
+                            setOnClickListener {
+                                usage.put(sticker, usage.optInt(sticker) + 1)
+                                prefs.edit().putString("sticker_usage", usage.toString()).apply()
+                                dlg?.dismiss()
+                                sendPayload("text", sticker, null) { }
+                            }
+                            Glass.pressable(this)
+                        }, LinearLayout.LayoutParams(0, dp(50), 1f).apply {
+                            leftMargin = dp(3); rightMargin = dp(3); bottomMargin = dp(6)
+                        })
+                    }
+                    repeat((5 - items.size).coerceAtLeast(0)) {
+                        line.addView(View(ctx), LinearLayout.LayoutParams(0, dp(50), 1f))
+                    }
+                    grid.addView(line)
+                }
+            }
+            val recentSet = recent.toSet()
+            addGroup("Наиболее часто используемые", recent)
+            builtIn.forEach { (name, pack) ->
+                val values = pack.codePoints().toArray().map { String(Character.toChars(it)) }
+                addGroup(name, values.filterNot { it in recentSet })
+            }
+            addGroup("Из Kumar Market", marketStickers.filterNot { it in recentSet })
             scroll.addView(grid)
-            dlg.show()
+            val built = dialog().bottom().setTitle("Стикеры").setView(scroll)
+                .setNegativeButton("Закрыть", null).create()
+            dlg = built
+            built.show()
         }
     }
 
@@ -4565,16 +4822,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         root.addView(circle, FrameLayout.LayoutParams(-1, -1).apply {
             if (!group) setMargins((boxPx * 0.07f).toInt(), (boxPx * 0.14f).toInt(), (boxPx * 0.07f).toInt(), 0)
         })
-        if (!group) {
+        if (!group && MessengerPrefs.p(ctx).getBoolean("christmas_theme", true)) {
             val santaHat = SantaHatView(ctx).apply {
                 contentDescription = "Новогодняя шапочка"
                 elevation = dp(3).toFloat()
             }
             root.addView(
                 santaHat,
-                FrameLayout.LayoutParams((boxPx * 0.60f).toInt(), (boxPx * 0.50f).toInt(), Gravity.TOP or Gravity.START).apply {
-                    leftMargin = (boxPx * 0.02f).toInt()
-                    topMargin = (boxPx * 0.01f).toInt()
+                FrameLayout.LayoutParams((boxPx * 0.44f).toInt(), (boxPx * 0.34f).toInt(), Gravity.TOP or Gravity.START).apply {
+                    leftMargin = (boxPx * 0.01f).toInt()
+                    topMargin = 0
                 }
             )
         }
@@ -4626,7 +4883,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(15), dp(16), dp(15))
+            setPadding(dp(14), dp(13), dp(14), dp(13))
             background = round(pal.panel, 22, theme)
         }
         val cover = profilePhoto(user.optJSONObject("cover_photo"))
@@ -4635,10 +4892,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = round(pal.bg, 16)
             clipToOutline = true
-        }, LinearLayout.LayoutParams(-1, dp(112)).apply { bottomMargin = dp(13) })
+        }, LinearLayout.LayoutParams(-1, dp(96)).apply { bottomMargin = dp(10) })
 
         val identity = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val avatar = marketAvatarView(user, name.take(1).uppercase().ifBlank { "K" }, 76)
+        val avatar = marketAvatarView(user, name.take(1).uppercase().ifBlank { "K" }, 68)
         identity.addView(avatar, LinearLayout.LayoutParams(dp(76), dp(76)))
         val details = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
         val marks = listOf(style?.optJSONObject("badge")?.optString("value").orEmpty(),
@@ -4810,13 +5067,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         column.setPadding(dp(14), dp(12), dp(14), dp(28))
 
         val top = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        top.addView(tv("Профиль", 24f, pal.text, true), LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(tv("Профиль", 22f, pal.text, true), LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(profileAction("Изменить") { showEditProfile(user) })
-        top.addView(profileAction("Настройки") { showSettings() }.apply {
+        top.addView(profileAction("Настройки") { onOpenAppSettings?.invoke() ?: showSettings() }.apply {
             setPadding(dp(10), dp(11), dp(10), dp(11))
         }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
         column.addView(top)
-
         val hero = FrameLayout(ctx).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 intArrayOf(themeAccent, pal.panel, pal.bg)).apply { cornerRadius = dp(24).toFloat() }
@@ -4836,7 +5092,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(22), dp(14), dp(18))
         }
-        val avatarSize = 76
+        val avatarSize = 66
         val avatar = marketAvatarView(user, name.take(1).uppercase().ifBlank { "K" }, avatarSize).apply {
             contentDescription = "Сменить аватар"
             setOnClickListener { pickProfileImage() }
@@ -4845,7 +5101,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         identity.addView(avatar, LinearLayout.LayoutParams(dp(avatarSize), dp(avatarSize)))
         val details = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, 0, 0) }
         val displayName = name + marketBadge(user).let { if (it.isNotBlank()) " $it" else "" }
-        details.addView(tv("", 19f, marketNameColor(user), true).apply {
+        details.addView(tv("", 18f, marketNameColor(user), true).apply {
             val verified = user.optBoolean("verified")
             text = VerifiedBadge.name(ctx, displayName, verified, 22)
             if (verified) setOnClickListener { dialog().setMessage(VerifiedBadge.INFO).setPositiveButton("Понятно", null).show() }
@@ -4871,13 +5127,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             hero.addView(marketEffectView(it), FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START)
                 .apply { setMargins(dp(12), dp(12), 0, 0) })
         }
-        column.addView(hero, LinearLayout.LayoutParams(-1, dp(150)).apply { topMargin = dp(14) })
+        column.addView(hero, LinearLayout.LayoutParams(-1, dp(138)).apply { topMargin = dp(12) })
 
         val quick = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        quick.addView(profileAction("Фото") { pickProfileImage() },
-            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
         quick.addView(profileAction("Оформление") { onOpenMarket?.invoke() },
-            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(3); rightMargin = dp(3) })
+            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(5) })
+        quick.addView(profileAction("Ёлочка") { onOpenTree?.invoke() },
+            LinearLayout.LayoutParams(0, -2, 0.72f).apply { leftMargin = dp(3); rightMargin = dp(3) })
         quick.addView(profileAction("Поделиться") {
             val share = Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_TEXT, if (id == "—") "Мой профиль Kumar" else "Мой Kumar ID: $id")
@@ -5383,6 +5639,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "Моё музыкальное приветствие: " + if (MessengerPrefs.p(ctx).getBoolean("profile_intro_enabled", true)) "ВКЛ" else "ВЫКЛ",
             "Проигрывать приветствия собеседников: " + if (MessengerPrefs.p(ctx).getBoolean("play_profile_greetings", true)) "ВКЛ" else "ВЫКЛ",
             "Размер текста: " + sizes[when { MessengerPrefs.textScale(ctx) < 0.95f -> 0; MessengerPrefs.textScale(ctx) > 1.05f -> 2; else -> 1 }],
+            "Новогоднее оформление: " + if (MessengerPrefs.p(ctx).getBoolean("christmas_theme", true)) "ВКЛ" else "ВЫКЛ",
             "Kumar Music • музыкальные комнаты",
             "Проверить авторизацию и сервер",
             "О приложении (build " + Updater.currentBuild(ctx) + ")"
@@ -5429,9 +5686,16 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     MessengerPrefs.p(ctx).edit().putFloat("text_scale", floatArrayOf(0.9f, 1f, 1.15f)[j]).apply()
                     rebuild()
                 }.show()
-                7 -> showMusicRoomInfo()
-                8 -> checkServer()
-                9 -> dialog().setTitle("Kumar Messenger").setMessage(
+                7 -> {
+                    val enabled = !MessengerPrefs.p(ctx).getBoolean("christmas_theme", true)
+                    MessengerPrefs.p(ctx).edit().putBoolean("christmas_theme", enabled).apply()
+                    onFestiveThemeChanged?.invoke(enabled)
+                    toast(if (enabled) "Новогоднее оформление включено." else "Новогоднее оформление выключено.")
+                    rebuild()
+                }
+                8 -> showMusicRoomInfo()
+                9 -> checkServer()
+                10 -> dialog().setTitle("Kumar Messenger").setMessage(
                     "Jarviss build " + Updater.currentBuild(ctx) + ".\nПрофиль с QR-кодом, локальная персонализация, чаты и звонки."
                 ).setPositiveButton("OK", null).show()
             }
@@ -5481,9 +5745,115 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var introPlayer: MediaPlayer? = null
     private var introFadeRunnable: Runnable? = null
     private var playingVoiceId: String? = null
+    private var voiceWaveform: KumarWaveformView? = null
     private var recorder: MediaRecorder? = null
     private var recordFile: java.io.File? = null
     private var recordStartedAt = 0L
+    private val recordingMeterTask = object : Runnable {
+        override fun run() {
+            val active = recorder ?: return
+            val level = runCatching { active.maxAmplitude.toFloat() / 32767f }.getOrDefault(0f)
+            recordingWaveform?.setAmplitude(level)
+            if (!recordingCancelled) {
+                val elapsed = ((System.currentTimeMillis() - recordStartedAt) / 1000L).coerceAtLeast(0L)
+                recordingCaption?.text = "Запись  %02d:%02d".format(elapsed / 60L, elapsed % 60L)
+            }
+            handler.postDelayed(this, 90L)
+        }
+    }
+    private val voicePlaybackTicker = object : Runnable {
+        override fun run() {
+            val player = voicePlayer ?: return
+            val duration = player.duration
+            if (duration > 0) voiceWaveform?.setProgress(player.currentPosition.toFloat() / duration.toFloat())
+            if (runCatching { player.isPlaying }.getOrDefault(false)) handler.postDelayed(this, 75L)
+        }
+    }
+
+    /** Round video-note preview with a real frame thumbnail and a clear play affordance. */
+    private fun videoNoteBubble(id: String, media: JSONObject, mine: Boolean): View {
+        val size = dp(112)
+        val frame = FrameLayout(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            }
+            clipToOutline = true
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(40, 16, 25))
+                setStroke(dp(2), if (mine) Color.WHITE else pal.accent)
+            }
+            elevation = dp(3).toFloat()
+            contentDescription = "Видеокружок, длительность ${media.optInt("duration")} секунд"
+            setOnClickListener { playVideoAttachment(id, media) }
+        }
+        val thumbnail = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (mine) KumarTheme.alpha(pal.accent, 190) else Color.rgb(77, 20, 38))
+            }
+            clipToOutline = true
+        }
+        frame.addView(thumbnail, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(View(ctx).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.argb(10, 0, 0, 0), Color.argb(100, 0, 0, 0))
+            ).apply { shape = GradientDrawable.OVAL }
+        }, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(TextView(ctx).apply {
+            text = "▶"
+            textSize = 23f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(165, 12, 12, 16))
+                setStroke(dp(1), Color.argb(180, 255, 255, 255))
+            }
+            elevation = dp(4).toFloat()
+        }, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER))
+        val seconds = media.optInt("duration").coerceAtLeast(0)
+        frame.addView(TextView(ctx).apply {
+            text = "%d:%02d".format(seconds / 60, seconds % 60)
+            textSize = 10f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.argb(170, 0, 0, 0))
+            }
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(8)
+        })
+        val file = java.io.File(ctx.cacheDir, "chat_video_${id}.mp4")
+        val encoded = media.optString("data")
+        if (file.exists() || encoded.isNotBlank()) {
+            io.execute {
+                val bitmap = try {
+                    if (!file.exists()) {
+                        val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                        if (bytes.size > 450_000 || bytes.isEmpty()) throw IllegalStateException("Invalid video")
+                        file.writeBytes(bytes)
+                    }
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(file.absolutePath)
+                        retriever.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } finally {
+                        retriever.release()
+                    }
+                } catch (_: Exception) { null }
+                if (bitmap != null) handler.post {
+                    if (thumbnail.isAttachedToWindow) thumbnail.setImageBitmap(bitmap)
+                }
+            }
+        }
+        return frame
+    }
 
     private fun mediaViewFor(msg: JSONObject, type: String, mine: Boolean): View? {
         val id = msg.optString("id")
@@ -5564,6 +5934,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             "file" -> {
                 val media = msg.optJSONObject("media") ?: return null
                 if (!media.optString("mime").lowercase().startsWith("video/")) return null
+                if (media.optString("name") == "video_note") return videoNoteBubble(id, media, mine)
                 return tv("▶  Видео · " + media.optString("name").ifBlank { "Открыть" }, 13f,
                     if (mine) pal.onAccent else pal.accent, true).apply {
                     setPadding(0, dp(7), dp(8), dp(4))
@@ -5575,10 +5946,31 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val secs = media.optInt("duration")
                 val label = "%d:%02d".format(secs / 60, secs % 60)
                 val playing = playingVoiceId == id
-                return tv((if (playing) "⏸  " else "▶  ") + "Голосовое · " + label, 14f, if (mine) pal.onAccent else pal.text, true).apply {
-                    setPadding(0, dp(4), dp(8), dp(4))
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(4), dp(4), dp(4))
+                    contentDescription = "Голосовое сообщение, длительность $label"
+                }
+                val play = TextView(ctx).apply {
+                    text = if (playing) "Ⅱ" else "▶"
+                    textSize = 17f
+                    gravity = Gravity.CENTER
+                    setTextColor(if (mine) pal.onAccent else pal.accent)
+                    background = round(if (mine) Color.argb(45, 255, 255, 255) else pal.glass, 24)
+                    contentDescription = if (playing) "Пауза голосового сообщения" else "Воспроизвести голосовое сообщение"
                     setOnClickListener { toggleVoice(id, media.optString("data")) }
                 }
+                row.addView(play, LinearLayout.LayoutParams(dp(34), dp(34)))
+                val wave = KumarWaveformView(ctx).apply {
+                    colors(if (mine) pal.onAccent else pal.accent, if (mine) Color.argb(120, 255,255,255) else pal.muted)
+                    if (playing) voiceWaveform = this
+                }
+                row.addView(wave, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+                    leftMargin = dp(10); rightMargin = dp(8)
+                })
+                row.addView(tv(label, 10.5f, if (mine) pal.onAccent else pal.muted, true))
+                return row
             }
         }
         return null
@@ -5586,20 +5978,33 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun toggleVoice(id: String, base64: String) {
         val wasPlaying = playingVoiceId == id
+        handler.removeCallbacks(voicePlaybackTicker)
         voicePlayer?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
-        voicePlayer = null; playingVoiceId = null
+        voicePlayer = null
+        playingVoiceId = null
+        voiceWaveform = null
         if (wasPlaying) { renderMessages(); return }
         try {
             val file = java.io.File(ctx.cacheDir, "voice_" + id + ".m4a")
             if (!file.exists()) file.writeBytes(Base64.decode(base64, Base64.DEFAULT))
             voicePlayer = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
-                setOnCompletionListener { playingVoiceId = null; release(); voicePlayer = null; renderMessages() }
-                prepare(); start()
+                setOnCompletionListener {
+                    playingVoiceId = null
+                    voiceWaveform?.setProgress(0f)
+                    voiceWaveform = null
+                    release()
+                    voicePlayer = null
+                    handler.removeCallbacks(voicePlaybackTicker)
+                    renderMessages()
+                }
+                prepare()
+                start()
             }
             playingVoiceId = id
+            renderMessages()
+            handler.post(voicePlaybackTicker)
         } catch (_: Exception) { toast("Не удалось воспроизвести голосовое.") }
-        renderMessages()
     }
 
     private fun pickImage() {
@@ -5734,53 +6139,426 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         } catch (_: Exception) { toast("Не удалось открыть видео.") }
     }
 
-    /** Tap to start recording, tap again to stop and send (max 30 s). */
+    /** A voice note starts on press and is finalized on release. */
     @Suppress("DEPRECATION")
-    private fun toggleVoiceRecording(button: View) {
-        val cid = activeConvId ?: return
-        if (recorder != null) { stopRecording(button, true, cid); return }
+    private fun startVoiceRecording(button: View): Boolean {
+        val cid = activeConvId ?: return false
+        if (recorder != null) return true
         if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             (ctx as? android.app.Activity)?.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 14)
-            toast("Разреши микрофон и повтори.")
-            return
+            toast("Разреши доступ к микрофону и повтори.")
+            return false
         }
-        if (activeCallId != null) { toast("Во время звонка запись недоступна."); return }
-        try {
+        if (activeCallId != null) { toast("Во время звонка запись недоступна."); return false }
+        return try {
             val file = java.io.File(ctx.cacheDir, "rec_" + System.currentTimeMillis() + ".m4a")
             recorder = MediaRecorder().apply {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(24000)
-                setAudioSamplingRate(16000)
-                setMaxDuration(30_000)
+                setAudioEncodingBitRate(32000)
+                setAudioSamplingRate(24000)
+                setMaxDuration(60_000)
                 setOutputFile(file.absolutePath)
                 setOnInfoListener { _, what, _ ->
-                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) handler.post { stopRecording(button, true, cid) }
+                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) handler.post {
+                        if (recorder != null) stopRecording(button, true, cid)
+                        recordingGestureActive = false
+                    }
                 }
-                prepare(); start()
+                prepare()
+                start()
             }
             recordFile = file
             recordStartedAt = System.currentTimeMillis()
+            recordingCancelled = false
+            recordingPanel?.visibility = View.VISIBLE
+            recordingLocked = false
+            recordingCancelButton?.visibility = View.VISIBLE
+            recordingSendButton?.visibility = View.GONE
+            recordingFlipButton?.visibility = View.GONE
+            recordingHint?.text = "Вверх: закрепить · влево: отмена"
+            recordingCaption?.text = "Запись  00:00"
+            recordingWaveform?.setAmplitude(0f)
+            chatInput?.isEnabled = false
+            handler.removeCallbacks(recordingMeterTask)
+            handler.post(recordingMeterTask)
             refreshActionButton()
-            toast("Идёт запись. Нажми ещё раз, чтобы отправить.")
+            true
         } catch (_: Exception) {
-            recorder?.release(); recorder = null
+            recorder?.release()
+            recorder = null
+            recordFile?.delete()
+            recordFile = null
+            recordingPanel?.visibility = View.GONE
+            chatInput?.isEnabled = true
             toast("Не удалось начать запись.")
+            false
         }
     }
 
+    private fun startVideoCircleRecording(): Boolean {
+        val cid = activeConvId ?: return false
+        if (ctx.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ||
+            ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            (ctx as? Activity)?.requestPermissions(
+                arrayOf(android.Manifest.permission.CAMERA, android.Manifest.permission.RECORD_AUDIO), 15
+            )
+            toast("Разреши доступ к камере и микрофону, затем повтори.")
+            return false
+        }
+        if (activeCallId != null) { toast("Во время звонка запись видеокружка недоступна."); return false }
+        val preview = videoPreview ?: return false
+        videoPendingCid = cid
+        videoPendingStart = true
+        videoStopRequested = false
+        videoFrontFacing = true
+        videoSegmentFiles.forEach { it.delete() }
+        videoSegmentFiles.clear()
+        videoOutputFile = null
+        videoStartedAt = System.currentTimeMillis()
+        recordingLocked = false
+        recordingPanel?.visibility = View.VISIBLE
+        recordingCancelButton?.visibility = View.VISIBLE
+        recordingSendButton?.visibility = View.GONE
+        recordingFlipButton?.visibility = View.VISIBLE
+        recordingFlipButton?.text = "⇄"
+        recordingHint?.text = "⇄ камера · вверх закрепить · × отмена"
+        recordingCaption?.text = "Подготовка камеры…"
+        recordingWaveform?.visibility = View.GONE
+        preview.visibility = View.VISIBLE
+        chatInput?.isEnabled = false
+        refreshActionButton()
+        val holder = preview.holder
+        if (holder.surface?.isValid == true) prepareVideoCircleRecording(holder, cid)
+        return true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun prepareVideoCircleRecording(holder: android.view.SurfaceHolder, cid: String) {
+        if (!videoPendingStart || videoRecorder != null || !holder.surface.isValid) return
+        videoPendingStart = false
+        try {
+            val cameraInfo = android.hardware.Camera.CameraInfo()
+            val wantedFacing = if (videoFrontFacing) android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
+                else android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK
+            var cameraId = -1
+            for (i in 0 until android.hardware.Camera.getNumberOfCameras()) {
+                android.hardware.Camera.getCameraInfo(i, cameraInfo)
+                if (cameraInfo.facing == wantedFacing) {
+                    cameraId = i
+                    break
+                }
+            }
+            if (cameraId < 0 && android.hardware.Camera.getNumberOfCameras() > 0) cameraId = 0
+            if (cameraId < 0) throw IllegalStateException("Камера не найдена.")
+            val info = android.hardware.Camera.CameraInfo()
+            android.hardware.Camera.getCameraInfo(cameraId, info)
+            videoFrontFacing = info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT
+            val camera = android.hardware.Camera.open(cameraId)
+            videoCamera = camera
+            val params = camera.parameters
+            val previewSize = params.supportedPreviewSizes
+                ?.minByOrNull { kotlin.math.abs(it.width - 640) + kotlin.math.abs(it.height - 480) }
+            previewSize?.let { params.setPreviewSize(it.width, it.height) }
+            runCatching { camera.parameters = params }
+            camera.setDisplayOrientation(if (info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT) 270 else 90)
+            camera.setPreviewDisplay(holder)
+            camera.startPreview()
+            camera.unlock()
+
+            val sizes = params.supportedVideoSizes ?: params.supportedPreviewSizes
+            val videoSize = sizes?.minByOrNull { kotlin.math.abs(it.width - 480) + kotlin.math.abs(it.height - 640) }
+            val width = videoSize?.width ?: 640
+            val height = videoSize?.height ?: 480
+            val file = java.io.File(
+                ctx.cacheDir,
+                "video_note_" + videoStartedAt + "_segment_" + videoSegmentFiles.size + ".mp4"
+            )
+            videoOutputFile = file
+            val rec = MediaRecorder()
+            videoRecorder = rec
+            rec.setCamera(camera)
+            rec.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+            rec.setVideoSource(MediaRecorder.VideoSource.CAMERA)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            rec.setVideoEncodingBitRate(160_000)
+            rec.setAudioEncodingBitRate(24_000)
+            rec.setVideoFrameRate(15)
+            rec.setVideoSize(width, height)
+            val elapsedBeforeSegment = (System.currentTimeMillis() - videoStartedAt).coerceAtLeast(0L)
+            val remainingDuration = (15_000L - elapsedBeforeSegment).coerceAtLeast(500L)
+            rec.setMaxDuration(remainingDuration.toInt())
+            rec.setMaxFileSize(420_000L)
+            rec.setOutputFile(file.absolutePath)
+            rec.setPreviewDisplay(holder.surface)
+            rec.setOrientationHint(info.orientation)
+            rec.setOnInfoListener { _, what, _ ->
+                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||
+                    what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED
+                ) handler.post {
+                    recordingGestureActive = false
+                    finishVideoCircleRecording(true, cid)
+                }
+            }
+            rec.setOnErrorListener { _, _, _ ->
+                handler.post { finishVideoCircleRecording(false, cid); toast("Не удалось записать видеокружок.") }
+            }
+            rec.prepare()
+            rec.start()
+            recordingCaption?.text = "Запись видео  00:00"
+            val meter = object : Runnable {
+                override fun run() {
+                    if (videoRecorder == null) return
+                    val seconds = ((System.currentTimeMillis() - videoStartedAt) / 1000L).coerceAtLeast(0L)
+                    recordingCaption?.text = "Запись видео  %02d:%02d".format(seconds / 60L, seconds % 60L)
+                    handler.postDelayed(this, 250L)
+                }
+            }
+            videoTimerTask?.let { handler.removeCallbacks(it) }
+            videoTimerTask = meter
+            handler.post(meter)
+            if (videoStopRequested) finishVideoCircleRecording(videoStopShouldSend, cid)
+        } catch (e: Exception) {
+            videoPendingStart = false
+            releaseVideoCapture()
+            videoOutputFile?.delete()
+            videoOutputFile = null
+            videoSegmentFiles.forEach { it.delete() }
+            videoSegmentFiles.clear()
+            recordingPanel?.visibility = View.GONE
+            recordingWaveform?.visibility = View.VISIBLE
+            recordingCancelButton?.visibility = View.GONE
+            recordingSendButton?.visibility = View.GONE
+            recordingFlipButton?.visibility = View.GONE
+            recordingLocked = false
+            recordingCaption?.text = "Запись голосового"
+            videoPreview?.visibility = View.GONE
+            chatInput?.isEnabled = true
+            refreshActionButton()
+            toast(e.message ?: "Не удалось открыть камеру.")
+        }
+    }
+
+    private var videoTimerTask: Runnable? = null
+
+    private fun stopVideoSegment(): Boolean {
+        val rec = videoRecorder ?: return false
+        videoRecorder = null
+        var valid = true
+        try { rec.stop() } catch (_: Exception) { valid = false }
+        runCatching { rec.reset() }
+        runCatching { rec.release() }
+        releaseVideoCameraOnly()
+        val file = videoOutputFile
+        videoOutputFile = null
+        if (valid && file != null && file.exists() && file.length() > 0L) {
+            videoSegmentFiles += file
+            return true
+        }
+        file?.delete()
+        return false
+    }
+
+    private fun switchVideoCircleCamera() {
+        if (videoRecorder == null || videoPendingStart || !videoCaptureMode && recordingPanel?.visibility != View.VISIBLE) return
+        if (android.hardware.Camera.getNumberOfCameras() < 2) {
+            toast("На этом устройстве доступна только одна камера.")
+            return
+        }
+        val cid = videoPendingCid.ifBlank { activeConvId.orEmpty() }
+        if (cid.isBlank()) return
+        val stopped = stopVideoSegment()
+        if (!stopped) {
+            finishVideoCircleRecording(false, cid)
+            toast("Не удалось переключить камеру. Запись отменена.")
+            return
+        }
+        if (System.currentTimeMillis() - videoStartedAt >= 14_500L) {
+            finishVideoCircleRecording(true, cid)
+            return
+        }
+        videoFrontFacing = !videoFrontFacing
+        recordingFlipButton?.text = "⇄"
+        recordingCaption?.text = if (videoFrontFacing) "Переключаю на фронтальную…" else "Переключаю на основную…"
+        videoPendingCid = cid
+        videoPendingStart = true
+        val holder = videoPreview?.holder
+        if (holder?.surface?.isValid == true) prepareVideoCircleRecording(holder, cid)
+        else {
+            videoPendingStart = false
+            finishVideoCircleRecording(false, cid)
+            toast("Предпросмотр камеры недоступен. Запись отменена.")
+        }
+    }
+
+    private fun finishVideoCircleRecording(send: Boolean, cid: String) {
+        if (videoPendingStart) {
+            videoStopRequested = true
+            videoStopShouldSend = send
+            return
+        }
+        var valid = true
+        if (videoRecorder != null) valid = stopVideoSegment()
+        val seconds = ((System.currentTimeMillis() - videoStartedAt) / 1000L).toInt()
+        handler.removeCallbacks(videoTimerTask ?: Runnable {})
+        videoTimerTask = null
+        releaseVideoCapture()
+        recordingPanel?.visibility = View.GONE
+        recordingWaveform?.visibility = View.VISIBLE
+        recordingCancelButton?.visibility = View.GONE
+        recordingSendButton?.visibility = View.GONE
+        recordingFlipButton?.visibility = View.GONE
+        recordingLocked = false
+        videoPreview?.visibility = View.GONE
+        recordingCaption?.text = "Запись голосового"
+        recordingHint?.text = "Вверх: закрепить · влево: отмена"
+        chatInput?.isEnabled = true
+        videoPendingStart = false
+        videoStopRequested = false
+        videoOutputFile?.delete()
+        videoOutputFile = null
+        refreshActionButton()
+        val parts = videoSegmentFiles.toList()
+        videoSegmentFiles.clear()
+        if (!send || !valid || parts.isEmpty() || seconds < 1) {
+            parts.forEach { it.delete() }
+            if (send) toast("Удерживай кнопку хотя бы секунду, чтобы записать видеокружок.")
+            return
+        }
+        if (parts.size == 1) {
+            val bytes = runCatching { parts.first().readBytes() }.getOrDefault(ByteArray(0))
+            parts.forEach { it.delete() }
+            if (bytes.isEmpty() || bytes.size > 450_000) {
+                toast("Видеокружок не поместился в лимит отправки. Попробуй записать короче.")
+                return
+            }
+            sendMedia(cid, "file", "video/mp4", bytes, seconds, "video_note")
+            return
+        }
+        combineVideoSegments(parts, cid, seconds)
+    }
+
+    private fun combineVideoSegments(parts: List<java.io.File>, cid: String, seconds: Int) {
+        val output = java.io.File(ctx.cacheDir, "video_note_merged_" + System.currentTimeMillis() + ".mp4")
+        try {
+            val items = parts.map { file ->
+                EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(file))).build()
+            }
+            val sequenceBuilder = EditedMediaItemSequence.Builder(items.first())
+            for (index in 1 until items.size) sequenceBuilder.addItem(items[index])
+            val composition = Composition.Builder(sequenceBuilder.build()).build()
+            val encoderFactory = DefaultEncoderFactory.Builder(ctx)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder().setBitrate(150_000).build()
+                )
+                .setRequestedAudioEncoderSettings(
+                    AudioEncoderSettings.Builder().setBitrate(24_000).build()
+                )
+                .build()
+            val transformer = Transformer.Builder(ctx)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        try {
+                            val bytes = output.readBytes()
+                            if (bytes.isEmpty() || bytes.size > 450_000) {
+                                toast("Видеокружок вышел за лимит размера. Попробуй короче.")
+                            } else {
+                                sendMedia(cid, "file", "video/mp4", bytes, seconds, "video_note")
+                            }
+                        } catch (e: Exception) {
+                            toast("Не удалось подготовить видеокружок: " + (e.message ?: "ошибка"))
+                        } finally {
+                            output.delete()
+                            parts.forEach { it.delete() }
+                        }
+                    }
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        output.delete()
+                        parts.forEach { it.delete() }
+                        toast("Не удалось склеить запись с двух камер. Попробуй без переключения камеры.")
+                    }
+                })
+                .build()
+            transformer.start(composition, output.absolutePath)
+            toast("Подготавливаю видеокружок…")
+        } catch (e: Exception) {
+            output.delete()
+            parts.forEach { it.delete() }
+            toast("Не удалось объединить фрагменты: " + (e.message ?: "ошибка"))
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun releaseVideoCameraOnly() {
+        val camera = videoCamera
+        videoCamera = null
+        try { camera?.lock() } catch (_: Exception) {}
+        try { camera?.stopPreview() } catch (_: Exception) {}
+        try { camera?.release() } catch (_: Exception) {}
+    }
+
+    private fun releaseVideoCapture() {
+        val rec = videoRecorder
+        videoRecorder = null
+        try { rec?.reset() } catch (_: Exception) {}
+        try { rec?.release() } catch (_: Exception) {}
+        releaseVideoCameraOnly()
+        videoOutputFile?.delete()
+        videoOutputFile = null
+    }
+
+    private fun cancelActiveRecording() {
+        val cid = activeConvId ?: return
+        recordingCancelled = true
+        recordingLocked = false
+        recordingGestureActive = false
+        if (videoCaptureMode) finishVideoCircleRecording(false, cid)
+        else stopRecording(recordingActionButton ?: actionButton ?: View(ctx), false, cid)
+    }
+
+    private fun finishLockedRecording() {
+        val cid = activeConvId ?: return
+        if (!recordingLocked) return
+        recordingLocked = false
+        recordingGestureActive = false
+        if (videoCaptureMode) finishVideoCircleRecording(true, cid)
+        else stopRecording(recordingActionButton ?: actionButton ?: View(ctx), true, cid)
+    }
+
     private fun stopRecording(button: View, send: Boolean, cid: String) {
+        handler.removeCallbacks(recordingMeterTask)
         val r = recorder ?: return
         recorder = null
         val seconds = ((System.currentTimeMillis() - recordStartedAt) / 1000).toInt()
         var ok = true
         try { r.stop() } catch (_: Exception) { ok = false }
         r.release()
+        recordingPanel?.visibility = View.GONE
+        recordingWaveform?.setAmplitude(0f)
+        recordingCancelButton?.visibility = View.GONE
+        recordingSendButton?.visibility = View.GONE
+        recordingFlipButton?.visibility = View.GONE
+        recordingLocked = false
+        recordingCaption?.text = "Запись голосового"
+        recordingHint?.text = "Вверх: закрепить · влево: отмена"
+        chatInput?.isEnabled = true
         refreshActionButton()
-        val file = recordFile; recordFile = null
-        if (!send || !ok || file == null || seconds < 1) { file?.delete(); if (send) toast("Слишком короткая запись."); return }
-        val bytes = file.readBytes(); file.delete()
+        val file = recordFile
+        recordFile = null
+        if (!send || !ok || file == null || seconds < 1) {
+            file?.delete()
+            if (send) toast("Удерживай кнопку хотя бы секунду.")
+            return
+        }
+        val bytes = file.readBytes()
+        file.delete()
         if (bytes.size > 120_000) { toast("Запись слишком длинная."); return }
         sendMedia(cid, "voice", "audio/mp4", bytes, seconds)
     }
@@ -6055,14 +6833,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showAttachMenu() {
-        val items = mutableListOf("📷  Фото", "🎬  Видео", "📍  Геопозиция", "😀  Стикеры")
-        if (activeConversation?.optString("type") == "group") items += "📊  Опрос"
+        val items = mutableListOf("📷  Фото", "🎬  Видео", "📍  Геопозиция")
+        if (activeConversation?.optString("type") in setOf("group", "global")) items += "📊  Опрос"
         dialog().bottom().setItems(items.toTypedArray()) { _, which ->
             when (items[which].substring(3).trim()) {
                 "Фото" -> pickImage()
                 "Видео" -> pickVideo()
                 "Геопозиция" -> shareLocation()
-                "Стикеры" -> showStickers()
                 "Опрос" -> showPollCreator()
             }
         }.show()

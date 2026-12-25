@@ -556,9 +556,39 @@ class KumarFeedView(private val ctx: Context) : FrameLayout(ctx) {
                     if (forward == null) GlassToast.show(ctx, "Чаты ещё не готовы")
                     else forward(author, body)
                 })
+                if (p.optBoolean("can_delete")) {
+                    addView(button("Удалить") {
+                        confirmDeletePost(p.optLong("id"))
+                    })
+                }
             })
             list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         }
+    }
+
+    private fun confirmDeletePost(postId: Long) {
+        if (postId <= 0) return
+        android.app.AlertDialog.Builder(ctx)
+            .setTitle("Удалить публикацию?")
+            .setMessage("Запись исчезнет из ленты и профиля. Это действие нельзя отменить.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить") { _, _ ->
+                thread {
+                    val result = runCatching {
+                        call(JSONObject().put("action", "delete").put("post_id", postId))
+                    }.getOrNull()
+                    ui.post {
+                        if (result?.optBoolean("ok") == true) {
+                            GlassToast.show(ctx, "Публикация удалена")
+                            refresh()
+                        } else {
+                            val message = result?.optString("msg").orEmpty().ifBlank { "Не удалось удалить публикацию" }
+                            GlassToast.show(ctx, message)
+                        }
+                    }
+                }
+            }
+            .show()
     }
 
     private fun header(author: JSONObject, official: Boolean, verified: Boolean, created: Long) = LinearLayout(ctx).apply {

@@ -61,7 +61,7 @@ object Updater {
                         }
                         if (apk.isBlank()) continue
                         best = n
-                        result = Info(n, apk, r.optString("html_url", apk), r.optString("body", "").take(300))
+                        result = Info(n, apk, r.optString("html_url", apk), r.optString("body", "").take(1800))
                     }
                 }
                 c.disconnect()
