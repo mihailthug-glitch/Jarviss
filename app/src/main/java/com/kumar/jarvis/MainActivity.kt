@@ -398,22 +398,17 @@ class MainActivity : Activity() {
 
         val voice = card()
         add(voice, label("КУМАР: ГОЛОС", 11f, cyan, true), 0)
-        addSwitch(voice, "always_listen", "Активация голосом «Кумар»", "Выключено по умолчанию. Включи вручную, если хочешь, чтобы Кумар постоянно ждал слово активации в фоне. При выключении режим не включится снова сам.", p.getBoolean("always_listen", false)) { enabled ->
+        addSwitch(voice, "always_listen", "Активация голосом «Кумар»", "После ручного запуска Кумар сможет ждать слово активации в фоне. Сама настройка не запускает микрофон.", p.getBoolean("always_listen", false)) { enabled ->
             if (enabled && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 p.edit().putBoolean("always_listen", false).apply()
                 log("❌ Не включено: сначала разреши доступ к микрофону.")
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_WAKE_WORD)
             } else {
                 p.edit().putBoolean("always_listen", enabled).apply()
-                log(if (enabled) "✅ Постоянная активация Кумара включена." else "⏸ Кумар выключен и не будет запускаться автоматически.")
+                log(if (enabled) "✅ Режим активации сохранён. Нажми «Запустить», чтобы включить Кумара." else "⏸ Активация словом отключена.")
                 if (JarvisService.running) {
                     startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STOP))
-                    if (enabled) window.decorView.postDelayed({
-                        p.edit().putBoolean("always_listen", true).apply()
-                        startKumarOrRequestPermission()
-                    }, 450)
-                } else if (enabled) {
-                    startKumarOrRequestPermission()
+                    window.decorView.postDelayed({ p.edit().putBoolean("always_listen", enabled).apply() }, 450)
                 }
             }
         }
@@ -973,10 +968,6 @@ class MainActivity : Activity() {
             if (file.exists() && (android.os.Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) installApk(file)
         }
         if (::logView.isInitialized && !Auth.isLoggedIn(this)) showAuthGate()  // session ended (revoked or logged out)
-        else if (Brain.prefs(this).getBoolean("always_listen", false) && !JarvisService.running &&
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            try { startForegroundService(Intent(this, JarvisService::class.java)) } catch (_: Exception) { }
-        }
         if (::logView.isInitialized) {
             refreshDashboard()
             if (permissionWizardRunning) window.decorView.post { runPermissionWizardStep() }
@@ -1005,7 +996,7 @@ class MainActivity : Activity() {
             return
         }
         try {
-            startForegroundService(Intent(this, JarvisService::class.java))
+            startForegroundService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_START_MANUAL))
             log("✅ Команда запуска отправлена. Проверяю состояние…")
             window.decorView.postDelayed({
                 refreshDashboard()
@@ -1019,7 +1010,7 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_MIC_START) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 log("Микрофон разрешён. Запускаю Кумара…")
-                startForegroundService(Intent(this, JarvisService::class.java))
+                startForegroundService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_START_MANUAL))
             } else {
                 log("Разрешение на микрофон не выдано. Без него голосовое управление не работает.")
             }
