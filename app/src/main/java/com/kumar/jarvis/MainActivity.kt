@@ -602,20 +602,53 @@ class MainActivity : Activity() {
         }
         val settingsShell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(TextView(this@MainActivity).apply {
-                text = "Настройки мессенджера  ›"
-                textSize = 14f
-                setTextColor(Color.WHITE)
-                setTypeface(null, Typeface.BOLD)
+            val messengerSettings = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), 0, dp(16), 0)
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(15).toFloat()
-                    setColor(KumarTheme.accent)
-                }
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(Color.argb(30, 255, 255, 255)),
+                    GradientDrawable().apply {
+                        cornerRadius = dp(16).toFloat()
+                        setColor(KumarTheme.card)
+                        setStroke(dp(1), KumarTheme.divider)
+                    },
+                    null
+                )
+                isClickable = true
+                isFocusable = true
                 setOnClickListener { messenger.openMessengerSettings() }
-            }, LinearLayout.LayoutParams(-1, dp(48)).apply {
-                leftMargin = dp(16); rightMargin = dp(16); bottomMargin = dp(10)
+            }
+            messengerSettings.addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_settings)
+                setColorFilter(KumarTheme.accent)
+                contentDescription = null
+            }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { rightMargin = dp(12) })
+            val messengerSettingsText = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@MainActivity).apply {
+                    text = "Настройки мессенджера"
+                    textSize = 14f
+                    setTextColor(KumarTheme.text)
+                    setTypeface(null, Typeface.BOLD)
+                    includeFontPadding = false
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "Тема, оформление и поведение чатов"
+                    textSize = 11f
+                    setTextColor(KumarTheme.muted)
+                    setPadding(0, dp(4), 0, 0)
+                    includeFontPadding = false
+                })
+            }
+            messengerSettings.addView(messengerSettingsText, LinearLayout.LayoutParams(0, -2, 1f))
+            messengerSettings.addView(TextView(this@MainActivity).apply {
+                text = "›"
+                textSize = 23f
+                setTextColor(KumarTheme.muted)
+            })
+            addView(messengerSettings, LinearLayout.LayoutParams(-1, -2).apply {
+                leftMargin = dp(16); rightMargin = dp(16); topMargin = dp(8); bottomMargin = dp(10)
             })
             addView(settingsPage, LinearLayout.LayoutParams(-1, 0, 1f))
         }
