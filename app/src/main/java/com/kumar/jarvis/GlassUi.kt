@@ -18,6 +18,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -109,9 +110,13 @@ class GlassDialog private constructor(context: Context) : Dialog(context, androi
         private var message: CharSequence? = null
         private var items: Array<out CharSequence>? = null
         private var itemListener: ((DialogInterface, Int) -> Unit)? = null
+        private var multiChoiceItems: Array<out CharSequence>? = null
+        private var multiChoiceChecked: BooleanArray? = null
+        private var multiChoiceListener: ((DialogInterface, Int, Boolean) -> Unit)? = null
         private var custom: View? = null
         private var positive: Pair<CharSequence, ((DialogInterface, Int) -> Unit)?>? = null
         private var negative: Pair<CharSequence, ((DialogInterface, Int) -> Unit)?>? = null
+        private var dismissOnPositive = true
         private var cancelable = true
         private var bottomSheet = false
 
@@ -121,8 +126,27 @@ class GlassDialog private constructor(context: Context) : Dialog(context, androi
         /** Slide-up sheet anchored to the bottom edge instead of a centred dialog. */
         fun bottom() = apply { bottomSheet = true }
         fun setCancelable(c: Boolean) = apply { cancelable = c }
-        fun setItems(list: Array<out CharSequence>, l: ((DialogInterface, Int) -> Unit)?) = apply { items = list; itemListener = l }
-        fun setPositiveButton(t: CharSequence, l: ((DialogInterface, Int) -> Unit)? = null) = apply { positive = t to l }
+        fun setItems(list: Array<out CharSequence>, l: ((DialogInterface, Int) -> Unit)?) = apply {
+            items = list; itemListener = l
+            multiChoiceItems = null; multiChoiceChecked = null; multiChoiceListener = null
+        }
+        fun setMultiChoiceItems(
+            list: Array<out CharSequence>,
+            checkedItems: BooleanArray? = null,
+            l: ((DialogInterface, Int, Boolean) -> Unit)? = null
+        ) = apply {
+            items = null; itemListener = null
+            multiChoiceItems = list
+            multiChoiceChecked = checkedItems?.copyOf(list.size) ?: BooleanArray(list.size)
+            multiChoiceListener = l
+        }
+        fun setPositiveButton(t: CharSequence, l: ((DialogInterface, Int) -> Unit)? = null) = apply {
+            positive = t to l; dismissOnPositive = true
+        }
+        /** Runs validation first and leaves the dialog open until the callback dismisses it. */
+        fun setPositiveButtonStayOpen(t: CharSequence, l: ((DialogInterface, Int) -> Unit)? = null) = apply {
+            positive = t to l; dismissOnPositive = false
+        }
         fun setNegativeButton(t: CharSequence, l: ((DialogInterface, Int) -> Unit)? = null) = apply { negative = t to l }
 
         fun create(): GlassDialog {
@@ -156,13 +180,53 @@ class GlassDialog private constructor(context: Context) : Dialog(context, androi
                     setOnClickListener { d.dismiss(); itemListener?.invoke(d, index) }
                 })
             }
+            multiChoiceItems?.let { choices ->
+                val checked = multiChoiceChecked?.copyOf(choices.size) ?: BooleanArray(choices.size)
+                choices.forEachIndexed { index, label ->
+                    if (index > 0) body.addView(View(ctx).apply {
+                        setBackgroundColor(Color.argb(38, 255, 160, 175))
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+                    val row = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(Glass.dp(ctx, 2), Glass.dp(ctx, 4), Glass.dp(ctx, 6), Glass.dp(ctx, 4))
+                        background = StateListDrawable().apply {
+                            addState(intArrayOf(android.R.attr.state_pressed), ColorDrawable(Color.argb(54, 224, 18, 49)))
+                            addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
+                        }
+                    }
+                    val check = CheckBox(ctx).apply {
+                        buttonTintList = ColorStateList.valueOf(Glass.red)
+                        isChecked = checked[index]
+                        contentDescription = label.toString()
+                    }
+                    val titleView = TextView(ctx).apply {
+                        text = label
+                        textSize = 14f
+                        setTextColor(Glass.text)
+                        setPadding(Glass.dp(ctx, 6), Glass.dp(ctx, 10), 0, Glass.dp(ctx, 10))
+                    }
+                    row.addView(check, LinearLayout.LayoutParams(Glass.dp(ctx, 42), Glass.dp(ctx, 44)))
+                    row.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    row.setOnClickListener { check.isChecked = !check.isChecked }
+                    check.setOnCheckedChangeListener { _, isChecked ->
+                        checked[index] = isChecked
+                        multiChoiceChecked = checked
+                        multiChoiceListener?.invoke(d, index, isChecked)
+                    }
+                    body.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }
+            }
             col.addView(CappedScrollView(ctx, 0.62f).apply { addView(body) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             if (positive != null || negative != null) {
                 val row = LinearLayout(ctx).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL; setPadding(0, Glass.dp(ctx, 10), 0, 0) }
                 negative?.let { (label, l) -> row.addView(Glass.pillButton(ctx, label.toString(), false) { d.dismiss(); l?.invoke(d, DialogInterface.BUTTON_NEGATIVE) }) }
                 positive?.let { (label, l) ->
-                    row.addView(Glass.pillButton(ctx, label.toString(), true) { d.dismiss(); l?.invoke(d, DialogInterface.BUTTON_POSITIVE) },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = Glass.dp(ctx, 8) })
+                    row.addView(Glass.pillButton(ctx, label.toString(), true) {
+                        if (dismissOnPositive) d.dismiss()
+                        l?.invoke(d, DialogInterface.BUTTON_POSITIVE)
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        .apply { leftMargin = Glass.dp(ctx, 8) })
                 }
                 col.addView(row)
             }
