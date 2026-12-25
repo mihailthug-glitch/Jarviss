@@ -613,10 +613,27 @@ class MainActivity : Activity() {
                 setPadding(dp(18), dp(14), dp(18), dp(12))
                 setOnClickListener { messenger.onOpenProfile?.invoke() }
             }, LinearLayout.LayoutParams(-1, -2))
+            addView(TextView(this@MainActivity).apply {
+                text = "Настройки мессенджера  ›"
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), 0, dp(16), 0)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(15).toFloat()
+                    setColor(KumarTheme.accent)
+                }
+                setOnClickListener { messenger.openMessengerSettings() }
+            }, LinearLayout.LayoutParams(-1, dp(48)).apply {
+                leftMargin = dp(16); rightMargin = dp(16); bottomMargin = dp(10)
+            })
             addView(settingsPage, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         content.addView(settingsShell, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val snowOverlay = ChristmasSnowView(this)
+        val snowOverlay = ChristmasSnowView(this).apply {
+            visibility = if (MessengerPrefs.p(this@MainActivity).getBoolean("christmas_theme", true)) View.VISIBLE else View.GONE
+        }
         content.addView(snowOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val bar = LinearLayout(this).apply { setPadding(dp(10), dp(6), dp(10), dp(8)) }
         fun tab(icon: Int, name: String) = LinearLayout(this).apply {
@@ -688,6 +705,9 @@ class MainActivity : Activity() {
         messenger.onOpenTree = { if (current != 6) select(6, true) }
         messenger.onConversationVisibilityChanged = { hidden ->
             if (current == 1) bar.visibility = if (hidden) View.GONE else View.VISIBLE
+        }
+        messenger.onFestiveThemeChanged = { enabled ->
+            snowOverlay.visibility = if (enabled) View.VISIBLE else View.GONE
         }
         messenger.onOpenFeedPost = { postId ->
             if (current != 0) select(0, true)
