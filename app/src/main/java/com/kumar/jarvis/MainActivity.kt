@@ -608,11 +608,6 @@ class MainActivity : Activity() {
         val settingsShell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(TextView(this@MainActivity).apply {
-                text = "‹  Назад в профиль"; textSize = 14f; setTextColor(KumarTheme.text)
-                setPadding(dp(18), dp(14), dp(18), dp(12))
-                setOnClickListener { messenger.onOpenProfile?.invoke() }
-            }, LinearLayout.LayoutParams(-1, -2))
-            addView(TextView(this@MainActivity).apply {
                 text = "Настройки мессенджера  ›"
                 textSize = 14f
                 setTextColor(Color.WHITE)
@@ -638,7 +633,12 @@ class MainActivity : Activity() {
         fun tab(icon: Int, name: String) = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(7), 0, dp(7))
             addView(ImageView(this@MainActivity).apply { setImageResource(icon); tag = "icon" }, LinearLayout.LayoutParams(dp(22), dp(22)))
-            addView(TextView(this@MainActivity).apply { text = name; textSize = 11f; gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD); tag = "name"; setPadding(0, dp(2), 0, 0) })
+            addView(TextView(this@MainActivity).apply {
+                text = name; textSize = 10f; gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD)
+                tag = "name"; maxLines = 1; includeFontPadding = false
+                setAutoSizeTextTypeUniformWithConfiguration(7, 10, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                setPadding(0, dp(2), 0, 0)
+            })
             Glass.pressable(this)
         }
         val tabHome = tab(R.drawable.ic_home_feed, "Главная")
@@ -646,7 +646,8 @@ class MainActivity : Activity() {
         val tabCommunities = tab(R.drawable.ic_communities, "Сообщества")
         val tabWallet = tab(R.drawable.ic_wallet, "Market")
         val tabProfile = tab(R.drawable.ic_person, "Профиль")
-        for (item in listOf(tabHome, tabMsg, tabCommunities, tabWallet, tabProfile)) {
+        val tabSettings = tab(R.drawable.ic_settings, "Настройки")
+        for (item in listOf(tabHome, tabMsg, tabCommunities, tabWallet, tabProfile, tabSettings)) {
             bar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(3)
             })
@@ -661,8 +662,11 @@ class MainActivity : Activity() {
             val dim = mp.muted
             bar.setBackgroundColor(mp.glass)
             window.navigationBarColor = mp.panel
-            val navItems = listOf(tabHome to 0, tabMsg to 1, tabCommunities to 2, tabWallet to 3, tabProfile to 4)
-            val selectedPage = if (current >= 5) 4 else current
+            val navItems = listOf(
+                tabHome to 0, tabMsg to 1, tabCommunities to 2,
+                tabWallet to 3, tabProfile to 4, tabSettings to 5
+            )
+            val selectedPage = if (current == 6) 4 else current
             for ((t, pageIndex) in navItems) {
                 val on = pageIndex == selectedPage
                 val tint = if (on) accent else dim
@@ -679,7 +683,7 @@ class MainActivity : Activity() {
             val forward = idx > current
             current = idx
             p.edit().putString("nav_tab", listOf("home", "msg", "communities", "market", "profile", "settings", "tree")[idx]).apply()
-            bar.visibility = if (idx >= 5 || (idx == 1 && messenger.isConversationOpen())) View.GONE else View.VISIBLE
+            bar.visibility = if (idx >= 6 || (idx == 1 && messenger.isConversationOpen())) View.GONE else View.VISIBLE
             for ((i, page) in pages.withIndex()) {
                 page.animate().cancel()
                 page.alpha = 1f; page.translationX = 0f
@@ -737,6 +741,7 @@ class MainActivity : Activity() {
         tabCommunities.setOnClickListener { if (current != 2) select(2, true) }
         tabWallet.setOnClickListener { if (current != 3) select(3, true) }
         tabProfile.setOnClickListener { if (current != 4) select(4, true) }
+        tabSettings.setOnClickListener { if (current != 5) select(5, true) }
         setContentView(frame)
         select(current, false)
         consumeIncomingCallIntent(intent)
