@@ -6814,9 +6814,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (payload == null) {
             copy.put("type", "text")
             copy.put("text", when {
+                keyBootstrapPending || !myKeyPublished -> "🔒 Публикую ключ шифрования…"
+                peerKey.isBlank() -> "🔒 У собеседника ещё нет ключа шифрования."
                 !e2eeReady -> "🔒 Подключаю шифрование…"
                 decrypting.contains(id) -> "🔒 Расшифровываю…"
-                peerKey.isBlank() -> "🔒 Нет открытого ключа собеседника."
                 else -> "🔒 Не удалось расшифровать: проверь синхронизацию ключей."
             })
             copy.remove("media")
@@ -7146,6 +7147,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             peerKeyState == E2ee.Pin.CHANGED -> "⚠ "
             encryptionActive() -> "🔒 "
             keyBootstrapPending || !myKeyPublished -> "⏳ "
+            peerKey.isBlank() -> "⚠ "
             else -> "🔒 "
         } else ""
         view.text = lock + text
