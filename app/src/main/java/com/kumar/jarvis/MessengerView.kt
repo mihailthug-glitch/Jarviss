@@ -182,7 +182,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var videoRecorder: MediaRecorder? = null
     private var videoFrontFacing = true
     private val videoSegmentFiles = mutableListOf<java.io.File>()
-    private var videoPreview: android.view.SurfaceView? = null
+    private var videoPreview: android.view.TextureView? = null
+    private var videoPreviewSurface: android.view.Surface? = null
     private var videoPreviewReady = false
     private var videoPendingStart = false
     private var videoStopRequested = false
@@ -2410,26 +2411,37 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         recordPanel.addView(wave, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
             leftMargin = dp(7); rightMargin = dp(2)
         })
-        val preview = android.view.SurfaceView(ctx).apply {
+        val preview = android.view.TextureView(ctx).apply {
             visibility = View.GONE
+            isOpaque = false
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.BLACK)
                 setStroke(dp(2), pal.accent)
             }
             clipToOutline = true
-            holder.addCallback(object : android.view.SurfaceHolder.Callback {
-                override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+            surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
                     videoPreviewReady = true
-                    if (videoPendingStart) prepareVideoCircleRecording(holder, videoPendingCid)
+                    videoPreviewSurface = android.view.Surface(surface)
+                    if (videoPendingStart) prepareVideoCircleRecording(surface, videoPendingCid)
                 }
-                override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
-                    if (videoPendingStart) prepareVideoCircleRecording(holder, videoPendingCid)
+                override fun onSurfaceTextureSizeChanged(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
+                    if (videoPendingStart) prepareVideoCircleRecording(surface, videoPendingCid)
                 }
-                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean {
                     videoPreviewReady = false
                     if (videoRecorder != null) finishVideoCircleRecording(false, videoPendingCid)
+                    videoPreviewSurface?.release()
+                    videoPreviewSurface = null
+                    return true
                 }
+                override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) {}
             })
         }
         videoPreview = preview
@@ -6763,15 +6775,18 @@ private fun playVideoAttachment(id: String, media: JSONObject) {
         chatInput?.isEnabled = false
         refreshActionButton()
         preview.post {
-            val holder = preview.holder
-            if (videoPendingStart && holder.surface?.isValid == true) prepareVideoCircleRecording(holder, cid)
+            val surfaceTexture = preview.surfaceTexture
+            if (videoPendingStart && preview.isAvailable && surfaceTexture != null) {
+                prepareVideoCircleRecording(surfaceTexture, cid)
+            }
         }
         return true
     }
 
     @Suppress("DEPRECATION")
-    private fun prepareVideoCircleRecording(holder: android.view.SurfaceHolder, cid: String) {
-        if (!videoPendingStart || videoRecorder != null || !holder.surface.isValid) return
+    private fun prepareVideoCircleRecording(surfaceTexture: android.graphics.SurfaceTexture, cid: String) {
+        val previewSurface = videoPreviewSurface ?: return
+        if (!videoPendingStart || videoRecorder != null || !previewSurface.isValid) return
         videoPendingStart = false
         try {
             val cameraInfo = android.hardware.Camera.CameraInfo()
@@ -6798,7 +6813,7 @@ private fun playVideoAttachment(id: String, media: JSONObject) {
             previewSize?.let { params.setPreviewSize(it.width, it.height) }
             runCatching { camera.parameters = params }
             camera.setDisplayOrientation(if (info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT) 270 else 90)
-            camera.setPreviewDisplay(holder)
+            camera.setPreviewTexture(surfaceTexture)
             camera.startPreview()
             camera.unlock()
 
@@ -6828,7 +6843,7 @@ private fun playVideoAttachment(id: String, media: JSONObject) {
             rec.setMaxDuration(remainingDuration.toInt())
             rec.setMaxFileSize(420_000L)
             rec.setOutputFile(file.absolutePath)
-            rec.setPreviewDisplay(holder.surface)
+            rec.setPreviewDisplay(previewSurface)
             rec.setOrientationHint(info.orientation)
             rec.setOnInfoListener { _, what, _ ->
                 if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||
@@ -6922,8 +6937,11 @@ private fun playVideoAttachment(id: String, media: JSONObject) {
         recordingCaption?.text = if (videoFrontFacing) "Переключаю на фронтальную…" else "Переключаю на основную…"
         videoPendingCid = cid
         videoPendingStart = true
-        val holder = videoPreview?.holder
-        if (holder?.surface?.isValid == true) prepareVideoCircleRecording(holder, cid)
+        val preview = videoPreview
+        val surfaceTexture = preview?.surfaceTexture
+        if (preview?.isAvailable == true && surfaceTexture != null && videoPreviewSurface?.isValid == true) {
+            prepareVideoCircleRecording(surfaceTexture, cid)
+        }
         else {
             videoPendingStart = false
             finishVideoCircleRecording(false, cid)
