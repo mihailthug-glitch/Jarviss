@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap
  *  - Peer keys are pinned on first use; a different key later blocks sending until the user accepts it.
  */
 object E2ee {
+    private val rng = SecureRandom()
     private val sessionKeys = ConcurrentHashMap<String, SecretKeySpec>()
 
     /** Stable account scope. A missing authenticated user ID must never fall back to a shared "legacy" key. */
@@ -82,10 +83,12 @@ object E2ee {
             }
             editor.apply()
         }
-        prefs.edit()
+        check(prefs.edit()
             .putString("e2ee_account_id", userId.toString())
             .putString("e2ee_account_username", currentUsername)
-            .commit()
+            .commit()) {
+            "Не удалось привязать ключи шифрования к аккаунту."
+        }
         sessionKeys.clear()
     }
 
