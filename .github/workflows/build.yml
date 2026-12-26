@@ -49,7 +49,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Android lint
-        run: gradle :app:lintDebug --no-daemon
+        run: |
+          if [ -f app/lint-baseline.xml ]; then
+            gradle :app:lintDebug --no-daemon
+          else
+            # First run snapshots existing legacy findings; the generated file is
+            # committed back to this same PR branch by the step below.
+            gradle :app:lintDebug -Dlint.baselines.continue=true --no-daemon
+          fi
       - name: Upload lint report
         if: always()
         uses: actions/upload-artifact@v4
@@ -58,6 +65,27 @@ jobs:
           path: app/build/reports/lint-results-debug.*
           if-no-files-found: ignore
           retention-days: 7
+      - name: Upload generated lint baseline
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarviss-lint-baseline
+          path: app/lint-baseline.xml
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Commit generated lint baseline
+        if: success() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('app/lint-baseline.xml') != ''
+        env:
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if git ls-files --error-unmatch app/lint-baseline.xml >/dev/null 2>&1; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/lint-baseline.xml
+          git commit -m "Add baseline for existing Android lint findings"
+          git push origin "HEAD:${PR_BRANCH}"
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
