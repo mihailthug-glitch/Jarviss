@@ -40,7 +40,7 @@ import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
 
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     companion object {
