@@ -23,8 +23,9 @@ internal object E2eePayload {
      * The server cannot inspect E2EE media, so the receiving client enforces the same
      * type/size boundary before Base64 decoding or handing bytes to image/audio players.
      */
-    fun decode(plaintext: String): JSONObject? = try {
-        val payload = JSONObject(plaintext)
+    fun decode(plaintext: String): JSONObject? {
+        return try {
+            val payload = JSONObject(plaintext)
         val type = payload.optString("t").lowercase()
         if (type !in supportedTypes) return null
 
@@ -55,9 +56,10 @@ internal object E2eePayload {
         } else if (media != null) {
             return null
         }
-        payload
-    } catch (_: Exception) {
-        null
+            payload
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun hasJpegSignature(bytes: ByteArray): Boolean =
