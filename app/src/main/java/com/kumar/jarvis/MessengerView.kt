@@ -202,7 +202,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val snowmanAnimations = mutableSetOf<String>()
     private val snowmanViews = mutableMapOf<String, TextView>()
     private val snowmanIdleAnimations = mutableMapOf<String, ObjectAnimator>()
-    private val historyBackfills = mutableSetOf<String>()
     private val chatPreloadInFlight = mutableSetOf<String>()
     private val chatPreloadLastAt = mutableMapOf<String, Long>()
     private var chatPreloadRunning = false
@@ -3459,8 +3458,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
      * Requests are deliberately serialized and incremental so opening the list never floods the API.
      */
     /**
-     * Background mirror: sync recent messages and progressively backfill every conversation.
-     * Requests are serialized and throttled; opening a chat always takes priority.
+     * Background mirror: sync one recent page for the eight most recent chats.
+     * Older history is fetched only while the user scrolls inside a conversation.
      */
     private fun preloadConversationCaches() {
         if (activeConvId != null || chatPreloadRunning || conversations.length() == 0) return
@@ -3515,34 +3514,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         nextConversation()
     }
 
-    private fun preloadOlderConversationPage(
-        convId: String,
-        beforeId: String,
-        accountKey: String,
-        onComplete: () -> Unit
-    ) {
-        if (activeConvId != null || beforeId.isBlank()) { onComplete(); return }
-        val request = JSONObject().put("view", true).put("section", "messages")
-            .put("conv_id", convId).put("before_id", beforeId).put("limit", 100)
-        apiRequest(request) { data, error ->
-            if (error != null || activeConvId != null) { onComplete(); return@apiRequest }
-            val page = data?.optJSONArray("messages") ?: JSONArray()
-            val hasMore = data?.optBoolean("has_more") == true
-            val nextCursor = page.optJSONObject(0)?.optString("id").orEmpty()
-            io.execute {
-                if (page.length() > 0) MessengerLocalCache.merge(ctx, accountKey, convId, page)
-                val finished = page.length() == 0 || !hasMore || nextCursor.isBlank() || nextCursor == beforeId
-                if (finished) MessengerLocalCache.markHistoryComplete(ctx, accountKey, convId)
-                handler.post {
-                    if (finished || activeConvId != null) onComplete()
-                    else handler.postDelayed({
-                        preloadOlderConversationPage(convId, nextCursor, accountKey, onComplete)
-                    }, 350L)
-                }
-            }
-        }
-    }
-
     private fun mergeMessageArrays(first: JSONArray, second: JSONArray): JSONArray {
         val byId = linkedMapOf<String, JSONObject>()
         for (source in listOf(first, second)) {
@@ -3556,55 +3527,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         return JSONArray().apply {
             byId.values.sortedBy { it.optDouble("created", 0.0) }.forEach { put(it) }
         }
-    }
-
-    private fun refreshActiveHistoryFromCache(cid: String, accountKey: String) {
-        if (cid != activeConvId) return
-        io.execute {
-            val cached = MessengerLocalCache.load(ctx, accountKey, cid)
-            handler.post {
-                if (cid == activeConvId) {
-                    messages = cached
-                    lastMessageRenderSignature = ""
-                    renderMessages()
-                }
-            }
-        }
-    }
-
-    private fun backfillConversationHistory(cid: String, beforeId: String) {
-        if (beforeId.isBlank() || !historyBackfills.add(cid)) return
-        val accountKey = MessengerLocalCache.accountKey(ctx)
-        fun fetchPage(cursor: String) {
-            apiRequest(JSONObject().put("view", true).put("section", "messages")
-                .put("conv_id", cid).put("before_id", cursor).put("limit", 100)) { data, error ->
-                if (error != null) {
-                    historyBackfills.remove(cid)
-                    refreshActiveHistoryFromCache(cid, accountKey)
-                    return@apiRequest
-                }
-                val page = data?.optJSONArray("messages") ?: JSONArray()
-                val hasMore = data?.optBoolean("has_more") == true
-                val nextCursor = page.optJSONObject(0)?.optString("id").orEmpty()
-                io.execute {
-                    if (page.length() == 0 || !hasMore || nextCursor.isBlank() || nextCursor == cursor) {
-                        if (page.length() > 0) MessengerLocalCache.merge(ctx, accountKey, cid, page)
-                        MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
-                    } else {
-                        MessengerLocalCache.merge(ctx, accountKey, cid, page)
-                    }
-                    handler.post {
-                        if (page.length() == 0 || !hasMore || nextCursor.isBlank() || nextCursor == cursor) {
-                            historyBackfills.remove(cid)
-                            refreshActiveHistoryFromCache(cid, accountKey)
-                        } else {
-                            handler.postDelayed({ fetchPage(nextCursor) }, 420L)
-                        }
-                    }
-                }
-            }
-        }
-        fetchPage(beforeId)
     }
 
     /** Avoid a blank short viewport by filling it with older pages, without loading the full archive. */
