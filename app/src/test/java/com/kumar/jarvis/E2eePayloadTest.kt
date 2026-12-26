@@ -31,6 +31,19 @@ class E2eePayloadTest {
     }
 
     @Test
+    fun forwardedMediaKeepsItsOriginAfterEncryptionPayloadDecode() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x01)
+        val media = JSONObject()
+            .put("mime", "image/jpeg")
+            .put("data", Base64.getEncoder().encodeToString(jpeg))
+        val attribution = "↪ Переслано от Владислав:\nСмотри фото"
+        val decoded = E2eePayload.decode(E2eePayload.encode("image", attribution, media))
+        assertNotNull(decoded)
+        assertEquals(attribution, decoded?.optString("text"))
+        assertEquals("image/jpeg", decoded?.optJSONObject("media")?.optString("mime"))
+    }
+
+    @Test
     fun acceptsValidPdfAttachment() {
         val bytes = "%PDF-1.7".toByteArray(Charsets.US_ASCII)
         val media = JSONObject()
