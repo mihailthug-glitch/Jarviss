@@ -30,6 +30,24 @@ jobs:
         run: gradle :app:testDebugUnitTest --no-daemon
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --no-daemon
+      - name: Assemble unsigned release ABI APKs
+        if: github.event_name == 'pull_request'
+        run: |
+          gradle :app:assembleRelease --no-daemon
+          RELEASE_DIR="app/build/outputs/apk/release"
+          for ABI in universal arm64-v8a armeabi-v7a x86_64; do
+            APK="$(find "$RELEASE_DIR" -maxdepth 1 -type f -name "app-$ABI-release*.apk" -print -quit)"
+            test -n "$APK" || { echo "Missing release APK for $ABI"; exit 1; }
+            du -h "$APK"
+          done
+      - name: Upload unsigned PR release APKs
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarviss-pr-release-abi-apks
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: Android lint
         run: gradle :app:lintDebug --no-daemon
       - name: Upload lint report
@@ -52,7 +70,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-universal-debug.apk Jarviss-debug.apk
+          DEBUG_APK="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name 'app-universal-debug*.apk' -print -quit)"
+          test -n "$DEBUG_APK"
+          cp "$DEBUG_APK" Jarviss-debug.apk
           gh release create "build-debug-${{ github.run_number }}" Jarviss-debug.apk --title "Jarviss 1.0 debug build ${{ github.run_number }}" --notes "Debug APK for testing. The signed release is preferred for installation and updates."
 
   signed-release:
@@ -119,10 +139,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           RELEASE_DIR="app/build/outputs/apk/release"
-          cp "$RELEASE_DIR/app-universal-release.apk" Jarviss.apk
-          cp "$RELEASE_DIR/app-arm64-v8a-release.apk" Jarviss-arm64-v8a.apk
-          cp "$RELEASE_DIR/app-armeabi-v7a-release.apk" Jarviss-armeabi-v7a.apk
-          cp "$RELEASE_DIR/app-x86_64-release.apk" Jarviss-x86_64.apk
+          UNIVERSAL_APK="$(find "$RELEASE_DIR" -maxdepth 1 -type f -name 'app-universal-release*.apk' -print -quit)"
+          ARM64_APK="$(find "$RELEASE_DIR" -maxdepth 1 -type f -name 'app-arm64-v8a-release*.apk' -print -quit)"
+          ARMV7_APK="$(find "$RELEASE_DIR" -maxdepth 1 -type f -name 'app-armeabi-v7a-release*.apk' -print -quit)"
+          X86_64_APK="$(find "$RELEASE_DIR" -maxdepth 1 -type f -name 'app-x86_64-release*.apk' -print -quit)"
+          test -n "$UNIVERSAL_APK" && test -n "$ARM64_APK" && test -n "$ARMV7_APK" && test -n "$X86_64_APK"
+          cp "$UNIVERSAL_APK" Jarviss.apk
+          cp "$ARM64_APK" Jarviss-arm64-v8a.apk
+          cp "$ARMV7_APK" Jarviss-armeabi-v7a.apk
+          cp "$X86_64_APK" Jarviss-x86_64.apk
           # The Android versionCode is 1000 + GITHUB_RUN_NUMBER. Release tags
           # must use that same number so old and new Updater clients compare correctly.
           BUILD_CODE=$((1000 + ${{ github.run_number }}))
