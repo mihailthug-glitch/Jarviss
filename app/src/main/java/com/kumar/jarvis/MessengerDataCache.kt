@@ -108,7 +108,7 @@ object MessengerDataCache {
                     var count = 0L
                     var bytes = 0L
                     database.rawQuery(
-                        "SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)),0) FROM api_cache WHERE account_key=?",
+                        "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(payload AS BLOB))),0) FROM api_cache WHERE account_key=?",
                         arrayOf(accountKey)
                     ).use { if (it.moveToFirst()) { count = it.getLong(0); bytes = it.getLong(1) } }
                     if (count <= MAX_ROWS && bytes <= MAX_BYTES) break
