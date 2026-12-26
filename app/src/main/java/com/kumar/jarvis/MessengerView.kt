@@ -6700,7 +6700,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         myKeyPublished = false
         keyBootstrapPending = false
         keyPublishInFlight = false
+        val staleWaiters = keyPublishWaiters.toList()
         keyPublishWaiters.clear()
+        staleWaiters.forEach { it(false) }
         peerKey = ""
         peerKeyState = E2ee.Pin.NEW
         e2eeReady = false
