@@ -550,7 +550,7 @@ class KumarCallService : Service() {
                     throw IllegalStateException(json.optString("msg", "Не удалось получить билет сигнализации"))
                 }
                 val ticket = URLEncoder.encode(json.optString("ticket"), "UTF-8")
-                val wsBase = "wss://" + base.removePrefix("https://").removePrefix("HTTPS://")
+                val wsBase = base.replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "wss://")
                 val request = Request.Builder().url("$wsBase/jarvis/messenger/ws?ticket=$ticket").build()
                 handler.post {
                     if (activeCallId == null) {
