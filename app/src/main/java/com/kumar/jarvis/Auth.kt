@@ -31,11 +31,10 @@ object Auth {
     /** Выход: токены стираются на телефоне сразу, на сервере сессия отзывается в фоне. */
     fun logout(ctx: Context) {
         val refresh = SecretStore.get(ctx, REFRESH)
+        // Keep the non-secret account binding so locally cached E2EE history
+        // remains readable offline and can be safely reused after signing in again.
+        // A different username clears the binding in authenticate().
         clear(ctx)
-        Brain.prefs(ctx).edit()
-            .remove("e2ee_account_id")
-            .remove("e2ee_account_username")
-            .apply()
         if (refresh.isBlank()) return
         val app = ctx.applicationContext
         Thread {
