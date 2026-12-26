@@ -78,14 +78,21 @@ jobs:
         env:
           PR_BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
-          if git ls-files --error-unmatch app/lint-baseline.xml >/dev/null 2>&1; then
-            exit 0
+          if git ls-remote --exit-code origin "refs/heads/$PR_BRANCH" >/dev/null 2>&1; then
+            BASELINE_TMP="$RUNNER_TEMP/lint-baseline.xml"
+            cp app/lint-baseline.xml "$BASELINE_TMP"
+            git fetch origin "$PR_BRANCH" --depth=1
+            git checkout -B "$PR_BRANCH" FETCH_HEAD
+            cp "$BASELINE_TMP" app/lint-baseline.xml
+            if git ls-files --error-unmatch app/lint-baseline.xml >/dev/null 2>&1; then
+              exit 0
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add app/lint-baseline.xml
+            git commit -m "Add baseline for existing Android lint findings"
+            git push origin "HEAD:$PR_BRANCH"
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add app/lint-baseline.xml
-          git commit -m "Add baseline for existing Android lint findings"
-          git push origin "HEAD:${PR_BRANCH}"
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
