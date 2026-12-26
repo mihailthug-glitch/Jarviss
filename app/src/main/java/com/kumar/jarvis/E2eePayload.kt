@@ -45,7 +45,7 @@ internal object E2eePayload {
 
             val textValue = payload.opt("text")
             if (textValue != null && textValue !is String) return null
-            val text = textValue as? String ?: ""
+            val text = cleanText(textValue as? String ?: "")
             if (text.length > MAX_TEXT_CHARS) return null
 
             val mediaValue = payload.opt("media")
@@ -83,9 +83,9 @@ internal object E2eePayload {
                 if (durationValue != null && durationValue !is Number) return null
                 val duration = media.optInt("duration", 0)
                 if (duration !in 0..600) return null
-                val name = media.optString("name", "")
+                val name = cleanText(media.optString("name", ""))
                 if (name.length > 80) return null
-                media.put("mime", mime)
+                media.put("mime", mime).put("name", name)
             } else if (media != null) {
                 return null
             }
@@ -95,6 +95,17 @@ internal object E2eePayload {
             payload
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun cleanText(value: String): String = buildString(value.length) {
+        for (char in value) {
+            val code = char.code
+            val control = code in 0x00..0x08 || code in 0x0B..0x0C ||
+                code in 0x0E..0x1F || code == 0x7F ||
+                code in 0x200E..0x200F || code in 0x202A..0x202E ||
+                code in 0x2066..0x2069
+            if (!control) append(char)
         }
     }
 
