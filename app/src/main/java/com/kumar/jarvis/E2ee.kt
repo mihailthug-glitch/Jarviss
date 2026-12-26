@@ -31,8 +31,6 @@ import java.util.concurrent.ConcurrentHashMap
  *  - Peer keys are pinned on first use; a different key later blocks sending until the user accepts it.
  */
 object E2ee {
-    private const val PREFIX = "e2e1:"
-    private val rng = SecureRandom()
     private val sessionKeys = ConcurrentHashMap<String, SecretKeySpec>()
 
     /** Stable account scope. A missing authenticated user ID must never fall back to a shared "legacy" key. */
@@ -131,21 +129,14 @@ object E2ee {
         } catch (_: Exception) { null }
     }
 
-    private fun hmac(key: ByteArray, data: ByteArray): ByteArray =
-        Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }.doFinal(data)
-
     private fun sessionKey(ctx: Context, peerPubB64: String): SecretKeySpec? {
         val mine = myKeyPair(ctx) ?: return null
         val minePub = Base64.encodeToString(mine.public.encoded, Base64.NO_WRAP)
         val cacheId = owner(ctx) + ":" + minePub + ":" + peerPubB64
         sessionKeys[cacheId]?.let { return it }
         return try {
-            val peerPub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(Base64.decode(peerPubB64, Base64.NO_WRAP)))
-            val secret = KeyAgreement.getInstance("ECDH").apply { init(mine.private); doPhase(peerPub, true) }.generateSecret()
-            val keys = listOf(mine.public.encoded, peerPub.encoded).sortedBy { Base64.encodeToString(it, Base64.NO_WRAP) }
-            val salt = MessageDigest.getInstance("SHA-256").digest("kumar-e2ee-v1".toByteArray() + keys[0] + keys[1])
-            val prk = hmac(salt, secret)
-            SecretKeySpec(hmac(prk, "kumar-chat-key".toByteArray() + byteArrayOf(1)), "AES").also {
+            val peerEncoded = Base64.decode(peerPubB64, Base64.NO_WRAP)
+            E2eeCryptoCore.deriveSessionKey(mine.private, mine.public.encoded, peerEncoded)?.also {
                 if (sessionKeys.size > 64) sessionKeys.clear()
                 sessionKeys[cacheId] = it
             }
@@ -155,29 +146,13 @@ object E2ee {
     /** Encrypts [plaintext] for the chat [convId]. Returns null when the keys are unusable. */
     fun encrypt(ctx: Context, peerPubB64: String, convId: String, plaintext: String): String? {
         val key = sessionKey(ctx, peerPubB64) ?: return null
-        return try {
-            val iv = ByteArray(12).also { rng.nextBytes(it) }
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
-                updateAAD(convId.toByteArray())
-            }
-            PREFIX + Base64.encodeToString(iv + cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
-        } catch (_: Exception) { null }
+        return E2eeCryptoCore.encrypt(key, convId, plaintext)
     }
 
     /** Decrypts a blob made by [encrypt]; null when it cannot be read (wrong key, tampering, other device). */
     fun decrypt(ctx: Context, peerPubB64: String, convId: String, blob: String): String? {
-        if (!blob.startsWith(PREFIX)) return null
         val key = sessionKey(ctx, peerPubB64) ?: return null
-        return try {
-            val raw = Base64.decode(blob.removePrefix(PREFIX), Base64.NO_WRAP)
-            if (raw.size < 13 + 16) return null
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
-                updateAAD(convId.toByteArray())
-            }
-            String(cipher.doFinal(raw.copyOfRange(12, raw.size)), Charsets.UTF_8)
-        } catch (_: Exception) { null }
+        return E2eeCryptoCore.decrypt(key, convId, blob)
     }
 
     /**
