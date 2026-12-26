@@ -88,6 +88,9 @@ object E2ee {
             .commit()) {
             "Не удалось привязать ключи шифрования к аккаунту."
         }
+        if (oldOwner.startsWith("user_") && oldOwner != newOwner) {
+            runCatching { MessengerLocalCache.migrateAccountIdentity(ctx, oldOwner, newOwner) }
+        }
         sessionKeys.clear()
     }
 

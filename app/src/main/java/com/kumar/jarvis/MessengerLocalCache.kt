@@ -66,15 +66,55 @@ object MessengerLocalCache {
         helper ?: Helper(context).also { helper = it }
     }
 
-    /** Partition cache by server + account without storing any auth token. */
-    fun accountKey(context: Context): String {
+    /** Partition cache by server + authenticated account without storing auth tokens. */
+    private fun scopedAccountKey(context: Context, identity: String): String {
         val server = (Brain.prefs(context).getString("url", Brain.DEFAULT_SERVER_URL)
             ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
-        val identity = E2ee.accountScope(context)
-        if (identity == "pending") return ""
-        val raw = "$server|$identity"
+        // Before the backend confirms a numeric account ID, preserve the pre-E2EE
+        // username-based cache key so existing offline messages remain available.
+        val stableIdentity = if (identity.startsWith("user_")) identity.removePrefix("user_") else identity
+        val raw = "$server|$stableIdentity"
         val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    fun accountKey(context: Context): String {
+        val identity = E2ee.accountScope(context)
+        if (identity == "pending") return ""
+        return scopedAccountKey(context, identity)
+    }
+
+    /**
+     * Re-key an existing username-scoped cache after the server authenticates the
+     * account ID. Message IDs already present in the destination win on conflicts.
+     */
+    fun migrateAccountIdentity(context: Context, oldIdentity: String, newIdentity: String) {
+        if (!oldIdentity.startsWith("user_") || !newIdentity.startsWith("uid_") || oldIdentity == newIdentity) return
+        val oldKey = scopedAccountKey(context, oldIdentity)
+        val newKey = scopedAccountKey(context, newIdentity)
+        if (oldKey.isBlank() || newKey.isBlank() || oldKey == newKey) return
+        synchronized(lock) {
+            val database = db(context).writableDatabase
+            database.beginTransaction()
+            try {
+                database.execSQL(
+                    """INSERT OR IGNORE INTO messages(account_key, conv_id, message_id, created, payload)
+                       SELECT ?, conv_id, message_id, created, payload FROM messages WHERE account_key=?""",
+                    arrayOf(newKey, oldKey)
+                )
+                database.execSQL(
+                    """INSERT OR IGNORE INTO cache_state(account_key, conv_id, history_complete)
+                       SELECT ?, conv_id, history_complete FROM cache_state WHERE account_key=?""",
+                    arrayOf(newKey, oldKey)
+                )
+                database.delete("messages", "account_key=?", arrayOf(oldKey))
+                database.delete("cache_state", "account_key=?", arrayOf(oldKey))
+                trimAccountCache(database, newKey)
+                database.setTransactionSuccessful()
+            } finally {
+                database.endTransaction()
+            }
+        }
     }
 
     fun load(context: Context, accountKey: String, convId: String): JSONArray {
