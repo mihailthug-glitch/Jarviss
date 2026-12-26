@@ -135,7 +135,7 @@ object MessengerLocalCache {
             var rowCount = 0L
             var payloadBytes = 0L
             database.rawQuery(
-                "SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)),0) FROM messages WHERE account_key=?",
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(payload AS BLOB))),0) FROM messages WHERE account_key=?",
                 arrayOf(accountKey)
             ).use { cursor ->
                 if (cursor.moveToFirst()) {
