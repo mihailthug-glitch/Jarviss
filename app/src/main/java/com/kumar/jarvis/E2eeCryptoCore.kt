@@ -37,33 +37,35 @@ internal object E2eeCryptoCore {
      * Merely performing ECDH with the supplied public key does not prove that the
      * private key corresponds to it. A fresh challenge key pair checks both sides.
      */
-    fun hasMatchingP256KeyPair(privateKey: PrivateKey, publicKey: PublicKey): Boolean = try {
-        val privateEc = privateKey as? ECPrivateKey ?: return false
-        val publicEc = publicKey as? ECPublicKey ?: return false
-        val privateParams = privateEc.params
-        val publicParams = publicEc.params
-        if (privateParams.curve.field.fieldSize != 256 ||
-            publicParams.curve.field.fieldSize != 256 ||
-            privateParams.curve != publicParams.curve ||
-            privateParams.generator != publicParams.generator ||
-            privateParams.order != publicParams.order ||
-            privateParams.cofactor != publicParams.cofactor
-        ) return false
+    fun hasMatchingP256KeyPair(privateKey: PrivateKey, publicKey: PublicKey): Boolean {
+        return try {
+            val privateEc = privateKey as? ECPrivateKey ?: return false
+            val publicEc = publicKey as? ECPublicKey ?: return false
+            val privateParams = privateEc.params
+            val publicParams = publicEc.params
+            if (privateParams.curve.field.fieldSize != 256 ||
+                publicParams.curve.field.fieldSize != 256 ||
+                privateParams.curve != publicParams.curve ||
+                privateParams.generator != publicParams.generator ||
+                privateParams.order != publicParams.order ||
+                privateParams.cofactor != publicParams.cofactor
+            ) return false
 
-        val challenge = KeyPairGenerator.getInstance("EC")
-            .apply { initialize(ECGenParameterSpec("secp256r1")) }
-            .generateKeyPair()
-        val left = KeyAgreement.getInstance("ECDH").apply {
-            init(privateKey)
-            doPhase(challenge.public, true)
-        }.generateSecret()
-        val right = KeyAgreement.getInstance("ECDH").apply {
-            init(challenge.private)
-            doPhase(publicKey, true)
-        }.generateSecret()
-        MessageDigest.isEqual(left, right) && left.size == 32
-    } catch (_: Exception) {
-        false
+            val challenge = KeyPairGenerator.getInstance("EC")
+                .apply { initialize(ECGenParameterSpec("secp256r1")) }
+                .generateKeyPair()
+            val left = KeyAgreement.getInstance("ECDH").apply {
+                init(privateKey)
+                doPhase(challenge.public, true)
+            }.generateSecret()
+            val right = KeyAgreement.getInstance("ECDH").apply {
+                init(challenge.private)
+                doPhase(publicKey, true)
+            }.generateSecret()
+            MessageDigest.isEqual(left, right) && left.size == 32
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun deriveSessionKey(
