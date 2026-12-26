@@ -56,6 +56,10 @@ android {
             )
         }
     }
+    lint {
+        // Freeze the repository's existing lint debt; new findings remain build-breaking.
+        baseline = file("lint-baseline.xml")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
