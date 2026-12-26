@@ -37,19 +37,22 @@ jobs:
         run: ./gradlew :app:testDebugUnitTest --no-daemon
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
-      - name: Assemble unsigned universal release APK
+      - name: Assemble unsigned release ABI APKs
         if: github.event_name == 'pull_request'
         run: |
-          ./gradlew :app:assembleUniversalRelease --no-daemon
-          APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name 'app-universal-release*.apk' -print -quit)"
-          test -n "$APK" || { echo "Missing universal release APK"; exit 1; }
-          du -h "$APK"
+          ./gradlew :app:assembleRelease --no-daemon
+          RELEASE_DIR="app/build/outputs/apk/release"
+          for ABI in universal arm64-v8a armeabi-v7a x86_64; do
+            APK="$(find "$RELEASE_DIR" -maxdepth 1 -type f -name "app-$ABI-release*.apk" -print -quit)"
+            test -n "$APK" || { echo "Missing release APK for $ABI"; exit 1; }
+            du -h "$APK"
+          done
       - name: Upload unsigned PR release APKs
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: jarviss-pr-universal-release-apk
-          path: app/build/outputs/apk/release/app-universal-release*.apk
+          name: jarviss-pr-release-abi-apks
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 7
       - name: Android lint
