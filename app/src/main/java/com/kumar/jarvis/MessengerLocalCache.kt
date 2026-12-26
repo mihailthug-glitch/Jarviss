@@ -16,6 +16,9 @@ import java.security.MessageDigest
 object MessengerLocalCache {
     private const val DB_NAME = "kumar_messenger_cache.db"
     private const val DB_VERSION = 2
+    private const val MAX_ACCOUNT_ROWS = 16_000L
+    private const val MAX_ACCOUNT_BYTES = 48L * 1024L * 1024L
+    private const val EVICTION_BATCH_ROWS = 1_000
 
     private class Helper(context: Context) : SQLiteOpenHelper(
         context.applicationContext, DB_NAME, null, DB_VERSION
@@ -63,35 +66,79 @@ object MessengerLocalCache {
         helper ?: Helper(context).also { helper = it }
     }
 
-    /** Partition cache by server + account without storing any auth token. */
-    fun accountKey(context: Context): String {
+    /** Partition cache by server + authenticated account without storing auth tokens. */
+    private fun scopedAccountKey(context: Context, identity: String): String {
         val server = (Brain.prefs(context).getString("url", Brain.DEFAULT_SERVER_URL)
             ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
-        val username = Auth.username(context).trim().lowercase()
-        val raw = "$server|$username"
+        // Before the backend confirms a numeric account ID, preserve the pre-E2EE
+        // username-based cache key so existing offline messages remain available.
+        val stableIdentity = if (identity.startsWith("user_")) identity.removePrefix("user_") else identity
+        val raw = "$server|$stableIdentity"
         val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
+    fun accountKey(context: Context): String {
+        val identity = E2ee.accountScope(context)
+        if (identity == "pending") return ""
+        return scopedAccountKey(context, identity)
+    }
+
+    /**
+     * Re-key an existing username-scoped cache after the server authenticates the
+     * account ID. Message IDs already present in the destination win on conflicts.
+     */
+    fun migrateAccountIdentity(context: Context, oldIdentity: String, newIdentity: String) {
+        if (!oldIdentity.startsWith("user_") || !newIdentity.startsWith("uid_") || oldIdentity == newIdentity) return
+        val oldKey = scopedAccountKey(context, oldIdentity)
+        val newKey = scopedAccountKey(context, newIdentity)
+        if (oldKey.isBlank() || newKey.isBlank() || oldKey == newKey) return
+        synchronized(lock) {
+            val database = db(context).writableDatabase
+            database.beginTransaction()
+            try {
+                database.execSQL(
+                    """INSERT OR IGNORE INTO messages(account_key, conv_id, message_id, created, payload)
+                       SELECT ?, conv_id, message_id, created, payload FROM messages WHERE account_key=?""",
+                    arrayOf(newKey, oldKey)
+                )
+                database.execSQL(
+                    """INSERT OR IGNORE INTO cache_state(account_key, conv_id, history_complete)
+                       SELECT ?, conv_id, history_complete FROM cache_state WHERE account_key=?""",
+                    arrayOf(newKey, oldKey)
+                )
+                database.delete("messages", "account_key=?", arrayOf(oldKey))
+                database.delete("cache_state", "account_key=?", arrayOf(oldKey))
+                trimAccountCache(database, newKey)
+                database.setTransactionSuccessful()
+            } finally {
+                database.endTransaction()
+            }
+        }
+    }
+
     fun load(context: Context, accountKey: String, convId: String): JSONArray {
         val out = JSONArray()
+        if (accountKey.isBlank()) return out
         synchronized(lock) {
             val database = db(context).readableDatabase
+            val recent = mutableListOf<JSONObject>()
             database.query(
                 "messages", arrayOf("payload"),
                 "account_key=? AND conv_id=?",
-                arrayOf(accountKey, convId), null, null, "created ASC, rowid ASC"
+                arrayOf(accountKey, convId), null, null, "created DESC, rowid DESC", "60"
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    try { out.put(JSONObject(cursor.getString(0))) } catch (_: Exception) { }
+                    try { recent.add(JSONObject(cursor.getString(0))) } catch (_: Exception) { }
                 }
             }
+            recent.asReversed().forEach { out.put(it) }
         }
         return out
     }
 
     fun merge(context: Context, accountKey: String, convId: String, messages: JSONArray) {
-        if (convId.isBlank() || messages.length() == 0) return
+        if (accountKey.isBlank() || convId.isBlank() || messages.length() == 0) return
         synchronized(lock) {
             val database = db(context).writableDatabase
             database.beginTransaction()
@@ -109,6 +156,7 @@ object MessengerLocalCache {
                     }
                     database.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_REPLACE)
                 }
+                trimAccountCache(database, accountKey)
                 database.setTransactionSuccessful()
             } finally {
                 database.endTransaction()
@@ -116,8 +164,59 @@ object MessengerLocalCache {
         }
     }
 
+
+    /**
+     * Bound the account-scoped mirror so old media/history cannot grow without limit.
+     * Any conversation that loses old rows is marked incomplete and can be backfilled
+     * from the authoritative server when the user opens it again.
+     */
+    private fun trimAccountCache(database: SQLiteDatabase, accountKey: String) {
+        while (true) {
+            var rowCount = 0L
+            var payloadBytes = 0L
+            database.rawQuery(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(payload AS BLOB))),0) FROM messages WHERE account_key=?",
+                arrayOf(accountKey)
+            ).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    rowCount = cursor.getLong(0)
+                    payloadBytes = cursor.getLong(1)
+                }
+            }
+            if (rowCount <= MAX_ACCOUNT_ROWS && payloadBytes <= MAX_ACCOUNT_BYTES) return
+
+            val affectedConversations = linkedSetOf<String>()
+            database.rawQuery(
+                "SELECT DISTINCT conv_id FROM (SELECT conv_id FROM messages WHERE account_key=? ORDER BY created ASC, rowid ASC LIMIT $EVICTION_BATCH_ROWS)",
+                arrayOf(accountKey)
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }?.let(affectedConversations::add)
+                }
+            }
+            if (affectedConversations.isEmpty()) return
+
+            database.delete(
+                "messages",
+                "rowid IN (SELECT rowid FROM messages WHERE account_key=? ORDER BY created ASC, rowid ASC LIMIT $EVICTION_BATCH_ROWS)",
+                arrayOf(accountKey)
+            )
+            for (conversationId in affectedConversations) {
+                val state = ContentValues().apply {
+                    put("account_key", accountKey)
+                    put("conv_id", conversationId)
+                    put("history_complete", 0)
+                }
+                database.insertWithOnConflict(
+                    "cache_state", null, state, SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+        }
+    }
+
     /** Most recent locally cached message ID, used for lightweight background sync. */
     fun latestMessageId(context: Context, accountKey: String, convId: String): String {
+        if (accountKey.isBlank()) return ""
         synchronized(lock) {
             db(context).readableDatabase.query(
                 "messages", arrayOf("message_id"),
@@ -131,6 +230,7 @@ object MessengerLocalCache {
 
     /** Oldest locally cached message ID, used to resume complete-history preloading. */
     fun oldestMessageId(context: Context, accountKey: String, convId: String): String {
+        if (accountKey.isBlank()) return ""
         synchronized(lock) {
             db(context).readableDatabase.query(
                 "messages", arrayOf("message_id"),
@@ -143,6 +243,7 @@ object MessengerLocalCache {
     }
 
     fun isHistoryComplete(context: Context, accountKey: String, convId: String): Boolean {
+        if (accountKey.isBlank()) return false
         synchronized(lock) {
             db(context).readableDatabase.query(
                 "cache_state", arrayOf("history_complete"),
@@ -155,6 +256,7 @@ object MessengerLocalCache {
     }
 
     fun markHistoryComplete(context: Context, accountKey: String, convId: String) {
+        if (accountKey.isBlank()) return
         synchronized(lock) {
             val values = ContentValues().apply {
                 put("account_key", accountKey)
@@ -168,6 +270,7 @@ object MessengerLocalCache {
     }
 
     fun clearAccount(context: Context, accountKey: String) {
+        if (accountKey.isBlank()) return
         synchronized(lock) {
             db(context).writableDatabase.delete("messages", "account_key=?", arrayOf(accountKey))
             db(context).writableDatabase.delete("cache_state", "account_key=?", arrayOf(accountKey))

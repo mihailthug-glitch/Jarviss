@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+
 package com.kumar.jarvis
 
 import android.app.Activity
@@ -151,14 +153,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var peerTyping = false
     private var typingClear: Runnable? = null
     private var peerKey = ""
+    private var e2eeOwnerScope = ""
+    private var e2eeIdentityGeneration = 0L
     private var peerKeyState = E2ee.Pin.NEW
     private var e2eeReady = false
     private var lockButton: TextView? = null
     private val decrypted = HashMap<String, JSONObject?>()
     private val decrypting = mutableSetOf<String>()
     private var decryptRenderPending = false
+    private var olderMessagesLoading = false
+    private var olderMessagesHasMore = false
     private var myKeyPublished = false
     private var keyBootstrapPending = false
+    private var keyPublishInFlight = false
+    private val keyPublishWaiters = mutableListOf<(Boolean) -> Unit>()
     private var messagesHost: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
     private var pinnedMessageBar: LinearLayout? = null
@@ -198,7 +206,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private val snowmanAnimations = mutableSetOf<String>()
     private val snowmanViews = mutableMapOf<String, TextView>()
     private val snowmanIdleAnimations = mutableMapOf<String, ObjectAnimator>()
-    private val historyBackfills = mutableSetOf<String>()
     private val chatPreloadInFlight = mutableSetOf<String>()
     private val chatPreloadLastAt = mutableMapOf<String, Long>()
     private var chatPreloadRunning = false
@@ -490,7 +497,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         item("Уведомления чата") { showNotificationSettings() }
         item("Поиск по чату") { showChatSearch() }
         item("Kumar Music") { showMusicRoomForCurrentChat() }
-        item("Исчезающие сообщения") { showSecurityMenu() }
+        item(if (dm) "🔒  Защита чата" else "Исчезающие сообщения") { showSecurityMenu() }
         dialog().bottom().setItems(labels.toTypedArray()) { _, i -> actions[i]() }.show()
     }
 
@@ -971,12 +978,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (callActionReceiverRegistered) return
         try {
             val filter = IntentFilter(KumarCallService.ACTION_HANGUP_EVENT)
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                ctx.registerReceiver(callActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                ctx.registerReceiver(callActionReceiver, filter)
-            }
+            androidx.core.content.ContextCompat.registerReceiver(
+                ctx, callActionReceiver, filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             callActionReceiverRegistered = true
         } catch (_: Exception) { }
     }
@@ -2319,6 +2324,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         lastMessageRenderSignature = ""
         lastMessageRenderConversation = ""
         lastMarkedReadId = ""
+        olderMessagesLoading = false
+        olderMessagesHasMore = false
         // Paint the locally stored conversation before any network request starts.
         messages = MessengerLocalCache.load(ctx, MessengerLocalCache.accountKey(ctx), activeConvId.orEmpty())
         build()
@@ -2391,7 +2398,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         root.addView(pinnedBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             leftMargin = dp(10); rightMargin = dp(10); topMargin = dp(8)
         })
-        val scroll = ScrollView(ctx).apply { isFillViewport = true; addView(host) }
+        val scroll = ScrollView(ctx).apply {
+            isFillViewport = true
+            addView(host)
+            setOnScrollChangeListener { _, scrollY, _, _, _ ->
+                if (scrollY <= dp(72)) loadOlderMessages()
+            }
+        }
         messagesScroll = scroll
         root.addView(KumarPull.wrap(scroll) { done -> loadMessages(silent = true, onLoaded = done) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -3424,6 +3437,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 onComplete?.invoke()
                 return@apiRequestCached
             }
+            val authenticatedUserId = data?.optLong("self_id", 0L) ?: 0L
+            if (authenticatedUserId != 0L) {
+                runCatching { E2ee.bindServerAccount(ctx, authenticatedUserId) }
+                    .onSuccess { syncE2eeAccountScope() }
+                    .onFailure { toast("Не удалось привязать локальное хранилище к аккаунту: ${it.message}") }
+            }
             conversations = data?.optJSONArray("conversations") ?: JSONArray()
             serverState = "● Kumar подключён"
             serverOk = true
@@ -3442,8 +3461,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
      * Requests are deliberately serialized and incremental so opening the list never floods the API.
      */
     /**
-     * Background mirror: sync recent messages and progressively backfill every conversation.
-     * Requests are serialized and throttled; opening a chat always takes priority.
+     * Background mirror: sync one recent page for the eight most recent chats.
+     * Older history is fetched only while the user scrolls inside a conversation.
      */
     private fun preloadConversationCaches() {
         if (activeConvId != null || chatPreloadRunning || conversations.length() == 0) return
@@ -3456,6 +3475,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (cid.isBlank() || chatPreloadInFlight.contains(cid)) continue
             if (now - (chatPreloadLastAt[cid] ?: 0L) < 60_000L) continue
             queue += cid to MessengerLocalCache.latestMessageId(ctx, accountKey, cid)
+            // Warm only the most recent chats. Older conversations are cached on demand,
+            // avoiding a burst of history downloads and unbounded local storage.
+            if (queue.size >= 8) break
         }
         if (queue.isEmpty()) return
         chatPreloadRunning = true
@@ -3481,51 +3503,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                             chatPreloadRunning = false
                             return@post
                         }
-                        val cursor = MessengerLocalCache.oldestMessageId(ctx, accountKey, cid)
-                            .ifBlank { page.optJSONObject(0)?.optString("id").orEmpty() }
-                        if (!MessengerLocalCache.isHistoryComplete(ctx, accountKey, cid) && cursor.isNotBlank()) {
-                            preloadOlderConversationPage(cid, cursor, accountKey) {
-                                chatPreloadInFlight.remove(cid)
-                                handler.postDelayed({ nextConversation() }, 350L)
-                            }
-                        } else {
-                            if (page.length() == 0) MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
-                            chatPreloadInFlight.remove(cid)
-                            handler.postDelayed({ nextConversation() }, 350L)
+                        // Cache only the newest page during background warmup.
+                        // Older pages are fetched when the user actually scrolls upward.
+                        if (page.length() == 0 || data?.optBoolean("has_more") != true) {
+                            MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
                         }
+                        chatPreloadInFlight.remove(cid)
+                        handler.postDelayed({ nextConversation() }, 350L)
                     }
                 }
             }
         }
         nextConversation()
-    }
-
-    private fun preloadOlderConversationPage(
-        convId: String,
-        beforeId: String,
-        accountKey: String,
-        onComplete: () -> Unit
-    ) {
-        if (activeConvId != null || beforeId.isBlank()) { onComplete(); return }
-        val request = JSONObject().put("view", true).put("section", "messages")
-            .put("conv_id", convId).put("before_id", beforeId).put("limit", 100)
-        apiRequest(request) { data, error ->
-            if (error != null || activeConvId != null) { onComplete(); return@apiRequest }
-            val page = data?.optJSONArray("messages") ?: JSONArray()
-            val hasMore = data?.optBoolean("has_more") == true
-            val nextCursor = page.optJSONObject(0)?.optString("id").orEmpty()
-            io.execute {
-                if (page.length() > 0) MessengerLocalCache.merge(ctx, accountKey, convId, page)
-                val finished = page.length() == 0 || !hasMore || nextCursor.isBlank() || nextCursor == beforeId
-                if (finished) MessengerLocalCache.markHistoryComplete(ctx, accountKey, convId)
-                handler.post {
-                    if (finished || activeConvId != null) onComplete()
-                    else handler.postDelayed({
-                        preloadOlderConversationPage(convId, nextCursor, accountKey, onComplete)
-                    }, 350L)
-                }
-            }
-        }
     }
 
     private fun mergeMessageArrays(first: JSONArray, second: JSONArray): JSONArray {
@@ -3543,53 +3532,50 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun refreshActiveHistoryFromCache(cid: String, accountKey: String) {
-        if (cid != activeConvId) return
-        io.execute {
-            val cached = MessengerLocalCache.load(ctx, accountKey, cid)
-            handler.post {
-                if (cid == activeConvId) {
-                    messages = cached
-                    lastMessageRenderSignature = ""
-                    renderMessages()
-                }
-            }
+    /** Avoid a blank short viewport by filling it with older pages, without loading the full archive. */
+    private fun fillShortHistoryViewport() {
+        val scroll = messagesScroll ?: return
+        val host = messagesHost ?: return
+        scroll.post {
+            if (activeConvId != null && scroll.scrollY <= dp(72) &&
+                host.height <= scroll.height + dp(24) && olderMessagesHasMore
+            ) loadOlderMessages()
         }
     }
 
-    private fun backfillConversationHistory(cid: String, beforeId: String) {
-        if (beforeId.isBlank() || !historyBackfills.add(cid)) return
-        val accountKey = MessengerLocalCache.accountKey(ctx)
-        fun fetchPage(cursor: String) {
-            apiRequest(JSONObject().put("view", true).put("section", "messages")
-                .put("conv_id", cid).put("before_id", cursor).put("limit", 100)) { data, error ->
-                if (error != null) {
-                    historyBackfills.remove(cid)
-                    refreshActiveHistoryFromCache(cid, accountKey)
-                    return@apiRequest
-                }
-                val page = data?.optJSONArray("messages") ?: JSONArray()
-                val hasMore = data?.optBoolean("has_more") == true
-                val nextCursor = page.optJSONObject(0)?.optString("id").orEmpty()
-                io.execute {
-                    if (page.length() == 0 || !hasMore || nextCursor.isBlank() || nextCursor == cursor) {
-                        if (page.length() > 0) MessengerLocalCache.merge(ctx, accountKey, cid, page)
-                        MessengerLocalCache.markHistoryComplete(ctx, accountKey, cid)
-                    } else {
-                        MessengerLocalCache.merge(ctx, accountKey, cid, page)
-                    }
-                    handler.post {
-                        if (page.length() == 0 || !hasMore || nextCursor.isBlank() || nextCursor == cursor) {
-                            historyBackfills.remove(cid)
-                            refreshActiveHistoryFromCache(cid, accountKey)
-                        } else {
-                            handler.postDelayed({ fetchPage(nextCursor) }, 420L)
-                        }
-                    }
-                }
+    /** Load one older page only when the user reaches the top of the chat. */
+    private fun loadOlderMessages() {
+        val cid = activeConvId ?: return
+        if (!olderMessagesHasMore || olderMessagesLoading || messages.length() == 0) return
+        val beforeId = messages.optJSONObject(0)?.optString("id").orEmpty()
+        if (beforeId.isBlank()) return
+        val scroll = messagesScroll ?: return
+        val host = messagesHost ?: return
+        olderMessagesLoading = true
+        val previousHeight = host.height
+        val previousScrollY = scroll.scrollY
+        apiRequest(JSONObject().put("view", true).put("section", "messages")
+            .put("conv_id", cid).put("before_id", beforeId).put("limit", 60)) { data, error ->
+            olderMessagesLoading = false
+            if (cid != activeConvId || error != null) return@apiRequest
+            val page = data?.optJSONArray("messages") ?: JSONArray()
+            val nextCursor = page.optJSONObject(0)?.optString("id").orEmpty()
+            if (page.length() == 0 || nextCursor.isBlank() || nextCursor == beforeId) {
+                olderMessagesHasMore = false
+                MessengerLocalCache.markHistoryComplete(ctx, MessengerLocalCache.accountKey(ctx), cid)
+                return@apiRequest
+            }
+            olderMessagesHasMore = data?.optBoolean("has_more") == true
+            messages = mergeMessageArrays(page, messages)
+            io.execute { MessengerLocalCache.merge(ctx, MessengerLocalCache.accountKey(ctx), cid, page) }
+            lastMessageRenderSignature = ""
+            renderMessages()
+            scroll.post {
+                val delta = (host.height - previousHeight).coerceAtLeast(0)
+                scroll.scrollTo(0, previousScrollY + delta)
+                fillShortHistoryViewport()
             }
         }
-        fetchPage(beforeId)
     }
 
     private fun loadMessages(silent: Boolean, incremental: Boolean = false, onLoaded: (() -> Unit)? = null) {
@@ -3626,11 +3612,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             io.execute { MessengerLocalCache.merge(ctx, MessengerLocalCache.accountKey(ctx), cid, next) }
             if (changed || !silent) renderMessages()
             if (!incremental) {
-                val hasMore = data?.optBoolean("has_more") == true
-                val firstServerId = next.optJSONObject(0)?.optString("id").orEmpty()
-                if (hasMore && !MessengerLocalCache.isHistoryComplete(ctx, MessengerLocalCache.accountKey(ctx), cid)) {
-                    backfillConversationHistory(cid, firstServerId)
-                } else if (!hasMore) {
+                olderMessagesHasMore = data?.optBoolean("has_more") == true
+                if (!olderMessagesHasMore) {
                     MessengerLocalCache.markHistoryComplete(ctx, MessengerLocalCache.accountKey(ctx), cid)
                 }
             }
@@ -3672,6 +3655,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val cacheKey = MessengerDataCache.keyFor(body)
         if (cacheKey == null) { apiRequest(body, callback = callback); return }
         val accountKey = MessengerLocalCache.accountKey(ctx)
+        if (accountKey.isBlank()) { apiRequest(body, callback = callback); return }
         io.execute {
             val cached = try { MessengerDataCache.get(ctx, accountKey, cacheKey) } catch (_: Exception) { null }
             handler.post {
@@ -3704,6 +3688,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 if (!base.startsWith("https://")) throw IllegalStateException("Для Messenger требуется HTTPS.")
                 endpoint = "$base/jarvis/messenger"
                 connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"
                     connectTimeout = 10000
                     readTimeout = 15000
@@ -3754,8 +3739,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         "Адрес: $endpoint\nВремя ответа: ${elapsed} мс\nПричина: $serverMessage"
                     )
                 }
-                MessengerDataCache.keyFor(body)?.let { cacheKey ->
-                    try { MessengerDataCache.put(ctx, MessengerLocalCache.accountKey(ctx), cacheKey, json) } catch (_: Exception) { }
+                val cacheAccountKey = MessengerLocalCache.accountKey(ctx)
+                if (cacheAccountKey.isNotBlank()) {
+                    MessengerDataCache.keyFor(body)?.let { cacheKey ->
+                        try { MessengerDataCache.put(ctx, cacheAccountKey, cacheKey, json) } catch (_: Exception) { }
+                    }
                 }
                 handler.post { callback(json, null) }
             } catch (e: Exception) {
@@ -4126,7 +4114,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val token = Auth.accessToken(ctx)
                 if (token.isBlank()) throw IllegalStateException("Войди в аккаунт Kumar.")
                 val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
+                if (!base.startsWith("https://", ignoreCase = true)) throw IllegalStateException("Для звонков требуется HTTPS.")
                 connection = (URL("$base/jarvis/messenger/call").openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"
                     connectTimeout = 8000
                     readTimeout = 12000
@@ -4538,7 +4528,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 if (token.isBlank()) throw IllegalStateException("Not signed in")
                 val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
                 if (!base.startsWith("https://")) throw IllegalStateException("HTTPS required")
+                if (!base.startsWith("https://", ignoreCase = true)) throw IllegalStateException("Для realtime требуется HTTPS.")
                 connection = (URL("$base/jarvis/messenger/ws-ticket").openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"
                     connectTimeout = 8000
                     readTimeout = 8000
@@ -4551,7 +4543,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val json = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
                 if (status !in 200..299 || !json.optBoolean("ok")) throw IllegalStateException(json.optString("msg", "Не удалось открыть realtime."))
                 val ticket = json.optString("ticket")
-                val wsBase = base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+                val wsBase = base.replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "wss://")
                 val encoded = URLEncoder.encode(ticket, "UTF-8")
                 val request = Request.Builder().url("$wsBase/jarvis/messenger/ws?ticket=$encoded").build()
                 handler.post {
@@ -4765,8 +4757,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val task = object : Runnable {
             override fun run() {
                 if (!screenVisible) return
-                loadCurrentScreen()
-                handler.postDelayed(this, 15000)
+                // Realtime delivers updates while connected; poll only as a fallback.
+                if (socket == null) loadCurrentScreen()
+                handler.postDelayed(this, if (socket == null) 15_000L else 60_000L)
             }
         }
         fallbackRunnable = task
@@ -6221,7 +6214,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val media = JSONObject().put("mime", mime).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
         if (duration > 0) media.put("duration", duration)
         if (name.isNotBlank()) media.put("name", name.take(80))
-        sendPayload(type, "", media) { }
+        // Media preparation is asynchronous. Never let a picker/recorder started in one
+        // conversation silently send its result into whichever chat happens to be open later.
+        sendPayload(type, "", media, expectedConvId = cid) { }
     }
 
     private fun pickVideo() {
@@ -6698,23 +6693,72 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         lockButton?.text = "⚙"
     }
 
-    /** New messages are plain chat payloads. Keep legacy E2E decryption below for old history only. */
-    fun ensureKeyPublished() {
-        // Intentionally disabled: do not generate or publish E2E identity keys.
+    /** Reset transient E2EE state when the authenticated account changes. */
+    private fun syncE2eeAccountScope() {
+        val scope = E2ee.accountScope(ctx)
+        if (scope == "pending" || scope == e2eeOwnerScope) return
+        e2eeOwnerScope = scope
+        e2eeIdentityGeneration++
+        myKeyPublished = false
         keyBootstrapPending = false
+        keyPublishInFlight = false
+        val staleWaiters = keyPublishWaiters.toList()
+        keyPublishWaiters.clear()
+        staleWaiters.forEach { it(false) }
+        peerKey = ""
+        peerKeyState = E2ee.Pin.NEW
+        e2eeReady = false
+        decrypted.clear()
+        decrypting.clear()
+        updateLockIcon()
     }
 
-    private fun publishLocalE2eeKey() {
+    /** Publish the account public key before allowing encrypted direct messages. */
+    fun ensureKeyPublished() {
+        if (!isDm() || myKeyPublished || keyBootstrapPending) return
+        publishLocalE2eeKey()
+    }
+
+    private fun completeKeyPublication(success: Boolean) {
+        keyPublishInFlight = false
+        keyBootstrapPending = false
+        myKeyPublished = success
+        updateLockIcon()
+        val callbacks = keyPublishWaiters.toList()
+        keyPublishWaiters.clear()
+        callbacks.forEach { it(success) }
+    }
+
+    private fun publishLocalE2eeKey(onComplete: ((Boolean) -> Unit)? = null) {
+        if (myKeyPublished) {
+            onComplete?.invoke(true)
+            return
+        }
+        if (keyPublishInFlight) {
+            onComplete?.let { keyPublishWaiters.add(it) }
+            return
+        }
+        if (keyBootstrapPending) {
+            onComplete?.invoke(false)
+            return
+        }
+        onComplete?.let { keyPublishWaiters.add(it) }
+        keyPublishInFlight = true
+        keyBootstrapPending = true
+        val generation = e2eeIdentityGeneration
         io.execute {
             val mine = try { E2ee.myPublicKey(ctx) } catch (_: Exception) { "" }
             handler.post {
-                if (mine.isBlank() || myKeyPublished) {
-                    keyBootstrapPending = false
+                if (generation != e2eeIdentityGeneration) return@post
+                if (mine.isBlank()) {
+                    completeKeyPublication(false)
+                    toast("Не удалось создать или сохранить ключ шифрования.")
                     return@post
                 }
                 apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", mine)) { _, error ->
-                    keyBootstrapPending = false
-                    myKeyPublished = error == null
+                    if (generation != e2eeIdentityGeneration) return@apiRequest
+                    completeKeyPublication(error == null)
+                    if (error != null) toast("Не удалось включить шифрование: $error")
                 }
             }
         }
@@ -6726,15 +6770,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         updateLockIcon()
         if (!isDm()) return
         val cid = activeConvId
-        ensureKeyPublished()
         apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", peerId())) { data, error ->
                     if (cid != activeConvId) return@apiRequest
+                    val authenticatedUserId = data?.optLong("self_id", 0L) ?: 0L
+                    val identityReady = authenticatedUserId != 0L && runCatching {
+                        E2ee.bindServerAccount(ctx, authenticatedUserId)
+                        syncE2eeAccountScope()
+                    }.onFailure {
+                        toast("Не удалось привязать ключи шифрования к аккаунту.")
+                    }.isSuccess
+                    if (identityReady) ensureKeyPublished()
                     val key = if (error == null) data?.optString("key").orEmpty() else ""
                     if (key.isNotBlank()) {
                         peerKey = key
                         peerKeyState = E2ee.checkPin(ctx, peerId(), key)
                     }
-                    e2eeReady = error == null
+                    e2eeReady = identityReady && error == null && key.isNotBlank()
                     decrypted.clear()
                     updateLockIcon()
                     renderMessages()
@@ -6754,7 +6805,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     val blob = msg.optString("text")
                     io.execute {
                         val plain = E2ee.decrypt(ctx, key, cid, blob)
-                        val parsed = plain?.let { try { JSONObject(it) } catch (_: Exception) { null } }
+                        val parsed = plain?.let { E2eePayload.decode(it) }
                         handler.post {
                             decrypting.remove(id)
                             if (cid == activeConvId && key == peerKey) {
@@ -6777,9 +6828,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (payload == null) {
             copy.put("type", "text")
             copy.put("text", when {
+                keyBootstrapPending || !myKeyPublished -> "🔒 Публикую ключ шифрования…"
+                peerKey.isBlank() -> "🔒 У собеседника ещё нет ключа шифрования."
                 !e2eeReady -> "🔒 Подключаю шифрование…"
                 decrypting.contains(id) -> "🔒 Расшифровываю…"
-                peerKey.isBlank() -> "🔒 Нет открытого ключа собеседника."
                 else -> "🔒 Не удалось расшифровать: проверь синхронизацию ключей."
             })
             copy.remove("media")
@@ -6794,16 +6846,52 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun ttlSeconds(cid: String) = Brain.prefs(ctx).getInt("ttl_$cid", 0)
 
     /** Single exit for everything the user sends: encrypts in direct chats, attaches reply and disappearing timer. */
-    private fun sendPayload(type: String, text: String, media: JSONObject?, extra: ((JSONObject) -> Unit)? = null, done: (String?) -> Unit) {
-        val cid = activeConvId ?: run { done("no chat"); return }
+    private fun sendPayload(
+        type: String,
+        text: String,
+        media: JSONObject?,
+        extra: ((JSONObject) -> Unit)? = null,
+        expectedConvId: String? = null,
+        done: (String?) -> Unit
+    ) {
+        val activeCid = activeConvId
+        val cid = expectedConvId ?: activeCid ?: run { done("no chat"); return }
+        if (activeCid != cid) {
+            val reason = "Чат изменился во время подготовки медиа. Отправка отменена."
+            toast(reason)
+            done(reason)
+            return
+        }
         val body = JSONObject().put("action", "send").put("conv_id", cid).put("idempotency_key", UUID.randomUUID().toString())
         replyTo?.optString("id")?.takeIf { it.isNotBlank() }?.let { body.put("reply_to", it) }
         ttlSeconds(cid).takeIf { it > 0 }?.let { body.put("ttl", it) }
-        // Plain message payload for both direct and group chats. The API remains protected by
-        // authenticated HTTPS; message bodies are not passed to third-party AI services.
-        body.put("type", type).put("text", text)
-        media?.let { body.put("media", it) }
-        extra?.invoke(body)
+        if (isDm()) {
+            if (!encryptionActive()) {
+                ensureKeyPublished()
+                val reason = when {
+                    peerKeyState == E2ee.Pin.CHANGED -> "Ключ собеседника изменился. Сначала проверь код безопасности."
+                    keyBootstrapPending || !myKeyPublished -> "Подготавливаю ключ шифрования. Повтори отправку через несколько секунд."
+                    peerKey.isBlank() -> "У собеседника пока нет ключа шифрования. Пусть обновит Jarviss и откроет этот чат."
+                    else -> "Не удалось безопасно подготовить шифрование. Сообщение не отправлено."
+                }
+                toast(reason)
+                done(reason)
+                return
+            }
+            val plaintext = E2eePayload.encode(type, text, media)
+            val encrypted = E2ee.encrypt(ctx, peerKey, cid, plaintext)
+            if (encrypted.isNullOrBlank()) {
+                val reason = "Не удалось зашифровать сообщение. Оно не отправлено."
+                toast(reason)
+                done(reason)
+                return
+            }
+            body.put("type", "e2e").put("text", encrypted)
+        } else {
+            body.put("type", type).put("text", text)
+            media?.let { body.put("media", it) }
+            extra?.invoke(body)
+        }
         apiRequest(body) { data, error ->
             if (error != null) showDiagnosticError(error) else {
                 replyTo = null
@@ -6830,8 +6918,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showSecurityMenu() {
-        // The menu now contains only the disappearing-message timer.
-        showTtlPicker()
+        if (!isDm()) { showTtlPicker(); return }
+        dialog().bottom().setTitle("Защита личного чата")
+            .setItems(arrayOf("Исчезающие сообщения", "Синхронизация ключа", "Код безопасности")) { _, which ->
+                when (which) {
+                    0 -> showTtlPicker()
+                    1 -> showKeySyncMenu()
+                    2 -> showSafetyNumber()
+                }
+            }.show()
     }
 
     private fun showKeySyncMenu() {
@@ -7078,8 +7173,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         val lock = if (isDm()) when {
             peerKeyState == E2ee.Pin.CHANGED -> "⚠ "
-            peerKey.isNotBlank() -> "🔒 "
-            else -> ""
+            encryptionActive() -> "🔒 "
+            keyBootstrapPending || !myKeyPublished -> "⏳ "
+            peerKey.isBlank() -> "⚠ "
+            else -> "🔒 "
         } else ""
         view.text = lock + text
         view.setTextColor(color)
@@ -7309,16 +7406,49 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }.setNegativeButton("Отмена", null).show()
     }
 
-    /** Forward messages as ordinary chat payloads in both direct and group conversations. */
+    /** Forward messages without bypassing direct-message E2EE. */
     private fun forwardTo(target: JSONObject, type: String, text: String, media: JSONObject?) {
         val cid = target.optString("id")
+        if (cid.isBlank()) { toast("Не удалось определить чат получателя."); return }
         val body = JSONObject().put("action", "send").put("conv_id", cid)
             .put("idempotency_key", UUID.randomUUID().toString())
         ttlSeconds(cid).takeIf { it > 0 }?.let { body.put("ttl", it) }
-        body.put("type", type).put("text", text)
-        media?.let { body.put("media", it) }
-        apiRequest(body) { _, error ->
-            if (error != null) toast(error) else toast("Переслано")
+
+        fun send() {
+            apiRequest(body) { _, error ->
+                if (error != null) toast(error) else toast("Переслано")
+            }
+        }
+
+        if (target.optString("type") == "dm") {
+            val targetPeerId = target.optJSONObject("peer")?.optLong("id", 0L) ?: 0L
+            if (targetPeerId == 0L) { toast("Не удалось определить собеседника."); return }
+            publishLocalE2eeKey { published ->
+                if (!published) { toast("Не удалось подготовить ключ шифрования. Пересылка отменена."); return@publishLocalE2eeKey }
+                apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", targetPeerId)) { data, error ->
+                    if (error != null) { toast(error); return@apiRequest }
+                    val targetKey = data?.optString("key").orEmpty()
+                    if (targetKey.isBlank()) {
+                        toast("У получателя ещё нет ключа шифрования. Открой с ним личный чат в обновлённом Jarviss.")
+                        return@apiRequest
+                    }
+                    if (E2ee.checkPin(ctx, targetPeerId, targetKey) == E2ee.Pin.CHANGED) {
+                        toast("Ключ получателя изменился. Открой этот чат и проверь код безопасности перед пересылкой.")
+                        return@apiRequest
+                    }
+                    val encrypted = E2ee.encrypt(ctx, targetKey, cid, E2eePayload.encode(type, text, media))
+                    if (encrypted.isNullOrBlank()) {
+                        toast("Не удалось зашифровать пересылаемое сообщение.")
+                        return@apiRequest
+                    }
+                    body.put("type", "e2e").put("text", encrypted)
+                    send()
+                }
+            }
+        } else {
+            body.put("type", type).put("text", text)
+            media?.let { body.put("media", it) }
+            send()
         }
     }
 

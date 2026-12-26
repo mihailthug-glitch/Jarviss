@@ -72,6 +72,7 @@ object MessengerDataCache {
     }
 
     fun get(context: Context, accountKey: String, cacheKey: String): JSONObject? {
+        if (accountKey.isBlank()) return null
         synchronized(lock) {
             val database = db(context).readableDatabase
             database.query(
@@ -88,6 +89,7 @@ object MessengerDataCache {
     }
 
     fun put(context: Context, accountKey: String, cacheKey: String, payload: JSONObject) {
+        if (accountKey.isBlank()) return
         val serialized = payload.toString()
         if (serialized.length > 4 * 1024 * 1024) return
         synchronized(lock) {
@@ -106,7 +108,7 @@ object MessengerDataCache {
                     var count = 0L
                     var bytes = 0L
                     database.rawQuery(
-                        "SELECT COUNT(*), COALESCE(SUM(LENGTH(payload)),0) FROM api_cache WHERE account_key=?",
+                        "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(payload AS BLOB))),0) FROM api_cache WHERE account_key=?",
                         arrayOf(accountKey)
                     ).use { if (it.moveToFirst()) { count = it.getLong(0); bytes = it.getLong(1) } }
                     if (count <= MAX_ROWS && bytes <= MAX_BYTES) break
@@ -125,6 +127,7 @@ object MessengerDataCache {
     }
 
     fun clearAccount(context: Context, accountKey: String) {
+        if (accountKey.isBlank()) return
         synchronized(lock) {
             db(context).writableDatabase.delete("api_cache", "account_key=?", arrayOf(accountKey))
         }

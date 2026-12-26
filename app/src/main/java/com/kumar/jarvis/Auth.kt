@@ -31,6 +31,9 @@ object Auth {
     /** Выход: токены стираются на телефоне сразу, на сервере сессия отзывается в фоне. */
     fun logout(ctx: Context) {
         val refresh = SecretStore.get(ctx, REFRESH)
+        // Keep the non-secret account binding so locally cached E2EE history
+        // remains readable offline and can be safely reused after signing in again.
+        // A different username clears the binding in authenticate().
         clear(ctx)
         if (refresh.isBlank()) return
         val app = ctx.applicationContext
@@ -73,7 +76,12 @@ object Auth {
                 if (!store(ctx, json)) {
                     return Result(false, "Не удалось безопасно сохранить сессию. Проверь память телефона и повтори вход.")
                 }
-                Brain.prefs(ctx).edit().putString("username", u).apply()
+                val previousUsername = username(ctx).trim().lowercase()
+                val prefs = Brain.prefs(ctx)
+                if (previousUsername.isNotBlank() && previousUsername != u) {
+                    prefs.edit().remove("e2ee_account_id").remove("e2ee_account_username").apply()
+                }
+                prefs.edit().putString("username", u).apply()
                 Result(true, if (path.endsWith("register")) "Аккаунт создан, ты вошёл как $u" else "Ты вошёл как $u")
             } else {
                 Result(false, json.optString("msg").ifBlank { "Ошибка сервера: HTTP $code" })

@@ -1,5 +1,9 @@
 package com.kumar.jarvis.wakeword
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -22,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * No audio leaves the device. One instance owns the microphone until close().
  */
 internal class KumarWakeWordEngine(
+    private val context: Context,
     private val modelFile: File,
     private val cutoff: Float = 0.90f,
     private val window: Int = 10,
@@ -76,6 +81,9 @@ internal class KumarWakeWordEngine(
                 throw e
             }
 
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                throw SecurityException("Разреши доступ к микрофону для локального wake word.")
+            }
             val minBytes = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             )

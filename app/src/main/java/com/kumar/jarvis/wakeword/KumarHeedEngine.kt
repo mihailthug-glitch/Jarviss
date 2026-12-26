@@ -1,10 +1,13 @@
 package com.kumar.jarvis.wakeword
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Process
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
@@ -42,6 +45,10 @@ internal class KumarHeedEngine(
     @Synchronized
     fun start(): Boolean {
         if (active.get()) return true
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            onError("Разреши доступ к микрофону для локального wake word.")
+            return false
+        }
         try {
             val model = installModel(context)
             val metadata = File(model.parentFile, "wake.json")

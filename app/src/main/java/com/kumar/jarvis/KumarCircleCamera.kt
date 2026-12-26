@@ -101,6 +101,11 @@ class KumarCircleCamera(
 
     /** Начинает новый сегмент записи. Вызывать после [open]. */
     fun begin() {
+        // Remove abandoned recording segments from an earlier force-stop or camera failure.
+        val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        ctx.cacheDir.listFiles()?.filter {
+            it.isFile && it.name.startsWith("video_note_") && it.lastModified() < cutoff
+        }?.forEach { runCatching { it.delete() } }
         val cap = capture ?: return
         if (recording != null || released) return
         val file = File(ctx.cacheDir, "video_note_${System.nanoTime()}.mp4")
@@ -155,10 +160,16 @@ class KumarCircleCamera(
     }
 
     private fun onEvent(event: VideoRecordEvent) {
-        if (event !is VideoRecordEvent.Finalize || released) return
+        if (event !is VideoRecordEvent.Finalize) return
         recording = null
         val file = segmentFile
         segmentFile = null
+        if (released) {
+            file?.delete()
+            segments.forEach { it.delete() }
+            segments.clear()
+            return
+        }
         val ok = event.error == VideoRecordEvent.Finalize.ERROR_NONE ||
             event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED ||
             event.error == VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED
@@ -187,8 +198,13 @@ class KumarCircleCamera(
     fun release() {
         if (released) return
         released = true
+        val activeSegment = segmentFile
+        segmentFile = null
         try { recording?.close() } catch (_: Exception) {}
         recording = null
+        runCatching { activeSegment?.delete() }
+        segments.forEach { runCatching { it.delete() } }
+        segments.clear()
         try { provider?.unbindAll() } catch (_: Exception) {}
         registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
