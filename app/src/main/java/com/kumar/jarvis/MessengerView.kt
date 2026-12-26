@@ -6212,7 +6212,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val media = JSONObject().put("mime", mime).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
         if (duration > 0) media.put("duration", duration)
         if (name.isNotBlank()) media.put("name", name.take(80))
-        sendPayload(type, "", media) { }
+        // Media preparation is asynchronous. Never let a picker/recorder started in one
+        // conversation silently send its result into whichever chat happens to be open later.
+        sendPayload(type, "", media, expectedConvId = cid) { }
     }
 
     private fun pickVideo() {
@@ -6842,8 +6844,22 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun ttlSeconds(cid: String) = Brain.prefs(ctx).getInt("ttl_$cid", 0)
 
     /** Single exit for everything the user sends: encrypts in direct chats, attaches reply and disappearing timer. */
-    private fun sendPayload(type: String, text: String, media: JSONObject?, extra: ((JSONObject) -> Unit)? = null, done: (String?) -> Unit) {
-        val cid = activeConvId ?: run { done("no chat"); return }
+    private fun sendPayload(
+        type: String,
+        text: String,
+        media: JSONObject?,
+        extra: ((JSONObject) -> Unit)? = null,
+        expectedConvId: String? = null,
+        done: (String?) -> Unit
+    ) {
+        val activeCid = activeConvId
+        val cid = expectedConvId ?: activeCid ?: run { done("no chat"); return }
+        if (activeCid != cid) {
+            val reason = "Чат изменился во время подготовки медиа. Отправка отменена."
+            toast(reason)
+            done(reason)
+            return
+        }
         val body = JSONObject().put("action", "send").put("conv_id", cid).put("idempotency_key", UUID.randomUUID().toString())
         replyTo?.optString("id")?.takeIf { it.isNotBlank() }?.let { body.put("reply_to", it) }
         ttlSeconds(cid).takeIf { it > 0 }?.let { body.put("ttl", it) }
