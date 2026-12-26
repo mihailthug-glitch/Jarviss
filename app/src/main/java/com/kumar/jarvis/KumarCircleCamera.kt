@@ -198,8 +198,11 @@ class KumarCircleCamera(
     fun release() {
         if (released) return
         released = true
+        val activeSegment = segmentFile
+        segmentFile = null
         try { recording?.close() } catch (_: Exception) {}
         recording = null
+        runCatching { activeSegment?.delete() }
         segments.forEach { runCatching { it.delete() } }
         segments.clear()
         try { provider?.unbindAll() } catch (_: Exception) {}
