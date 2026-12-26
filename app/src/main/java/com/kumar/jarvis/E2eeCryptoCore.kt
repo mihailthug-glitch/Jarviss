@@ -2,6 +2,11 @@ package com.kumar.jarvis
 
 import java.security.KeyFactory
 import java.security.PrivateKey
+import java.security.PublicKey
+import java.security.KeyPairGenerator
+import java.security.interfaces.ECPrivateKey
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.spec.X509EncodedKeySpec
@@ -25,6 +30,41 @@ internal object E2eeCryptoCore {
         Mac.getInstance("HmacSHA256")
             .apply { init(SecretKeySpec(key, "HmacSHA256")) }
             .doFinal(data)
+
+
+    /**
+     * Verify that the imported EC private/public keys are the same P-256 identity.
+     * Merely performing ECDH with the supplied public key does not prove that the
+     * private key corresponds to it. A fresh challenge key pair checks both sides.
+     */
+    fun hasMatchingP256KeyPair(privateKey: PrivateKey, publicKey: PublicKey): Boolean = try {
+        val privateEc = privateKey as? ECPrivateKey ?: return false
+        val publicEc = publicKey as? ECPublicKey ?: return false
+        val privateParams = privateEc.params
+        val publicParams = publicEc.params
+        if (privateParams.curve.field.fieldSize != 256 ||
+            publicParams.curve.field.fieldSize != 256 ||
+            privateParams.curve != publicParams.curve ||
+            privateParams.generator != publicParams.generator ||
+            privateParams.order != publicParams.order ||
+            privateParams.cofactor != publicParams.cofactor
+        ) return false
+
+        val challenge = KeyPairGenerator.getInstance("EC")
+            .apply { initialize(ECGenParameterSpec("secp256r1")) }
+            .generateKeyPair()
+        val left = KeyAgreement.getInstance("ECDH").apply {
+            init(privateKey)
+            doPhase(challenge.public, true)
+        }.generateSecret()
+        val right = KeyAgreement.getInstance("ECDH").apply {
+            init(challenge.private)
+            doPhase(publicKey, true)
+        }.generateSecret()
+        MessageDigest.isEqual(left, right) && left.size == 32
+    } catch (_: Exception) {
+        false
+    }
 
     fun deriveSessionKey(
         localPrivateKey: PrivateKey,

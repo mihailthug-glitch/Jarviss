@@ -16,6 +16,18 @@ class E2eeCryptoCoreTest {
         }.generateKeyPair()
 
     @Test
+    fun backupKeyPairValidationRejectsMismatchedKeys() {
+        val valid = keyPair()
+        val unrelated = keyPair()
+        org.junit.Assert.assertTrue(
+            E2eeCryptoCore.hasMatchingP256KeyPair(valid.private, valid.public)
+        )
+        org.junit.Assert.assertFalse(
+            E2eeCryptoCore.hasMatchingP256KeyPair(valid.private, unrelated.public)
+        )
+    }
+
+    @Test
     fun bothPeersDeriveTheSameSessionKey() {
         val alice = keyPair()
         val bob = keyPair()
