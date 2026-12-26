@@ -976,12 +976,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (callActionReceiverRegistered) return
         try {
             val filter = IntentFilter(KumarCallService.ACTION_HANGUP_EVENT)
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                ctx.registerReceiver(callActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                ctx.registerReceiver(callActionReceiver, filter)
-            }
+            androidx.core.content.ContextCompat.registerReceiver(
+                ctx, callActionReceiver, filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             callActionReceiverRegistered = true
         } catch (_: Exception) { }
     }
