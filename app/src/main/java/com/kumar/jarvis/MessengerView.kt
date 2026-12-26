@@ -7098,6 +7098,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             return
         }
 
+        if (!E2ee.hasLocalIdentity(ctx)) {
+            toast("Ключ этого устройства ещё подготавливается. Попробуй через несколько секунд.")
+            ensureKeyPublished()
+            return
+        }
         val myPublicKey = runCatching { E2ee.myPublicKey(ctx) }.getOrDefault("")
         if (myPublicKey.isBlank()) {
             toast("Не удалось прочитать публичный ключ этого устройства.")
@@ -7308,7 +7313,6 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         view.text = text
         view.setTextColor(color)
-        updateLockIcon()
     }
 
     private fun messageById(id: String): JSONObject? =
