@@ -3437,7 +3437,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 return@apiRequestCached
             }
             val authenticatedUserId = data?.optLong("self_id", 0L) ?: 0L
-            if (authenticatedUserId != 0L) E2ee.bindServerAccount(ctx, authenticatedUserId)
+            if (authenticatedUserId != 0L) {
+                runCatching { E2ee.bindServerAccount(ctx, authenticatedUserId) }
+                    .onFailure { toast("Не удалось привязать локальное хранилище к аккаунту: ${it.message}") }
+            }
             conversations = data?.optJSONArray("conversations") ?: JSONArray()
             serverState = "● Kumar подключён"
             serverOk = true
@@ -6820,14 +6823,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         apiRequest(JSONObject().put("view", true).put("section", "e2ee_key").put("user_id", peerId())) { data, error ->
                     if (cid != activeConvId) return@apiRequest
                     val authenticatedUserId = data?.optLong("self_id", 0L) ?: 0L
-                    if (authenticatedUserId != 0L) E2ee.bindServerAccount(ctx, authenticatedUserId)
-                    ensureKeyPublished()
+                    val identityReady = authenticatedUserId != 0L && runCatching {
+                        E2ee.bindServerAccount(ctx, authenticatedUserId)
+                    }.onFailure {
+                        toast("Не удалось привязать ключи шифрования к аккаунту.")
+                    }.isSuccess
+                    if (identityReady) ensureKeyPublished()
                     val key = if (error == null) data?.optString("key").orEmpty() else ""
                     if (key.isNotBlank()) {
                         peerKey = key
                         peerKeyState = E2ee.checkPin(ctx, peerId(), key)
                     }
-                    e2eeReady = error == null && key.isNotBlank()
+                    e2eeReady = identityReady && error == null && key.isNotBlank()
                     decrypted.clear()
                     updateLockIcon()
                     renderMessages()
