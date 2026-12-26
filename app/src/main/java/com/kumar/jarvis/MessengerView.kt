@@ -4540,7 +4540,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val json = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
                 if (status !in 200..299 || !json.optBoolean("ok")) throw IllegalStateException(json.optString("msg", "Не удалось открыть realtime."))
                 val ticket = json.optString("ticket")
-                val wsBase = "wss://" + base.removePrefix("https://").removePrefix("HTTPS://")
+                val wsBase = base.replaceFirst(Regex("^https://", RegexOption.IGNORE_CASE), "wss://")
                 val encoded = URLEncoder.encode(ticket, "UTF-8")
                 val request = Request.Builder().url("$wsBase/jarvis/messenger/ws?ticket=$encoded").build()
                 handler.post {
