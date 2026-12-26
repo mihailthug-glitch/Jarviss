@@ -1,6 +1,8 @@
 package com.kumar.jarvis
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.app.AlertDialog
 import android.content.Intent
 import android.media.AudioFormat
@@ -13,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
@@ -78,6 +81,9 @@ internal object VoiceSampleRecorder {
             var saved = 0
             try {
                 Thread.sleep(1200)
+                if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    throw SecurityException("Разреши доступ к микрофону для записи голосового образца.")
+                }
                 val minBytes = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes, RATE * 2))
