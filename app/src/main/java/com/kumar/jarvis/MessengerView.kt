@@ -151,6 +151,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var peerTyping = false
     private var typingClear: Runnable? = null
     private var peerKey = ""
+    private var e2eeOwnerScope = ""
+    private var e2eeIdentityGeneration = 0L
     private var peerKeyState = E2ee.Pin.NEW
     private var e2eeReady = false
     private var lockButton: TextView? = null
@@ -3438,6 +3440,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val authenticatedUserId = data?.optLong("self_id", 0L) ?: 0L
             if (authenticatedUserId != 0L) {
                 runCatching { E2ee.bindServerAccount(ctx, authenticatedUserId) }
+                    .onSuccess { syncE2eeAccountScope() }
                     .onFailure { toast("Не удалось привязать локальное хранилище к аккаунту: ${it.message}") }
             }
             conversations = data?.optJSONArray("conversations") ?: JSONArray()
@@ -6688,6 +6691,24 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         lockButton?.text = "⚙"
     }
 
+    /** Reset transient E2EE state when the authenticated account changes. */
+    private fun syncE2eeAccountScope() {
+        val scope = E2ee.accountScope(ctx)
+        if (scope == "pending" || scope == e2eeOwnerScope) return
+        e2eeOwnerScope = scope
+        e2eeIdentityGeneration++
+        myKeyPublished = false
+        keyBootstrapPending = false
+        keyPublishInFlight = false
+        keyPublishWaiters.clear()
+        peerKey = ""
+        peerKeyState = E2ee.Pin.NEW
+        e2eeReady = false
+        decrypted.clear()
+        decrypting.clear()
+        updateLockIcon()
+    }
+
     /** Publish the account public key before allowing encrypted direct messages. */
     fun ensureKeyPublished() {
         if (!isDm() || myKeyPublished || keyBootstrapPending) return
@@ -6720,15 +6741,18 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         onComplete?.let { keyPublishWaiters.add(it) }
         keyPublishInFlight = true
         keyBootstrapPending = true
+        val generation = e2eeIdentityGeneration
         io.execute {
             val mine = try { E2ee.myPublicKey(ctx) } catch (_: Exception) { "" }
             handler.post {
+                if (generation != e2eeIdentityGeneration) return@post
                 if (mine.isBlank()) {
                     completeKeyPublication(false)
                     toast("Не удалось создать или сохранить ключ шифрования.")
                     return@post
                 }
                 apiRequest(JSONObject().put("action", "e2ee_set_key").put("key", mine)) { _, error ->
+                    if (generation != e2eeIdentityGeneration) return@apiRequest
                     completeKeyPublication(error == null)
                     if (error != null) toast("Не удалось включить шифрование: $error")
                 }
@@ -6747,6 +6771,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     val authenticatedUserId = data?.optLong("self_id", 0L) ?: 0L
                     val identityReady = authenticatedUserId != 0L && runCatching {
                         E2ee.bindServerAccount(ctx, authenticatedUserId)
+                        syncE2eeAccountScope()
                     }.onFailure {
                         toast("Не удалось привязать ключи шифрования к аккаунту.")
                     }.isSuccess
