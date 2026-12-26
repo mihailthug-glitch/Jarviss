@@ -2363,7 +2363,40 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             if (conv.optString("type") == "group" || conv.optString("type") == "global") "K" else name.trim().take(1).ifBlank { "K" }.uppercase(),
             38, conv.optString("type") == "group" || conv.optString("type") == "global"), LinearLayout.LayoutParams(dp(38), dp(38)))
         val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(6), 0) }
-        info.addView(tv("", 16f, marketNameColor(conv.optJSONObject("peer")), true).apply { text = VerifiedBadge.name(ctx, name + marketBadge(peer).let { if (it.isNotBlank()) " $it" else "" }, peer?.optBoolean("verified") == true); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        val nameLine = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        nameLine.addView(tv("", 15f, marketNameColor(conv.optJSONObject("peer")), true).apply {
+            text = VerifiedBadge.name(ctx, name + marketBadge(peer).let { if (it.isNotBlank()) " $it" else "" }, peer?.optBoolean("verified") == true)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        lockButton = null
+        if (conv.optString("type") == "dm") {
+            val keyButton = tv("🔑", 15f, pal.text, true).apply {
+                gravity = Gravity.CENTER
+                contentDescription = "Показать публичные ключи шифрования для сверки"
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                setOnClickListener { showKeyVerification() }
+                Glass.pressable(this)
+            }
+            nameLine.addView(keyButton, LinearLayout.LayoutParams(dp(30), dp(30)))
+
+            lockButton = tv("🔒 …", 9f, pal.ok, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(4), dp(6), dp(4))
+                background = round(pal.glass, 10, pal.hair)
+                contentDescription = "Сквозное шифрование личного чата"
+                setOnClickListener { showEncryptionInfo() }
+                Glass.pressable(this)
+            }
+            nameLine.addView(lockButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)).apply {
+                leftMargin = dp(3)
+            })
+        }
+        info.addView(nameLine)
         headerSubtitle = tv("", 11f, pal.muted).also { info.addView(it) }
         updateHeaderStatus()
         who.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -3208,7 +3241,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val body = if (msg.optBoolean("deleted")) "Сообщение удалено" else when (type) {
                 "location", "poll" -> ""
                 "image", "voice" -> msg.optString("text", "")
-                "file" -> "📎 " + (msg.optJSONObject("media")?.optString("name") ?: "Файл")
+                "file" -> (msg.optString("text").takeIf { it.startsWith("↪ Переслано от ") }?.plus("\n") ?: "") +
+                    "📎 " + (msg.optJSONObject("media")?.optString("name") ?: "Файл")
                 "call" -> callLabel(msg, mine)
                 else -> msg.optString("text", "")
             }
@@ -6690,7 +6724,21 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun updateLockIcon() {
         updateHeaderStatus()
-        lockButton?.text = "⚙"
+        val button = lockButton ?: return
+        val (label, color, description) = when {
+            peerKeyState == E2ee.Pin.CHANGED ->
+                Triple("🔒 CHECK", pal.warn, "Ключ собеседника изменился. Требуется сверка.")
+            keyBootstrapPending || !myKeyPublished || !e2eeReady || peerKey.isBlank() ->
+                Triple("🔒 …", pal.muted, "Подготавливается сквозное шифрование.")
+            encryptionActive() ->
+                Triple("🔒 ON", pal.ok, "Сквозное шифрование включено.")
+            else ->
+                Triple("🔒 WAIT", pal.warn, "Шифрование ожидает проверки ключей.")
+        }
+        button.text = label
+        button.setTextColor(color)
+        button.contentDescription = description
+        button.background = round(pal.glass, 10, pal.hair)
     }
 
     /** Reset transient E2EE state when the authenticated account changes. */
@@ -6924,7 +6972,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 when (which) {
                     0 -> showTtlPicker()
                     1 -> showKeySyncMenu()
-                    2 -> showSafetyNumber()
+                    2 -> showKeyVerification()
                 }
             }.show()
     }
@@ -7037,16 +7085,108 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }.setNegativeButton("Отмена", null).show()
     }
 
-    private fun showSafetyNumber() {
-        if (peerKey.isBlank()) { toast("У собеседника ещё нет ключа шифрования. Пусть обновит приложение и откроет чат."); return }
-        val builder = dialog().setTitle("Код безопасности")
-            .setMessage("Сравни этот код с собеседником лично или по другому каналу. Если коды совпадают, никто не вклинился в переписку.\n\n" +
-                E2ee.safetyNumber(ctx, peerKey) + "\n\nСообщения шифруются на устройствах, сервер видит только шифртекст. Чтобы читать старую переписку на втором устройстве, перенеси ключ через зашифрованную резервную копию в меню «Защита чата».")
-            .setPositiveButton("Закрыть", null)
-        if (peerKeyState == E2ee.Pin.CHANGED) builder.setNegativeButton("Принять новый ключ") { _, _ ->
-            E2ee.acceptKey(ctx, peerId(), peerKey); peerKeyState = E2ee.Pin.SAME; decrypted.clear(); updateLockIcon(); renderMessages()
+    private fun showSafetyNumber() = showKeyVerification()
+
+    /** Shows both public keys and the shared safety number; private material is never displayed. */
+    private fun showKeyVerification() {
+        if (!isDm()) return
+        if (peerKey.isBlank()) {
+            dialog().setTitle("🔑 Ключ собеседника пока недоступен")
+                .setMessage("Попроси собеседника обновить Jarviss и открыть этот личный чат. Затем повтори сверку.")
+                .setPositiveButton("Обновить ключ") { _, _ -> loadPeerKey() }
+                .setNegativeButton("Закрыть", null)
+                .show()
+            return
+        }
+
+        if (!E2ee.hasLocalIdentity(ctx)) {
+            toast("Ключ этого устройства ещё подготавливается. Попробуй через несколько секунд.")
+            ensureKeyPublished()
+            return
+        }
+        val myPublicKey = runCatching { E2ee.myPublicKey(ctx) }.getOrDefault("")
+        if (myPublicKey.isBlank()) {
+            toast("Не удалось прочитать публичный ключ этого устройства.")
+            return
+        }
+        val safetyNumber = runCatching { E2ee.safetyNumber(ctx, peerKey) }.getOrDefault("")
+        val content = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+
+        content.addView(tv("КОД БЕЗОПАСНОСТИ", 10f, pal.accent, true))
+        content.addView(tv("Сверьте этот 60-значный код на обоих устройствах лично или через другой доверенный канал. Он должен совпасть полностью.", 11f, pal.muted).apply {
+            setPadding(0, dp(5), 0, dp(8))
+        })
+        content.addView(tv(safetyNumber, 16f, pal.text, true).apply {
+            typeface = android.graphics.Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(12), dp(8), dp(12))
+            background = round(pal.glass, 12, pal.stroke)
+            setTextIsSelectable(true)
+        })
+
+        fun addPublicKeyBlock(label: String, key: String) {
+            content.addView(tv(label, 10f, pal.accent, true).apply {
+                setPadding(0, dp(12), 0, dp(5))
+            })
+            content.addView(tv(key, 9f, pal.text).apply {
+                typeface = android.graphics.Typeface.MONOSPACE
+                setTextIsSelectable(true)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = round(pal.panel, 10, pal.hair)
+            })
+        }
+        addPublicKeyBlock("ТВОЙ ПУБЛИЧНЫЙ КЛЮЧ", myPublicKey)
+        addPublicKeyBlock("ПУБЛИЧНЫЙ КЛЮЧ СОБЕСЕДНИКА", peerKey)
+
+        if (peerKeyState == E2ee.Pin.CHANGED) {
+            content.addView(tv("⚠ Ключ собеседника изменился. Не принимай его, пока не сверишь код другим способом.", 11f, pal.warn, true).apply {
+                setPadding(0, dp(12), 0, 0)
+            })
+        } else {
+            content.addView(tv("Приватный ключ не показывается и не передаётся серверу.", 10f, pal.muted).apply {
+                setPadding(0, dp(10), 0, 0)
+            })
+        }
+
+        val scroll = ScrollView(ctx).apply {
+            isFillViewport = false
+            addView(content)
+        }
+        val builder = dialog().setTitle("🔑 Сверка ключей").setView(scroll)
+            .setPositiveButton("Скопировать код") { _, _ ->
+                val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Kumar safety number", safetyNumber))
+                toast("Код безопасности скопирован.")
+            }
+        if (peerKeyState == E2ee.Pin.CHANGED) {
+            builder.setNegativeButton("Принять новый ключ") { _, _ ->
+                E2ee.acceptKey(ctx, peerId(), peerKey)
+                peerKeyState = E2ee.Pin.SAME
+                decrypted.clear()
+                updateLockIcon()
+                renderMessages()
+            }
+        } else {
+            builder.setNegativeButton("Закрыть", null)
         }
         builder.show()
+    }
+
+    private fun showEncryptionInfo() {
+        if (!isDm()) return
+        val status = when {
+            peerKeyState == E2ee.Pin.CHANGED -> "Ключ собеседника изменился. До сверки нельзя безопасно отправлять сообщения."
+            !encryptionActive() -> "Шифрование ещё подготавливается. Новые сообщения не отправляются открытым текстом."
+            else -> "Сквозное шифрование включено. Новые сообщения и вложения шифруются на устройстве до отправки."
+        }
+        dialog().setTitle("🔒 Сквозное шифрование · ON")
+            .setMessage("$status\n\nПри пересылке приложение расшифровывает сообщение только на твоём устройстве и шифрует его заново для выбранного личного чата. Получатель увидит пересланный текст или вложение после расшифровки. Сервер не видит содержимое, но видит участников диалога, время отправки и служебные метаданные.\n\nШифрование действует автоматически во всех личных чатах. Переключателя OFF нет, чтобы случайно не отправить личные данные открытым текстом.")
+            .setPositiveButton("Сверить ключи") { _, _ -> showKeyVerification() }
+            .setNegativeButton("Закрыть", null)
+            .show()
     }
 
     private fun showAttachMenu() {
@@ -7171,14 +7311,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             conv.optBoolean("online") -> "● в сети" to pal.ok
             else -> lastSeenText(peer?.optDouble("last_active_ts", 0.0) ?: 0.0).ifBlank { "Kumar Messenger" } to pal.muted
         }
-        val lock = if (isDm()) when {
-            peerKeyState == E2ee.Pin.CHANGED -> "⚠ "
-            encryptionActive() -> "🔒 "
-            keyBootstrapPending || !myKeyPublished -> "⏳ "
-            peerKey.isBlank() -> "⚠ "
-            else -> "🔒 "
-        } else ""
-        view.text = lock + text
+        view.text = text
         view.setTextColor(color)
     }
 
@@ -7400,8 +7533,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val target = convs[which].optString("id")
             val author = msg.optJSONObject("author")?.optString("name").orEmpty().ifBlank { "Kumar" }
             val type = msg.optString("type", "text").takeIf { it in listOf("text", "image", "voice", "file") } ?: "text"
-            val original = msg.optString("text")
-            val text = if (type == "text") "↪ Переслано от $author:\n$original" else original
+            val original = msg.optString("text").trim()
+            // Keep the forwarded origin visible for both text and media messages.
+            // The target DM path below encrypts this decoded payload again for its recipient.
+            val text = if (original.isBlank()) "↪ Переслано от $author"
+                else "↪ Переслано от $author:\n$original"
             forwardTo(convs[which], type, text, msg.optJSONObject("media"))
         }.setNegativeButton("Отмена", null).show()
     }
