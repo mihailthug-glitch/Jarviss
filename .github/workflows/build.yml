@@ -26,14 +26,21 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Generate Gradle Wrapper if missing
+        run: |
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            gradle wrapper --gradle-version 8.9 --distribution-type bin --no-daemon
+          fi
+          chmod +x gradlew
+          ./gradlew --version
       - name: Run Android unit tests
-        run: gradle :app:testDebugUnitTest --no-daemon
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
       - name: Assemble debug APK
-        run: gradle :app:assembleDebug --no-daemon
+        run: ./gradlew :app:assembleDebug --no-daemon
       - name: Assemble unsigned release ABI APKs
         if: github.event_name == 'pull_request'
         run: |
-          gradle :app:assembleRelease --no-daemon
+          ./gradlew :app:assembleRelease --no-daemon
           RELEASE_DIR="app/build/outputs/apk/release"
           for ABI in universal arm64-v8a armeabi-v7a x86_64; do
             APK="$(find "$RELEASE_DIR" -maxdepth 1 -type f -name "app-$ABI-release*.apk" -print -quit)"
@@ -51,11 +58,11 @@ jobs:
       - name: Android lint
         run: |
           if [ -f app/lint-baseline.xml ]; then
-            gradle :app:lintDebug --no-daemon
+            ./gradlew :app:lintDebug --no-daemon
           else
             # First run snapshots existing legacy findings; the generated file is
             # committed back to this same PR branch by the step below.
-            gradle :app:lintDebug -Dlint.baselines.continue=true --no-daemon
+            ./gradlew :app:lintDebug -Dlint.baselines.continue=true --no-daemon
           fi
       - name: Upload lint report
         if: always()
@@ -73,26 +80,45 @@ jobs:
           path: app/lint-baseline.xml
           if-no-files-found: ignore
           retention-days: 7
-      - name: Commit generated lint baseline
-        if: success() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('app/lint-baseline.xml') != ''
+      - name: Commit generated Gradle Wrapper and lint baseline
+        if: success() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
           PR_BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
-          if git ls-remote --exit-code origin "refs/heads/$PR_BRANCH" >/dev/null 2>&1; then
-            BASELINE_TMP="$RUNNER_TEMP/lint-baseline.xml"
-            cp app/lint-baseline.xml "$BASELINE_TMP"
-            git fetch origin "$PR_BRANCH" --depth=1
-            git checkout -B "$PR_BRANCH" FETCH_HEAD
-            cp "$BASELINE_TMP" app/lint-baseline.xml
-            if git ls-files --error-unmatch app/lint-baseline.xml >/dev/null 2>&1; then
-              exit 0
-            fi
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add app/lint-baseline.xml
-            git commit -m "Add baseline for existing Android lint findings"
-            git push origin "HEAD:$PR_BRANCH"
+          if ! git ls-remote --exit-code origin "refs/heads/$PR_BRANCH" >/dev/null 2>&1; then
+            exit 0
           fi
+          TOOLING_TMP="$RUNNER_TEMP/generated-build-tooling"
+          mkdir -p "$TOOLING_TMP"
+          if [ -f app/lint-baseline.xml ]; then
+            cp app/lint-baseline.xml "$TOOLING_TMP/lint-baseline.xml"
+          fi
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ] && [ -f gradle/wrapper/gradle-wrapper.properties ]; then
+            cp gradlew gradlew.bat "$TOOLING_TMP/"
+            mkdir -p "$TOOLING_TMP/gradle/wrapper"
+            cp gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties "$TOOLING_TMP/gradle/wrapper/"
+          fi
+          git fetch origin "$PR_BRANCH" --depth=1
+          git checkout -B "$PR_BRANCH" FETCH_HEAD
+          if [ -f "$TOOLING_TMP/lint-baseline.xml" ]; then
+            mkdir -p app
+            cp "$TOOLING_TMP/lint-baseline.xml" app/lint-baseline.xml
+          fi
+          if [ -f "$TOOLING_TMP/gradlew" ]; then
+            cp "$TOOLING_TMP/gradlew" "$TOOLING_TMP/gradlew.bat" .
+            mkdir -p gradle/wrapper
+            cp "$TOOLING_TMP/gradle/wrapper/"* gradle/wrapper/
+            chmod +x gradlew
+          fi
+          git add app/lint-baseline.xml gradlew gradlew.bat gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "No generated build tooling to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Add Gradle Wrapper and Android lint baseline"
+          git push origin "HEAD:$PR_BRANCH"
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
@@ -124,6 +150,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Generate Gradle Wrapper if missing
+        run: |
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            gradle wrapper --gradle-version 8.9 --distribution-type bin --no-daemon
+          fi
+          chmod +x gradlew
+          ./gradlew --version
       - name: Check signing secrets
         id: signing
         env:
@@ -152,7 +185,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle :app:assembleRelease --no-daemon
+        run: ./gradlew :app:assembleRelease --no-daemon
       - name: Verify APK signature
         if: steps.signing.outputs.ready == 'true'
         run: |
