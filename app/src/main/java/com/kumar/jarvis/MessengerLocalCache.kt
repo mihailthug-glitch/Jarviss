@@ -137,6 +137,61 @@ object MessengerLocalCache {
         return out
     }
 
+    /** Bounded local-only search over text-sized payloads, newest first. */
+    fun searchCandidates(context: Context, accountKey: String, convId: String): List<JSONObject> {
+        if (accountKey.isBlank() || convId.isBlank()) return emptyList()
+        return synchronized(lock) {
+            val result = ArrayList<JSONObject>()
+            var bytes = 0L
+            db(context).readableDatabase.query(
+                "messages", arrayOf("payload"),
+                "account_key=? AND conv_id=? AND length(CAST(payload AS BLOB)) <= 65536",
+                arrayOf(accountKey, convId), null, null, "created DESC, rowid DESC", "1200"
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val raw = cursor.getString(0)
+                    bytes += raw.length * 2L
+                    if (bytes > 8L * 1024 * 1024) break
+                    runCatching { JSONObject(raw) }.getOrNull()?.let { result.add(it) }
+                }
+            }
+            result
+        }
+    }
+
+    /** Fetch a small cached window around a known ID without contacting the server. */
+    fun around(context: Context, accountKey: String, convId: String, messageId: String): JSONArray {
+        val out = JSONArray()
+        if (accountKey.isBlank() || convId.isBlank() || messageId.isBlank()) return out
+        synchronized(lock) {
+            val database = db(context).readableDatabase
+            val stamp = database.query("messages", arrayOf("created"),
+                "account_key=? AND conv_id=? AND message_id=?",
+                arrayOf(accountKey, convId, messageId), null, null, null, "1").use {
+                if (it.moveToFirst()) it.getDouble(0) else return out
+            }
+            val items = LinkedHashMap<String, JSONObject>()
+            // Include the exact target even when many messages share a timestamp.
+            database.query("messages", arrayOf("payload"),
+                "account_key=? AND conv_id=? AND message_id=?",
+                arrayOf(accountKey, convId, messageId), null, null, null, "1").use {
+                if (it.moveToFirst()) runCatching { JSONObject(it.getString(0)) }.getOrNull()
+                    ?.let { m -> items[messageId] = m }
+            }
+            for ((op, order) in listOf("<=" to "DESC", ">=" to "ASC")) {
+                database.query("messages", arrayOf("payload"),
+                    "account_key=? AND conv_id=? AND created $op ?",
+                    arrayOf(accountKey, convId, stamp.toString()), null, null,
+                    "created $order, rowid $order", "30").use { cursor ->
+                    while (cursor.moveToNext()) runCatching { JSONObject(cursor.getString(0)) }.getOrNull()
+                        ?.let { m -> items[m.optString("id")] = m }
+                }
+            }
+            items.values.sortedBy { it.optDouble("created", 0.0) }.forEach { out.put(it) }
+        }
+        return out
+    }
+
     fun merge(context: Context, accountKey: String, convId: String, messages: JSONArray) {
         if (accountKey.isBlank() || convId.isBlank() || messages.length() == 0) return
         synchronized(lock) {

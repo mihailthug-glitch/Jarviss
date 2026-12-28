@@ -1,6 +1,9 @@
 package com.kumar.jarvis
 
-/** In-memory, single-account drafts. Never persist plaintext or send it to the API. */
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Single-account drafts. Export is used only by the encrypted personal vault. */
 internal class MessengerDraftShelf(
     private val maxChats: Int = 64,
     private val maxFailedPerChat: Int = 5
@@ -52,6 +55,29 @@ internal class MessengerDraftShelf(
         }
         return restored
     }
+    fun export(scope: String): JSONArray = JSONArray().apply {
+        if (scope == account && scope.isNotBlank()) entries.forEach { (cid, item) ->
+            put(JSONObject().put("cid", cid).put("text", item.text)
+                .put("failed", JSONArray(item.failed)))
+        }
+    }
+
+    fun restore(scope: String, data: JSONArray) {
+        if (scope.isBlank() || scope != account) return
+        entries.clear()
+        val start = maxOf(0, data.length() - maxChats)
+        for (i in start until data.length()) {
+            val row = data.optJSONObject(i) ?: continue
+            val cid = row.optString("cid")
+            if (cid.isBlank()) continue
+            val text = row.optString("text")
+            val failures = row.optJSONArray("failed") ?: JSONArray()
+            val list = (maxOf(0, failures.length() - maxFailedPerChat) until failures.length())
+                .map { failures.optString(it) }.filter { it.isNotBlank() }.toMutableList()
+            if (text.isNotBlank() || list.isNotEmpty()) entries[cid] = Entry(text, list)
+        }
+    }
+
 }
 
 internal fun inboxPriority(pinned: Boolean, unread: Int, hasDraft: Boolean, favorite: Boolean): Int =
