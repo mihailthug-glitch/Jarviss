@@ -171,11 +171,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var messagesScroll: ScrollView? = null
     private var pinnedMessageBar: LinearLayout? = null
     private var chatInput: EditText? = null
-    private val draftShelf = MessengerDraftShelf()
+    private val draftShelf = MessengerPersonalVault.drafts
+    private var unreadChip: TextView? = null
     private var chatInputScope = ""
     private var recoveryButton: TextView? = null
 
-    private fun draftScope(): String = MessengerLocalCache.accountKey(ctx).also { draftShelf.bind(it) }
+    private fun draftScope(): String = (if (Auth.isLoggedIn(ctx)) MessengerLocalCache.accountKey(ctx) else "")
+        .also { MessengerPersonalVault.bind(ctx, it, it.isNotBlank() && E2ee.accountScope(ctx).startsWith("uid_")) }
 
     private fun refreshRecoveryButton() {
         val cid = activeConvId ?: return
@@ -508,6 +510,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
         } else item("О Kumar CHAT") { showConversationInfo() }
         item("📌  Закреплённые сообщения") { showPinnedMessages() }
+        item("🔖  Мои закладки чата") { showPersonalMarks(activeConvId) }
         item("Уведомления чата") { showNotificationSettings() }
         item("Поиск по чату") { showChatSearch() }
         item("Kumar Music") { showMusicRoomForCurrentChat() }
@@ -1019,6 +1022,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         callService?.setCallUiListener(null)
         introGreetingGeneration++
         stopIntroGreeting()
+        MessengerPersonalVault.flush()
         super.onDetachedFromWindow()
     }
 
@@ -1026,6 +1030,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     /** Frees the socket, timers and threads when the activity is destroyed. A live call keeps them. */
     fun dispose() {
+        MessengerPersonalVault.flush()
         if (activeCallId != null) return
         screenVisible = false
         stopRealtime()
@@ -1038,6 +1043,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     /** No polling while the app is in the background; FCM covers delivery there. */
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
+        if (visibility != View.VISIBLE) MessengerPersonalVault.flush()
         if (!screenVisible) return
         if (visibility == View.VISIBLE) {
             if (fallbackRunnable == null) { loadCurrentScreen(); connectRealtime(); startFallbackRefresh() }
@@ -1308,6 +1314,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             leftMargin = dp(7)
         })
         top.addView(chatsHeading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(flatIcon(R.drawable.ic_pin, "Мои закладки") { showPersonalMarks() }, LinearLayout.LayoutParams(dp(42), dp(44)))
         top.addView(flatIcon(R.drawable.ic_search, "Поиск чатов") { toggleSearch() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         top.addView(flatIcon(R.drawable.ic_plus, "Новый чат") { showNewChat() }, LinearLayout.LayoutParams(dp(44), dp(44)))
         col.addView(top)
@@ -1352,6 +1359,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     if (key == "archived" || wasArchived) loadConversations() else renderList()
                 }
             }
+            if (key == "unread") unreadChip = chip
             chips.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
         }
         col.addView(HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
@@ -1375,6 +1383,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun renderList() {
         val host = listHost ?: return
         val scope = draftScope()
+        val unread = (0 until conversations.length()).mapNotNull { conversations.optJSONObject(it) }
+            .filter { !it.optBoolean("archived") }.sumOf { it.optInt("unread", 0).coerceIn(0, 100000) }
+        unreadChip?.text = if (unread == 0) "Новые" else "Новые " + if (unread > 99) "99+" else unread.toString()
         val signature = buildString {
             append(filter).append('|').append(query).append('|').append(serverState).append('|').append(serverOk)
             append('|').append(peopleQuery).append('|').append(peopleLoading)
@@ -1454,7 +1465,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             card.addView(tv(heading, 17f, pal.text, true).apply { gravity = Gravity.CENTER },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
-            val description = if (filter == "drafts") "Текст сохраняется в памяти приложения, пока оно работает."
+            val description = if (filter == "drafts") "Черновики остаются на устройстве. " + MessengerPersonalVault.status()
                 else if (filter == "focus") "Здесь закреплённые, новые, избранные чаты и черновики."
                 else if (serverOk == true) "Найди пользователя по Kumar ID или имени и начни первый диалог."
                 else "Добавь личный токен Jarviss и проверь связь с сервером Kumar."
@@ -2590,6 +2601,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val field = chatInput ?: return@setOnClickListener
                 if (field.text.isNotBlank()) { toast("Сначала отправь или очисти текущий черновик."); return@setOnClickListener }
                 draftShelf.recover(scope, draftCid)?.let { recovered ->
+                    MessengerPersonalVault.changed()
                     field.setText(recovered)
                     field.setSelection(field.text.length)
                     toast("Текст восстановлен. Проверь историю перед повторной отправкой.")
@@ -2629,6 +2641,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 override fun afterTextChanged(s: Editable?) {
                     if (scope != draftScope() || draftCid != activeConvId || chatInput !== this@apply) return
                     draftShelf.save(scope, draftCid, s?.toString().orEmpty())
+                    MessengerPersonalVault.changed()
                     scheduleTyping()
                     refreshActionButton()
                 }
@@ -2736,6 +2749,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun closeConversation() {
+        MessengerPersonalVault.flush()
         if (circleCam != null) cancelActiveRecording()
         introGreetingGeneration++
         stopIntroGreeting()
@@ -3232,9 +3246,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun loadMessagesAround(messageId: String) {
         val cid = activeConvId ?: return
+        val scope = draftScope()
         apiRequest(JSONObject().put("view", true).put("section", "messages")
             .put("conv_id", cid).put("around_id", messageId).put("limit", 60)) { data, error ->
-            if (cid != activeConvId) return@apiRequest
+            if (cid != activeConvId || scope != draftScope()) return@apiRequest
             if (error != null) { toast(error); return@apiRequest }
             val next = data?.optJSONArray("messages") ?: JSONArray()
             val byId = linkedMapOf<String, JSONObject>()
@@ -3428,10 +3443,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             return
         }
         input.setText("")
+        MessengerPersonalVault.flush()
         refreshActionButton()
         sendPayload("text", text, null, expectedConvId = cid) { error ->
             if (error == null || scope != draftScope()) return@sendPayload
             draftShelf.fail(scope, cid, text)
+            MessengerPersonalVault.changed()
+            MessengerPersonalVault.flush()
             if (activeConvId == cid && chatInputScope == scope) {
                 val current = chatInput
                 if (current != null && current.text.isBlank()) {
@@ -5901,6 +5919,32 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             close(); rebuild()
         }
 
+        section("Личные данные")
+        draftScope()
+        row("Черновики и закладки", MessengerPersonalVault.status()) {
+            dialog().setTitle("Личное хранилище")
+                .setMessage("Черновики и ссылки на закладки хранятся только в этом телефоне, шифруются ключом Android Keystore и не синхронизируются с сервером.")
+                .setNegativeButton("Закрыть", null).show()
+        }
+        row("Мои закладки", "Открыть") { close(); showPersonalMarks() }
+        row("Очистить черновики и закладки", "Только здесь") {
+            val scope = draftScope()
+            if (scope.isBlank()) return@row
+            dialog().setTitle("Очистить личное хранилище?")
+                .setMessage("Будут удалены только локальные черновики и закладки этого аккаунта. Переписки и данные сервера не изменятся.")
+                .setNegativeButton("Отмена", null).setPositiveButton("Очистить") { _, _ ->
+                    if (scope == draftScope()) {
+                        if (MessengerPersonalVault.clear()) {
+                            chatInput?.setText("")
+                            refreshRecoveryButton()
+                            renderList()
+                            toast("Личные черновики и закладки очищены.")
+                        } else toast("Личное хранилище недоступно.")
+                        reopen()
+                    }
+                }.show()
+        }
+
         section("Профиль и музыка")
         row("Анимированный аватар", onOff(prefs.getBoolean("animated_avatar", true))) {
             val enabled = !prefs.getBoolean("animated_avatar", true)
@@ -7540,6 +7584,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     }
 
     private fun showMessageMenu(msg: JSONObject, mine: Boolean, storedType: String = msg.optString("type")) {
+        val markScope = draftScope()
+        val markCid = activeConvId.orEmpty()
+        val markId = msg.optString("id")
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(6)) }
         var dlg: GlassDialog? = null
         val deleted = msg.optBoolean("deleted")
@@ -7562,6 +7609,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (!deleted) {
             action("↩  Ответить") { setReply(msg) }
             action("↪  Переслать") { forwardMessage(msg) }
+            if (markScope.isNotBlank() && markCid.isNotBlank() && canBookmark(msg)) {
+                val exists = MessengerPersonalVault.marks.contains(markCid, markId)
+                action(if (exists) "🔖  Удалить из моих закладок" else "🔖  В мои закладки") {
+                    if (markScope == draftScope() && markCid == activeConvId) {
+                        val added = MessengerPersonalVault.marks.toggle(MessageMark(markCid, markId, msg.optDouble("created", 0.0)))
+                        MessengerPersonalVault.changed()
+                        MessengerPersonalVault.flush()
+                        toast(if (added) "Личная закладка сохранена" else "Закладка удалена")
+                    }
+                }
+            }
             if (msg.optString("text").isNotBlank()) action("⧉  Копировать текст") {
                 (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
                     ?.setPrimaryClip(android.content.ClipData.newPlainText("Kumar", msg.optString("text")))
@@ -7700,6 +7758,98 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         view.animate().alpha(0.25f).setDuration(220).withEndAction { view.animate().alpha(1f).setDuration(420).start() }.start()
     }
 
+    private fun openPersonalReference(cid: String, id: String, scope: String) {
+        if (activeConvId != cid || scope.isBlank() || scope != draftScope()) return
+        val known = messageById(id)
+        if (known != null && !locallyVisibleMessage(known, System.currentTimeMillis() / 1000.0)) {
+            toast("Сообщение больше недоступно.")
+            return
+        }
+        if (messageViews.containsKey(id)) {
+            val current = known
+            if (current != null && locallyVisibleMessage(current, System.currentTimeMillis() / 1000.0)) scrollToMessage(id)
+            else toast("Сообщение больше недоступно.")
+            return
+        }
+        io.execute {
+            val cached = runCatching { MessengerLocalCache.around(ctx, scope, cid, id) }.getOrDefault(JSONArray())
+            handler.post {
+                if (activeConvId != cid || draftScope() != scope) return@post
+                val target = (0 until cached.length()).mapNotNull { cached.optJSONObject(it) }
+                    .firstOrNull { it.optString("id") == id }
+                if (target == null) {
+                    loadMessagesAround(id)
+                } else if (!locallyVisibleMessage(target, System.currentTimeMillis() / 1000.0)) {
+                    toast("Сообщение больше недоступно.")
+                } else {
+                    messages = mergeMessageArrays(cached, messages)
+                    lastMessageRenderSignature = ""
+                    renderMessages()
+                    scrollToMessage(id)
+                }
+            }
+        }
+    }
+
+    private fun showPersonalMarks(onlyCid: String? = null) {
+        val scope = draftScope()
+        if (scope.isBlank()) { toast("Сначала войди в аккаунт."); return }
+        val host = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), dp(8), dp(6), dp(8)) }
+        val scroll = ScrollView(ctx).apply { addView(host) }
+        val dlg = dialog().setTitle("Мои закладки").setView(scroll).setNegativeButton("Закрыть", null).create()
+        fun render() {
+            if (scope != draftScope()) { dlg.dismiss(); return }
+            host.removeAllViews()
+            val marks = MessengerPersonalVault.marks.list(onlyCid)
+            if (marks.isEmpty()) host.addView(tv("Нажми и удерживай сообщение, чтобы добавить личную закладку.", 13f, pal.muted))
+            for (mark in marks) {
+                val conv = conversationById(mark.conversationId)
+                val title = conv?.optString("title").orEmpty().ifBlank { "Чат" }
+                val row = LinearLayout(ctx).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = round(pal.panel, 14, pal.hair)
+                    setPadding(dp(12), dp(10), dp(6), dp(10))
+                }
+                val details = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(tv(title, 14f, pal.text, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                    addView(tv(if (mark.created > 0) dayLabel(mark.created) + " · " + formatTime(mark.created) else "Перейти к сообщению", 12f, pal.muted))
+                    setOnClickListener {
+                        if (scope != draftScope()) return@setOnClickListener
+                        dlg.dismiss()
+                        fun open(conv: JSONObject) {
+                            if (scope != draftScope()) return
+                            if (activeConvId != mark.conversationId) openConversation(conv)
+                            openPersonalReference(mark.conversationId, mark.messageId, scope)
+                        }
+                        val current = if (activeConvId == mark.conversationId) activeConversation else conv
+                        if (current != null) open(current)
+                        else apiRequest(JSONObject().put("view", true).put("section", "conv").put("conv_id", mark.conversationId)) { data, error ->
+                            if (scope != draftScope()) return@apiRequest
+                            if (error != null) toast(error) else data?.optJSONObject("conversation")?.let { open(it) }
+                        }
+                    }
+                }
+                row.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(tv("×", 21f, pal.muted, true).apply {
+                    gravity = Gravity.CENTER
+                    contentDescription = "Удалить закладку"
+                    setOnClickListener {
+                        if (scope == draftScope()) {
+                            MessengerPersonalVault.marks.remove(mark.conversationId, mark.messageId)
+                            MessengerPersonalVault.changed()
+                            MessengerPersonalVault.flush()
+                            render()
+                        }
+                    }
+                }, LinearLayout.LayoutParams(dp(44), dp(44)))
+                host.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            }
+        }
+        render()
+        dlg.show()
+    }
+
     private fun showChatSearch() {
         val cid = activeConvId ?: return
         val scope = draftScope()
@@ -7715,13 +7865,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val box = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             addView(input)
-            if (localOnly) addView(tv("🔒 Только на устройстве · последние 400 загруженных сообщений", 11f, pal.muted))
+            if (localOnly) addView(tv("🔒 Локальная история · до 1200 текстовых сообщений, без отправки запроса", 11f, pal.muted))
             addView(ScrollView(ctx).apply { addView(results) }, LinearLayout.LayoutParams(-1, dp(300)).apply { topMargin = dp(8) })
         }
         val dlg = dialog().setTitle("Поиск по чату").setView(box).setNegativeButton("Закрыть", null).create()
         var task: Runnable? = null
-        var generation = 0
-        fun valid(request: Int) = dlg.isShowing && request == generation && activeConvId == cid && draftScope() == scope
+        val generation = java.util.concurrent.atomic.AtomicInteger()
+        fun valid(request: Int) = dlg.isShowing && request == generation.get() && activeConvId == cid && draftScope() == scope
         fun display(found: List<JSONObject>, error: String? = null) {
             results.removeAllViews()
             if (error != null) { results.addView(tv(error, 12f, pal.warn)); return }
@@ -7741,7 +7891,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                         if (activeConvId == cid && draftScope() == scope) {
                             dlg.dismiss()
                             val id = m.optString("id")
-                            if (messageViews.containsKey(id)) scrollToMessage(id) else loadMessagesAround(id)
+                            if (localOnly) openPersonalReference(cid, id, scope)
+                            else if (messageViews.containsKey(id)) scrollToMessage(id) else loadMessagesAround(id)
                         }
                     }
                 })
@@ -7750,22 +7901,33 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         input.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
                 task?.let { handler.removeCallbacks(it) }
-                val request = ++generation
+                val request = generation.incrementAndGet()
                 val q = s?.toString().orEmpty().trim()
                 results.removeAllViews()
                 if (q.length < 2) return
                 task = Runnable {
                     if (!valid(request)) return@Runnable
                     if (localOnly) {
+                        // Copy only search metadata off the UI thread; never retain mutable view objects.
                         val snapshot = (maxOf(0, messages.length() - 400) until messages.length())
-                            .mapNotNull { messages.optJSONObject(it) }.asReversed()
+                            .mapNotNull { messages.optJSONObject(it) }.map { m ->
+                                JSONObject().put("id", m.optString("id")).put("type", m.optString("type"))
+                                    .put("text", m.optString("text").takeIf { it.length <= 65536 }.orEmpty())
+                                    .put("created", m.optDouble("created", 0.0))
+                                    .put("deleted", m.optBoolean("deleted"))
+                                    .put("expires", messageExpiry(m))
+                                    .put("author", m.optJSONObject("author")?.let { JSONObject().put("name", it.optString("name")) })
+                            }
                         val now = System.currentTimeMillis() / 1000.0
                         io.execute {
                             val found = mutableListOf<JSONObject>()
-                            for (raw in snapshot) {
-                                if (raw.optBoolean("deleted")) continue
-                                val expiry = raw.optDouble("expires_at", 0.0)
-                                if (expiry > 0 && expiry <= now) continue
+                            val candidates = LinkedHashMap<String, JSONObject>()
+                            runCatching { MessengerLocalCache.searchCandidates(ctx, scope, cid) }.getOrDefault(emptyList())
+                                .forEach { candidates[it.optString("id")] = it }
+                            snapshot.forEach { candidates[it.optString("id")] = it }
+                            for (raw in candidates.values.sortedByDescending { it.optDouble("created", 0.0) }.take(1200)) {
+                                if (generation.get() != request) return@execute
+                                if (!locallyVisibleMessage(raw, now)) continue
                                 val text = if (raw.optString("type") == "e2e") {
                                     if (key.isBlank()) continue
                                     val plaintext = runCatching { E2ee.decrypt(ctx, key, cid, raw.optString("text")) }.getOrNull() ?: continue
@@ -7793,7 +7955,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
         })
-        dlg.setOnDismissListener { generation++; task?.let { handler.removeCallbacks(it) } }
+        dlg.setOnDismissListener { generation.incrementAndGet(); task?.let { handler.removeCallbacks(it) } }
         dlg.show()
         input.requestFocus()
     }

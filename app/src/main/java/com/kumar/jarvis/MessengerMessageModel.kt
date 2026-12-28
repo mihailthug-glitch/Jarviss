@@ -28,7 +28,7 @@ internal data class MessengerMessageModel(
                 mine = mine,
                 authorName = authorName,
                 type = type,
-                expiresAt = message.optDouble("expires", 0.0),
+                expiresAt = messageExpiry(message),
                 missedIncoming = type == "call" && !mine &&
                     outcome in setOf("missed", "cancelled")
             )
