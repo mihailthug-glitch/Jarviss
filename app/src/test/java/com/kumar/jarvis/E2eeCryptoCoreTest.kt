@@ -67,8 +67,10 @@ class E2eeCryptoCoreTest {
         )!!
         val envelope = E2eeCryptoCore.encrypt(key, "dm-1", "payload")!!
         val encoded = envelope.removePrefix(E2eeCryptoCore.PREFIX)
-        val changed = if (encoded[encoded.length - 2] == 'A') 'B' else 'A'
-        val tampered = E2eeCryptoCore.PREFIX + encoded.dropLast(2) + changed + encoded.last()
+        // Change an actual authentication-tag byte rather than unused Base64 padding bits.
+        val raw = java.util.Base64.getDecoder().decode(encoded)
+        raw[raw.lastIndex] = (raw.last().toInt() xor 1).toByte()
+        val tampered = E2eeCryptoCore.PREFIX + java.util.Base64.getEncoder().encodeToString(raw)
         assertNull(E2eeCryptoCore.decrypt(key, "dm-1", tampered))
     }
 }

@@ -171,6 +171,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var messagesScroll: ScrollView? = null
     private var pinnedMessageBar: LinearLayout? = null
     private var chatInput: EditText? = null
+    private val draftShelf = MessengerDraftShelf()
+    private var chatInputScope = ""
+    private var recoveryButton: TextView? = null
+
+    private fun draftScope(): String = MessengerLocalCache.accountKey(ctx).also { draftShelf.bind(it) }
+
+    private fun refreshRecoveryButton() {
+        val cid = activeConvId ?: return
+        val count = draftShelf.failures(draftScope(), cid).size
+        recoveryButton?.apply {
+            text = "⚠ Неотправленные: $count · восстановить"
+            visibility = if (count > 0) View.VISIBLE else View.GONE
+        }
+    }
     private var recordingPanel: LinearLayout? = null
     private var recordingWaveform: KumarWaveformView? = null
     private var recordingCaption: TextView? = null
@@ -1320,13 +1334,11 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         })
 
         val chips = LinearLayout(ctx).apply { setPadding(dp(14), dp(10), dp(14), dp(6)) }
-        val unreadTotal = (0 until conversations.length()).sumOf { conversations.optJSONObject(it)?.optInt("unread", 0) ?: 0 }
-        val names = mutableListOf(
-            "all" to "Все", "dm" to "Личные", "group" to "Группы",
+        val names = listOf(
+            "all" to "Все", "focus" to "Важное", "unread" to "Новые",
+            "drafts" to "Черновики", "dm" to "Личные", "group" to "Группы",
             "fav" to "Избранное", "archived" to "Архив"
         )
-        if (unreadTotal > 0) names += "unread" to "Новые $unreadTotal"
-        if (filter == "unread" && unreadTotal == 0) filter = "all"
         for ((key, name) in names) {
             val on = key == filter
             val chip = tv(name, 13f, if (on) pal.onAccent else pal.text, on).apply {
@@ -1362,6 +1374,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun renderList() {
         val host = listHost ?: return
+        val scope = draftScope()
         val signature = buildString {
             append(filter).append('|').append(query).append('|').append(serverState).append('|').append(serverOk)
             append('|').append(peopleQuery).append('|').append(peopleLoading)
@@ -1372,6 +1385,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 append(':').append(conv.optInt("unread")).append(':').append(conv.optDouble("updated_ts"))
                 append(':').append(conv.optBoolean("favorite")).append(':').append(conv.optBoolean("archived"))
                 append(':').append(isPinned(conv.optString("id")))
+                append(':').append(draftShelf.hasWork(scope, conv.optString("id")))
                 append(':').append(conv.optJSONObject("peer")?.optBoolean("verified"))
                 append(':').append(conv.optJSONObject("avatar")?.optString("data")?.hashCode() ?: 0)
                 append(':').append(conv.optJSONObject("peer")?.optJSONObject("avatar_photo")?.optString("data")?.hashCode() ?: 0)
@@ -1395,13 +1409,20 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val preview = messagePreview(c.optJSONObject("last_message"))
             if (filter == "dm" && type != "dm") continue
             if (filter == "group" && type != "group") continue
+            val hasDraft = draftShelf.hasWork(scope, c.optString("id"))
+            if (filter != "archived" && c.optBoolean("archived")) continue
             if (filter == "unread" && unread <= 0) continue
+            if (filter == "drafts" && !hasDraft) continue
+            if (filter == "focus" && !hasDraft && unread <= 0 && !c.optBoolean("pinned") && !c.optBoolean("favorite")) continue
             if (filter == "fav" && !c.optBoolean("favorite")) continue
             if (filter == "archived" && !c.optBoolean("archived")) continue
             if (query.isNotBlank() && !title.contains(query, true) && !preview.contains(query, true)) continue
             visible.add(c)
         }
-        visible.sortBy { if (isPinned(it.optString("id"))) 0 else 1 }
+        if (filter == "focus") visible.sortBy {
+            inboxPriority(it.optBoolean("pinned"), it.optInt("unread"),
+                draftShelf.hasWork(scope, it.optString("id")), it.optBoolean("favorite"))
+        } else visible.sortBy { if (isPinned(it.optString("id"))) 0 else 1 }
         val searching = query.length >= 2
         if (searching) {
             host.addView(sectionTitle("ЛЮДИ"))
@@ -1424,6 +1445,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             val heading = when {
                 query.isNotBlank() -> "Ничего не найдено"
                 filter == "unread" -> "Непрочитанных сообщений нет"
+                filter == "focus" -> "Всё важное прочитано"
+                filter == "drafts" -> "Черновиков пока нет"
                 filter == "group" -> "Групп пока нет"
                 filter == "dm" -> "Личных чатов пока нет"
                 filter == "fav" -> "Избранных чатов пока нет"
@@ -1431,7 +1454,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
             card.addView(tv(heading, 17f, pal.text, true).apply { gravity = Gravity.CENTER },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
-            val description = if (serverOk == true) "Найди пользователя по Kumar ID или имени и начни первый диалог."
+            val description = if (filter == "drafts") "Текст сохраняется в памяти приложения, пока оно работает."
+                else if (filter == "focus") "Здесь закреплённые, новые, избранные чаты и черновики."
+                else if (serverOk == true) "Найди пользователя по Kumar ID или имени и начни первый диалог."
                 else "Добавь личный токен Jarviss и проверь связь с сервером Kumar."
             card.addView(tv(description, 12.5f, pal.muted).apply { gravity = Gravity.CENTER },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
@@ -1442,7 +1467,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             })
             host.addView(card)
         } else {
-            for (conv in visible) host.addView(conversationRow(conv), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            for (conv in visible) host.addView(conversationRow(conv, scope), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         }
         if (searching && messageHits.isNotEmpty()) {
             host.addView(sectionTitle("СООБЩЕНИЯ"))
@@ -1734,7 +1759,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
     }
 
-    private fun conversationRow(conv: JSONObject): View {
+    private fun conversationRow(conv: JSONObject, scope: String): View {
         val type = conv.optString("type", "dm")
         val peer = conv.optJSONObject("peer")
         val name = conv.optString("title", peer?.optString("name") ?: "Чат")
@@ -1782,8 +1807,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         if (conv.optBoolean("online") && type == "dm") titleLine.addView(tv("●", 9f, pal.ok))
         info.addView(titleLine)
         val typingNow = (conv.optJSONArray("typing")?.length() ?: 0) > 0
-        info.addView(tv(if (typingNow) "печатает…" else preview.ifBlank { "Начните общение" }, 12f,
-            if (typingNow) pal.accent else if (mineLast && lastStatus == "read") Color.rgb(100, 181, 246) else pal.muted).apply {
+        val hasDraft = draftShelf.hasWork(scope, conv.optString("id"))
+        info.addView(tv(if (hasDraft) "✎ Черновик" else if (typingNow) "печатает…" else preview.ifBlank { "Начните общение" }, 12f,
+            if (hasDraft) pal.warn else if (typingNow) pal.accent else if (mineLast && lastStatus == "read") Color.rgb(100, 181, 246) else pal.muted).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
@@ -2305,6 +2331,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 return@apiRequest
             }
             val conv = data?.optJSONObject("conversation") ?: return@apiRequest
+            if (activeConvId != conv.optString("id")) replyTo = null
+            activeKumarAi = false
             activeConversation = conv
             activeConvId = conv.optString("id")
             messages = JSONArray()
@@ -2319,6 +2347,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun openConversation(conv: JSONObject) {
         stopIntroGreeting()
         introGreetingGeneration++
+        if (activeConvId != conv.optString("id")) replyTo = null
+        activeKumarAi = false
         activeConversation = conv
         activeConvId = conv.optString("id")
         lastMessageRenderSignature = ""
@@ -2434,13 +2464,31 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val scroll = ScrollView(ctx).apply {
             isFillViewport = true
             addView(host)
-            setOnScrollChangeListener { _, scrollY, _, _, _ ->
-                if (scrollY <= dp(72)) loadOlderMessages()
-            }
         }
         messagesScroll = scroll
-        root.addView(KumarPull.wrap(scroll) { done -> loadMessages(silent = true, onLoaded = done) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val jump = tv("↓", 24f, pal.onAccent, true).apply {
+            gravity = Gravity.CENTER
+            contentDescription = "Перейти к последним сообщениям"
+            background = accentGradient(24)
+            elevation = dp(4).toFloat()
+            visibility = View.GONE
+            setOnClickListener { scroll.smoothScrollTo(0, host.height) }
+        }
+        fun updateJump() {
+            jump.visibility = if (host.height - scroll.scrollY - scroll.height > dp(160)) View.VISIBLE else View.GONE
+        }
+        scroll.setOnScrollChangeListener { _, scrollY, _, _, _ ->
+            updateJump()
+            if (scrollY <= dp(72)) loadOlderMessages()
+        }
+        host.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateJump() }
+        val messageArea = FrameLayout(ctx).apply {
+            addView(KumarPull.wrap(scroll) { done -> loadMessages(silent = true, onLoaded = done) }, FrameLayout.LayoutParams(-1, -1))
+            addView(jump, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM or Gravity.END).apply {
+                rightMargin = dp(14); bottomMargin = dp(12)
+            })
+        }
+        root.addView(messageArea, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val bar = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -2531,6 +2579,27 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(6)
         })
 
+        val scope = draftScope()
+        val draftCid = activeConvId.orEmpty()
+        val recovery = tv("", 12f, pal.warn, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = View.GONE
+            setOnClickListener {
+                if (scope != draftScope() || draftCid != activeConvId) return@setOnClickListener
+                val field = chatInput ?: return@setOnClickListener
+                if (field.text.isNotBlank()) { toast("Сначала отправь или очисти текущий черновик."); return@setOnClickListener }
+                draftShelf.recover(scope, draftCid)?.let { recovered ->
+                    field.setText(recovered)
+                    field.setSelection(field.text.length)
+                    toast("Текст восстановлен. Проверь историю перед повторной отправкой.")
+                }
+                refreshRecoveryButton()
+            }
+        }
+        recoveryButton = recovery
+        root.addView(recovery, LinearLayout.LayoutParams(-1, -2))
+
         val composer = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(6), dp(6), dp(6))
@@ -2553,13 +2622,23 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 }.start()
             }
             setPadding(dp(14), dp(10), dp(14), dp(10))
+            isSaveEnabled = false
+            setText(draftShelf.text(scope, draftCid))
+            setSelection(text.length)
             addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) { scheduleTyping(); refreshActionButton() }
+                override fun afterTextChanged(s: Editable?) {
+                    if (scope != draftScope() || draftCid != activeConvId || chatInput !== this@apply) return
+                    draftShelf.save(scope, draftCid, s?.toString().orEmpty())
+                    scheduleTyping()
+                    refreshActionButton()
+                }
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             })
         }
         chatInput = input
+        chatInputScope = scope
+        refreshRecoveryButton()
         composer.addView(flatIcon(R.drawable.ic_plus, "Прикрепить") { showAttachMenu() }, LinearLayout.LayoutParams(dp(42), dp(42)))
         composer.addView(flatIcon(R.drawable.ic_sticker, "Стикеры") { showMarketStickerPicker() },
             LinearLayout.LayoutParams(dp(38), dp(42)))
@@ -3341,16 +3420,27 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val input = chatInput ?: return
         val text = input.text.toString().trim()
         if (text.isEmpty()) return
-        // Clear immediately: network confirmation must not lock the composer.
-        // If sending fails, restore the text only when the user has not typed a new one.
+        val cid = activeConvId ?: return
+        val scope = draftScope()
+        if (scope != chatInputScope) {
+            input.setText("")
+            toast("Аккаунт изменился. Открой чат заново.")
+            return
+        }
         input.setText("")
         refreshActionButton()
-        sendPayload("text", text, null) { error ->
-            if (error != null && input.text.isNullOrBlank()) {
-                input.setText(text)
-                input.setSelection(input.text.length)
+        sendPayload("text", text, null, expectedConvId = cid) { error ->
+            if (error == null || scope != draftScope()) return@sendPayload
+            draftShelf.fail(scope, cid, text)
+            if (activeConvId == cid && chatInputScope == scope) {
+                val current = chatInput
+                if (current != null && current.text.isBlank()) {
+                    current.setText(draftShelf.text(scope, cid).ifBlank { text })
+                    current.setSelection(current.text.length)
+                }
+                refreshRecoveryButton()
                 refreshActionButton()
-            }
+            } else if (activeConvId == null) renderList()
         }
     }
 
@@ -3445,7 +3535,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun scheduleTyping() {
         val cid = activeConvId ?: return
         typingRunnable?.let { handler.removeCallbacks(it) }
-        val task = Runnable { apiRequest(JSONObject().put("action", "typing").put("conv_id", cid)) { _, _ -> } }
+        if (chatInput?.text.isNullOrBlank()) return
+        val scope = draftScope()
+        val task = Runnable {
+            if (activeConvId == cid && scope == draftScope() && !chatInput?.text.isNullOrBlank())
+                apiRequest(JSONObject().put("action", "typing").put("conv_id", cid)) { _, _ -> }
+        }
         typingRunnable = task
         handler.postDelayed(task, 450)
     }
@@ -6746,6 +6841,8 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val scope = E2ee.accountScope(ctx)
         if (scope == "pending" || scope == e2eeOwnerScope) return
         e2eeOwnerScope = scope
+        val draftAccount = draftScope()
+        if (chatInputScope != draftAccount) chatInput?.setText("")
         e2eeIdentityGeneration++
         myKeyPublished = false
         keyBootstrapPending = false
@@ -6910,8 +7007,10 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             done(reason)
             return
         }
+        val accountAtSend = MessengerLocalCache.accountKey(ctx)
+        val replyAtSend = replyTo?.optString("id")?.takeIf { it.isNotBlank() }
         val body = JSONObject().put("action", "send").put("conv_id", cid).put("idempotency_key", UUID.randomUUID().toString())
-        replyTo?.optString("id")?.takeIf { it.isNotBlank() }?.let { body.put("reply_to", it) }
+        replyAtSend?.let { body.put("reply_to", it) }
         ttlSeconds(cid).takeIf { it > 0 }?.let { body.put("ttl", it) }
         if (isDm()) {
             if (!encryptionActive()) {
@@ -6941,9 +7040,15 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             extra?.invoke(body)
         }
         apiRequest(body) { data, error ->
+            if (accountAtSend != MessengerLocalCache.accountKey(ctx)) {
+                done("Аккаунт изменился.")
+                return@apiRequest
+            }
             if (error != null) showDiagnosticError(error) else {
-                replyTo = null
-                updateReplyBar()
+                if (cid == activeConvId && replyTo?.optString("id") == replyAtSend) {
+                    replyTo = null
+                    updateReplyBar()
+                }
                 // The send response already contains the canonical message. Render it
                 // immediately instead of making a second REST round-trip to fetch it.
                 val sent = data?.optJSONObject("message")
@@ -6957,7 +7062,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     messages = JSONArray().apply { ordered.forEach { put(it) } }
                     sent?.let { MessengerLocalCache.merge(ctx, MessengerLocalCache.accountKey(ctx), cid, JSONArray().put(it)) }
                     renderMessages()
-                } else if (data?.optBoolean("snowman_triggered") != true) {
+                } else if (cid == activeConvId && data?.optBoolean("snowman_triggered") != true) {
                     loadMessages(silent = true)
                 }
             }
@@ -7597,8 +7702,12 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun showChatSearch() {
         val cid = activeConvId ?: return
+        val scope = draftScope()
+        // Fail closed: personal chat queries are never transmitted, even if a key is unavailable.
+        val localOnly = activeConversation?.optString("type") !in setOf("group", "global")
+        val key = peerKey.takeIf { encryptionActive() }.orEmpty()
         val input = EditText(ctx).apply {
-            hint = "Поиск по этому чату"
+            hint = if (localOnly) "Локальный поиск" else "Поиск по этому чату"
             setSingleLine()
             Glass.styleField(this)
         }
@@ -7606,50 +7715,77 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         val box = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             addView(input)
-            addView(ScrollView(ctx).apply { addView(results) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)).apply { topMargin = dp(8) })
+            if (localOnly) addView(tv("🔒 Только на устройстве · последние 400 загруженных сообщений", 11f, pal.muted))
+            addView(ScrollView(ctx).apply { addView(results) }, LinearLayout.LayoutParams(-1, dp(300)).apply { topMargin = dp(8) })
         }
         val dlg = dialog().setTitle("Поиск по чату").setView(box).setNegativeButton("Закрыть", null).create()
         var task: Runnable? = null
+        var generation = 0
+        fun valid(request: Int) = dlg.isShowing && request == generation && activeConvId == cid && draftScope() == scope
+        fun display(found: List<JSONObject>, error: String? = null) {
+            results.removeAllViews()
+            if (error != null) { results.addView(tv(error, 12f, pal.warn)); return }
+            if (found.isEmpty()) {
+                results.addView(tv(if (localOnly && key.isBlank()) "Нет совпадений. Для зашифрованных сообщений нужен ключ." else "Ничего не найдено", 13f, pal.muted))
+                return
+            }
+            for (m in found.distinctBy { it.optString("id") }.take(30)) {
+                if (m.optBoolean("deleted")) continue
+                val who = m.optJSONObject("author")?.optString("name").orEmpty()
+                results.addView(LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(4), dp(10), dp(4), dp(10))
+                    addView(tv(who + "  ·  " + formatTime(m.optDouble("created")), 10.5f, pal.accent, true))
+                    addView(tv(m.optString("text"), 13f, pal.text).apply { maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END })
+                    setOnClickListener {
+                        if (activeConvId == cid && draftScope() == scope) {
+                            dlg.dismiss()
+                            val id = m.optString("id")
+                            if (messageViews.containsKey(id)) scrollToMessage(id) else loadMessagesAround(id)
+                        }
+                    }
+                })
+            }
+        }
         input.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
                 task?.let { handler.removeCallbacks(it) }
+                val request = ++generation
                 val q = s?.toString().orEmpty().trim()
                 results.removeAllViews()
                 if (q.length < 2) return
                 task = Runnable {
-                    apiRequest(JSONObject().put("view", true).put("section", "search").put("conv_id", cid).put("q", q).put("limit", 30)) { data, error ->
-                        results.removeAllViews()
-                        if (error != null) { results.addView(tv(error, 12f, pal.warn)); return@apiRequest }
-                        val found = mutableListOf<JSONObject>()
-                        val list = data?.optJSONArray("results")
-                        for (i in 0 until (list?.length() ?: 0)) list?.optJSONObject(i)?.optJSONObject("message")?.let { found.add(it) }
-                        // Encrypted messages are unreadable for the server, so search their plaintext
-                        // locally. This is a user-triggered operation, separate from background rendering.
-                        if (peerKey.isNotBlank()) {
-                            for (i in 0 until messages.length()) {
-                                val raw = messages.optJSONObject(i) ?: continue
-                                if (raw.optString("type") != "e2e") continue
-                                val plaintext = E2ee.decrypt(ctx, peerKey, cid, raw.optString("text")) ?: continue
-                                val payload = try { JSONObject(plaintext) } catch (_: Exception) { continue }
-                                val searchable = payload.optString("text")
-                                if (!searchable.contains(q, true)) continue
-                                val copy = JSONObject(raw.toString())
-                                copy.put("type", payload.optString("t", "text"))
-                                copy.put("text", searchable)
-                                payload.optJSONObject("media")?.let { copy.put("media", it) } ?: copy.remove("media")
-                                found.add(copy)
+                    if (!valid(request)) return@Runnable
+                    if (localOnly) {
+                        val snapshot = (maxOf(0, messages.length() - 400) until messages.length())
+                            .mapNotNull { messages.optJSONObject(it) }.asReversed()
+                        val now = System.currentTimeMillis() / 1000.0
+                        io.execute {
+                            val found = mutableListOf<JSONObject>()
+                            for (raw in snapshot) {
+                                if (raw.optBoolean("deleted")) continue
+                                val expiry = raw.optDouble("expires_at", 0.0)
+                                if (expiry > 0 && expiry <= now) continue
+                                val text = if (raw.optString("type") == "e2e") {
+                                    if (key.isBlank()) continue
+                                    val plaintext = runCatching { E2ee.decrypt(ctx, key, cid, raw.optString("text")) }.getOrNull() ?: continue
+                                    runCatching { JSONObject(plaintext).optString("text") }.getOrNull() ?: continue
+                                } else raw.optString("text")
+                                if (!text.contains(q, true)) continue
+                                found.add(JSONObject().put("id", raw.optString("id")).put("text", text)
+                                    .put("created", raw.optDouble("created", 0.0)).put("author", raw.optJSONObject("author")))
+                                if (found.size >= 30) break
+                            }
+                            handler.post {
+                                if (valid(request) && (!localOnly || key.isBlank() || (encryptionActive() && peerKey == key))) display(found)
                             }
                         }
-                        if (found.isEmpty()) { results.addView(tv("Ничего не найдено", 13f, pal.muted).apply { setPadding(0, dp(12), 0, 0) }); return@apiRequest }
-                        for (m in found) {
-                            val who = m.optJSONObject("author")?.optString("name").orEmpty()
-                            results.addView(LinearLayout(ctx).apply {
-                                orientation = LinearLayout.VERTICAL
-                                setPadding(dp(4), dp(10), dp(4), dp(10))
-                                addView(tv(who + "  ·  " + formatTime(m.optDouble("created")), 10.5f, pal.accent, true))
-                                addView(tv(m.optString("text"), 13f, pal.text).apply { maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END })
-                                setOnClickListener { dlg.dismiss(); scrollToMessage(m.optString("id")) }
-                            })
+                    } else {
+                        apiRequest(JSONObject().put("view", true).put("section", "search").put("conv_id", cid).put("q", q).put("limit", 30)) { data, error ->
+                            if (!valid(request)) return@apiRequest
+                            val list = data?.optJSONArray("results")
+                            val found = (0 until (list?.length() ?: 0)).mapNotNull { list?.optJSONObject(it)?.optJSONObject("message") }
+                            display(found, error)
                         }
                     }
                 }.also { handler.postDelayed(it, 350) }
@@ -7657,6 +7793,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
         })
+        dlg.setOnDismissListener { generation++; task?.let { handler.removeCallbacks(it) } }
         dlg.show()
         input.requestFocus()
     }
