@@ -421,7 +421,21 @@ class MainActivity : Activity() {
             p.edit().putBoolean("neural_voice", enabled).apply()
             log(if (enabled) "✅ Локальный нейроголос включён." else "⏸ Используется установленный системный офлайн-голос.")
         }
-        addSwitch(voice, "signature_voice", "Kumar · Signature", "Фирменный низкий баритон с обработкой тембра. Модель ≈67 МБ загружается один раз. Выкл. — прежний Дмитрий.", p.getBoolean("signature_voice", true)) { enabled ->
+        addSwitch(voice, "live_voice", "Kumar · Live (по умолчанию)", "Более естественная русская речь. Первый запуск: ≈129 МБ, затем полностью локальная озвучка. Требуется принятие лицензии модели.", p.getBoolean("live_voice", true)) { enabled ->
+            p.edit().putBoolean("live_voice", enabled).apply()
+            if (enabled) {
+                p.edit().putBoolean("neural_voice", true).apply()
+                ensureLiveVoiceConsent {
+                    refreshDashboard()
+                    if (p.getBoolean("live_voice", false)) log("Выбран Kumar Live — локальный голос.")
+                }
+            } else log("Kumar Live выключен; используется предыдущий локальный профиль.")
+        }
+        addSwitch(voice, "live_energetic", "Live · энергичный тембр", "Выключено по умолчанию: глубокий спокойный голос, выбранный владельцем. Включено: более энергичная интонация.", p.getBoolean("live_energetic", false)) { enabled ->
+            p.edit().putBoolean("live_energetic", enabled).apply()
+            log(if (enabled) "Live: энергичный тембр." else "Live: глубокий тембр.")
+        }
+        addSwitch(voice, "signature_voice", "Kumar · Signature (резерв)", "Если Live выключен: прежний фирменный баритон, модель ≈67 МБ. Выкл. — классический Дмитрий.", p.getBoolean("signature_voice", true)) { enabled ->
             p.edit().putBoolean("signature_voice", enabled).apply()
             log(if (enabled) "Выбран фирменный голос Кумара." else "Выбран классический Дмитрий.")
         }
@@ -828,6 +842,8 @@ class MainActivity : Activity() {
             "overlay_enabled" to (p.getBoolean("overlay_enabled", true) && Settings.canDrawOverlays(this)),
             "bubble_enabled" to (p.getBoolean("bubble_enabled", false) && Settings.canDrawOverlays(this)),
             "neural_voice" to p.getBoolean("neural_voice", true),
+            "live_voice" to p.getBoolean("live_voice", true),
+            "live_energetic" to p.getBoolean("live_energetic", false),
             "permission_mic" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
             "permission_contacts" to (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED),
             "permission_a11y" to isAccessibilityEnabled(),
@@ -992,11 +1008,15 @@ class MainActivity : Activity() {
         if (::logView.isInitialized) {
             refreshDashboard()
             if (permissionWizardRunning) window.decorView.post { runPermissionWizardStep() }
+            else if (Auth.isLoggedIn(this) && Brain.prefs(this).getBoolean("permission_wizard_seen", false))
+                window.decorView.post { ensureLiveVoiceConsent { } }
         }
     }
 
     /** Кнопка «Говорить»: запускает помощника, если он не работает, и сразу слушает одну команду. */
-    private fun talkNow() {
+    private fun talkNow() = ensureLiveVoiceConsent { talkNowAfterVoiceConsent() }
+
+    private fun talkNowAfterVoiceConsent() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             log("Нужно разрешение на микрофон.")
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_LISTEN_ONCE)
@@ -1010,7 +1030,9 @@ class MainActivity : Activity() {
         } catch (e: Exception) { log("❌ Не удалось запустить микрофон: ${e.message ?: "ошибка Android"}") }
     }
 
-    private fun startKumarOrRequestPermission() {
+    private fun startKumarOrRequestPermission() = ensureLiveVoiceConsent { startKumarAfterVoiceConsent() }
+
+    private fun startKumarAfterVoiceConsent() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             log("Нужно разрешение на микрофон. После подтверждения Кумар запустится автоматически.")
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_START)
@@ -1156,8 +1178,59 @@ class MainActivity : Activity() {
     private var voicePreviewPlayer: android.media.MediaPlayer? = null
     private var voicePreviewGeneration = 0
 
+    private var liveConsentShowing = false
+
+    /** One-time informed model licence acceptance. Default selection remains
+     * Live after acceptance; declining keeps the existing offline voice. */
+    private fun ensureLiveVoiceConsent(force: Boolean = false, then: () -> Unit) {
+        val prefs = Brain.prefs(this)
+        if (!prefs.getBoolean("live_voice", true) || prefs.getBoolean(LocalPiperTts.LIVE_LICENSE_ACCEPTED, false) ||
+            (!force && !prefs.getBoolean("neural_voice", true))) { then(); return }
+        if (liveConsentShowing || isFinishing || isDestroyed) return
+        val license = runCatching { assets.open("licences/supertonic-3.txt").bufferedReader().use { it.readText() } }.getOrNull()
+        if (license.isNullOrBlank()) {
+            shortToast("Лицензия модели недоступна. Используется предыдущий локальный голос.")
+            then()
+            return
+        }
+        liveConsentShowing = true
+        val view = ScrollView(this).apply {
+            addView(TextView(this@MainActivity).apply {
+                setPadding(dp(18), dp(12), dp(18), dp(12))
+                setTextIsSelectable(true)
+                text = "Kumar Live использует модель Supertone Supertonic 3 (OpenRAIL-M). " +
+                    "Модель скачается один раз (≈129 МБ) и будет синтезировать речь на устройстве. " +
+                    "Используй её законно и соблюдай ограничения использования из лицензии ниже.\n\n" + license
+            })
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Kumar Live · лицензия модели")
+            .setView(view)
+            .setPositiveButton("Принять и включить") { _, _ ->
+                prefs.edit().putBoolean(LocalPiperTts.LIVE_LICENSE_ACCEPTED, true)
+                    .putBoolean("live_voice", true).putBoolean("neural_voice", true).apply()
+                liveConsentShowing = false
+                refreshDashboard()
+                then()
+            }
+            .setNegativeButton("Оставить Signature") { _, _ ->
+                prefs.edit().putBoolean("live_voice", false).apply()
+                liveConsentShowing = false
+                refreshDashboard()
+                then()
+            }
+            .setOnCancelListener {
+                prefs.edit().putBoolean("live_voice", false).apply()
+                liveConsentShowing = false
+                refreshDashboard()
+            }
+            .show()
+    }
+
     /** Explicit sample, independent of AI or the microphone. */
-    private fun previewLocalVoice() {
+    private fun previewLocalVoice() = ensureLiveVoiceConsent(force = true) { previewLocalVoiceInternal() }
+
+    private fun previewLocalVoiceInternal() {
         if (JarvisService.running) {
             startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_PREVIEW_VOICE))
             return
@@ -1172,7 +1245,7 @@ class MainActivity : Activity() {
         ) prepared@{ ok, error ->
             if (gen != voicePreviewGeneration || isFinishing || isDestroyed) return@prepared
             if (!ok) { shortToast("Голос пока недоступен: ${error.orEmpty().take(100)}"); return@prepared }
-            LocalPiperTts.synthesize(this, JarvisService.VOICE_PREVIEW_TEXT, profile = profile) synthesized@{ file, synthError ->
+            LocalPiperTts.synthesize(this, JarvisService.VOICE_PREVIEW_TEXT, profile = profile, forceFresh = true) synthesized@{ file, synthError ->
                 if (gen != voicePreviewGeneration || isFinishing || isDestroyed || JarvisService.running) return@synthesized
                 if (file == null) { shortToast("Не удалось создать образец: ${synthError.orEmpty().take(100)}"); return@synthesized }
                 try {

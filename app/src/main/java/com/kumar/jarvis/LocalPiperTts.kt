@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.k2fsa.sherpa.onnx.GeneratedAudio
+import com.k2fsa.sherpa.onnx.GenerationConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
@@ -25,14 +27,16 @@ import java.util.concurrent.Executors
  */
 object LocalPiperTts {
     enum class Profile(val modelName: String, val label: String, val revision: String, val archiveSha: String?) {
+        LIVE("sherpa-onnx-supertonic-3-tts-int8-2026-05-11", "Kumar · Live", KumarLiveTone.VERSION,
+            "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427"),
         KUMAR("ru_RU-denis-medium", "Kumar · Signature", KumarVoiceTone.VERSION,
             "efa4c18e0b5e32b81d1b6df36b9d312831e5d545200e27848ef926a4cd930300"),
         DMITRI("ru_RU-dmitri-medium", "Дмитрий · классический", "dmitri-v1", null);
-        val directory: String get() = "vits-piper-$modelName"
+        val directory: String get() = if (this == LIVE) modelName else "vits-piper-$modelName"
         val url: String get() = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$directory.tar.bz2"
     }
 
-    private const val MAX_DOWNLOAD_BYTES = 110_000_000L
+    private const val MAX_DOWNLOAD_BYTES = 150_000_000L
     private const val MAX_EXTRACT_BYTES = 180_000_000L
     private const val DOWNLOAD_COOLDOWN_MS = 90_000L
     private val executor = Executors.newSingleThreadExecutor()
@@ -42,8 +46,25 @@ object LocalPiperTts {
     private var engineProfile: Profile? = null
     private val retryAt = mutableMapOf<Profile, Long>()
 
-    fun selected(context: Context): Profile =
-        if (Brain.prefs(context.applicationContext).getBoolean("signature_voice", true)) Profile.KUMAR else Profile.DMITRI
+    const val LIVE_LICENSE_ACCEPTED = "supertonic3_license_accepted_v1"
+
+    fun selected(context: Context): Profile {
+        val prefs = Brain.prefs(context.applicationContext)
+        // Live is the default profile, but its model is only used after
+        // the owner/device user accepts the one-time model licence.
+        if (prefs.getBoolean("live_voice", true) && prefs.getBoolean(LIVE_LICENSE_ACCEPTED, false)) return Profile.LIVE
+        return if (prefs.getBoolean("signature_voice", true)) Profile.KUMAR else Profile.DMITRI
+    }
+
+    private fun liveSpeaker(context: Context): Int =
+        if (Brain.prefs(context.applicationContext).getBoolean("live_energetic", false))
+            KumarLiveTone.ENERGETIC_SPEAKER else KumarLiveTone.DEEP_SPEAKER
+
+    fun installedFallback(context: Context, profile: Profile): Profile? = when (profile) {
+        Profile.LIVE -> listOf(Profile.KUMAR, Profile.DMITRI).firstOrNull { isModelInstalled(context, it) }
+        Profile.KUMAR -> Profile.DMITRI.takeIf { isModelInstalled(context, it) }
+        Profile.DMITRI -> null
+    }
 
     fun prepare(
         context: Context,
@@ -67,6 +88,7 @@ object LocalPiperTts {
         context: Context,
         text: String,
         profile: Profile = selected(context),
+        forceFresh: Boolean = false,
         onProgress: (Int) -> Unit = {},
         callback: (File?, String?) -> Unit
     ) {
@@ -75,11 +97,15 @@ object LocalPiperTts {
             var temp: File? = null
             try {
                 // Model/profile changes never reuse a stale recording.
-                val speech = text.take(900)
+                if (profile == Profile.LIVE) check(Brain.prefs(app).getBoolean(LIVE_LICENSE_ACCEPTED, false)) {
+                    "Сначала прими лицензию модели Kumar Live"
+                }
+                val speech = if (profile == Profile.LIVE) KumarLiveTone.spokenText(text.take(900)) else text.take(900)
+                val speaker = if (profile == Profile.LIVE) liveSpeaker(app) else 0
                 val cacheDir = File(app.cacheDir, "local-piper").apply { mkdirs() }
-                val key = sha256((profile.revision + "\u0000" + speech).toByteArray(Charsets.UTF_8)).take(24)
+                val key = sha256((profile.revision + ":" + speaker + "\u0000" + speech).toByteArray(Charsets.UTF_8)).take(24)
                 val output = File(cacheDir, "$key.wav")
-                if (output.isFile && output.length() > 1024L) {
+                if (!forceFresh && output.isFile && output.length() > 1024L) {
                     output.setLastModified(System.currentTimeMillis())
                     main.post { callback(output, null) }
                     return@execute
@@ -91,10 +117,17 @@ object LocalPiperTts {
                     engineProfile = profile
                 }
                 val tts = checkNotNull(engine)
-                val audio = tts.generate(speech, speed = if (profile == Profile.KUMAR) KumarVoiceTone.SYNTH_SPEED else 1f)
+                val audio = if (profile == Profile.LIVE) tts.generateWithConfig(
+                    text = speech,
+                    config = GenerationConfig(sid = speaker, numSteps = KumarLiveTone.STEPS,
+                        speed = KumarLiveTone.SPEED, extra = mapOf("lang" to "ru"))
+                ) else tts.generate(speech, speed = if (profile == Profile.KUMAR) KumarVoiceTone.SYNTH_SPEED else 1f)
                 check(audio.samples.isNotEmpty()) { "Модель не создала аудио" }
-                val processed = if (profile == Profile.KUMAR)
-                    GeneratedAudio(KumarVoiceTone.process(audio.samples, audio.sampleRate), audio.sampleRate) else audio
+                val processed = when (profile) {
+                    Profile.LIVE -> GeneratedAudio(KumarLiveTone.process(audio.samples, audio.sampleRate), audio.sampleRate)
+                    Profile.KUMAR -> GeneratedAudio(KumarVoiceTone.process(audio.samples, audio.sampleRate), audio.sampleRate)
+                    Profile.DMITRI -> audio
+                }
                 val staging = File(cacheDir, "$key.tmp.wav")
                 temp = staging
                 check(processed.save(staging.absolutePath) && staging.length() > 1024L) { "Не удалось записать локальное аудио" }
@@ -117,7 +150,10 @@ object LocalPiperTts {
         installed(File(context.applicationContext.filesDir, profile.directory), profile)
 
     private fun filesPresent(dir: File, profile: Profile): Boolean =
-        File(dir, "${profile.modelName}.onnx").length() > 1024L &&
+        if (profile == Profile.LIVE) listOf("duration_predictor.int8.onnx", "text_encoder.int8.onnx",
+            "vector_estimator.int8.onnx", "vocoder.int8.onnx", "tts.json", "unicode_indexer.bin", "voice.bin")
+            .all { File(dir, it).length() > 0L }
+        else File(dir, "${profile.modelName}.onnx").length() > 1024L &&
             File(dir, "tokens.txt").length() > 0L && File(dir, "espeak-ng-data").isDirectory
 
     private fun installed(dir: File, profile: Profile): Boolean =
@@ -126,20 +162,34 @@ object LocalPiperTts {
 
     private fun createEngine(dir: File, profile: Profile): OfflineTts {
         check(installed(dir, profile)) { "Файлы локального голоса неполные" }
-        return OfflineTts(config = OfflineTtsConfig(
-            model = OfflineTtsModelConfig(
-                vits = OfflineTtsVitsModelConfig(
-                    model = File(dir, "${profile.modelName}.onnx").absolutePath,
-                    tokens = File(dir, "tokens.txt").absolutePath,
-                    dataDir = File(dir, "espeak-ng-data").absolutePath,
-                ),
-                numThreads = 2,
-                provider = "cpu",
-            )
-        ))
+        val modelConfig = if (profile == Profile.LIVE) OfflineTtsModelConfig(
+            supertonic = OfflineTtsSupertonicModelConfig(
+                durationPredictor = File(dir, "duration_predictor.int8.onnx").absolutePath,
+                textEncoder = File(dir, "text_encoder.int8.onnx").absolutePath,
+                vectorEstimator = File(dir, "vector_estimator.int8.onnx").absolutePath,
+                vocoder = File(dir, "vocoder.int8.onnx").absolutePath,
+                ttsJson = File(dir, "tts.json").absolutePath,
+                unicodeIndexer = File(dir, "unicode_indexer.bin").absolutePath,
+                voiceStyle = File(dir, "voice.bin").absolutePath,
+            ),
+            numThreads = 2,
+            provider = "cpu",
+        ) else OfflineTtsModelConfig(
+            vits = OfflineTtsVitsModelConfig(
+                model = File(dir, "${profile.modelName}.onnx").absolutePath,
+                tokens = File(dir, "tokens.txt").absolutePath,
+                dataDir = File(dir, "espeak-ng-data").absolutePath,
+            ),
+            numThreads = 2,
+            provider = "cpu",
+        )
+        return OfflineTts(config = OfflineTtsConfig(model = modelConfig))
     }
 
     private fun ensureModel(context: Context, profile: Profile, force: Boolean, onProgress: (Int) -> Unit) {
+        if (profile == Profile.LIVE) check(Brain.prefs(context).getBoolean(LIVE_LICENSE_ACCEPTED, false)) {
+            "Сначала прими лицензию модели Kumar Live"
+        }
         val dir = File(context.filesDir, profile.directory)
         if (installed(dir, profile)) return
         val now = SystemClock.elapsedRealtime()

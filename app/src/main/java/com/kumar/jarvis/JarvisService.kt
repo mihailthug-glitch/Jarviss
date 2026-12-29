@@ -46,7 +46,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_LISTEN = "com.kumar.jarvis.LISTEN"
         const val ACTION_CANCEL = "com.kumar.jarvis.CANCEL"
         const val ACTION_PREVIEW_VOICE = "com.kumar.jarvis.PREVIEW_VOICE"
-        const val VOICE_PREVIEW_TEXT = "Здравствуй, бро. Кумар на связи. Говори, что нужно сделать. Разберёмся спокойно, без лишних слов."
+        const val VOICE_PREVIEW_TEXT = "Ну что, бро? Кумар на связи. Говори, что нужно сделать. Разберёмся спокойно — без лишних слов."
         /** A command typed in the app; handled exactly like a recognized voice command. */
         const val ACTION_COMMAND = "com.kumar.jarvis.COMMAND"
         const val EXTRA_TEXT = "text"
@@ -257,8 +257,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
 
         // A voice profile sends no text to any provider: only the verified
-        // model is downloaded once. Preserve the existing Dmitri model as a
-        // local backup if present, then use an installed offline Android voice.
+        // model is downloaded once. Keep installed Signature/Dmitri as local
+        // backups, then use an installed offline Android voice.
         val profile = LocalPiperTts.selected(this)
         val needsDownload = !LocalPiperTts.isModelInstalled(this, profile)
         if (needsDownload) {
@@ -276,17 +276,19 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             if (file != null) {
                 Bus.log("Локальная озвучка: ${profile.label}")
                 playNeuralFile(file, text, gen, speechRequestedAt, "локальная")
-            } else if (profile == LocalPiperTts.Profile.KUMAR &&
-                LocalPiperTts.isModelInstalled(this, LocalPiperTts.Profile.DMITRI)) {
-                Bus.log("Фирменный голос недоступен: $error. Использую установленный офлайн-голос Дмитрия.")
-                LocalPiperTts.synthesize(this, text, profile = LocalPiperTts.Profile.DMITRI) backupVoice@{ backup, _ ->
-                    if (gen != speakGen || !running) return@backupVoice
-                    if (backup != null) playNeuralFile(backup, text, gen, speechRequestedAt, "локальная резервная")
-                    else say(text)
-                }
             } else {
-                Bus.log("Локальная модель недоступна: $error. Пробую установленный системный офлайн-голос.")
-                say(text)
+                val fallback = LocalPiperTts.installedFallback(this, profile)
+                if (fallback != null) {
+                    Bus.log("Голос ${profile.label} недоступен: $error. Использую установленный ${fallback.label}.")
+                    LocalPiperTts.synthesize(this, text, profile = fallback) backupVoice@{ backup, _ ->
+                        if (gen != speakGen || !running) return@backupVoice
+                        if (backup != null) playNeuralFile(backup, text, gen, speechRequestedAt, "локальная резервная")
+                        else say(text)
+                    }
+                } else {
+                    Bus.log("Локальная модель недоступна: $error. Пробую установленный системный офлайн-голос.")
+                    say(text)
+                }
             }
         }
     }
@@ -760,6 +762,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         Hud.show(this)
         Brain.warmUp(this)
         val selectedVoice = LocalPiperTts.selected(this)
+        if (Brain.prefs(this).getBoolean("live_voice", true) &&
+            !Brain.prefs(this).getBoolean(LocalPiperTts.LIVE_LICENSE_ACCEPTED, false)) {
+            Bus.log("Kumar Live выбран по умолчанию. Прими лицензию в настройках голоса; пока используется локальный резерв.")
+        }
         if (neuralOn() && !LocalPiperTts.isModelInstalled(this, selectedVoice)) {
             Bus.log("Первый запуск: устанавливаю ${selectedVoice.label}. После загрузки озвучка офлайн.")
             updateVoiceDownloadNotification(0)
