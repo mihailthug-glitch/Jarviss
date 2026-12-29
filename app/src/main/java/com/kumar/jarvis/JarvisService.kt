@@ -1245,9 +1245,35 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         break
                     }
                     val type = action.optString("type")
-                    // Recheck the live snapshot before touching it. A changed viewport invalidates old plans.
+                    val isTargetedPress = type in setOf("click", "long_press")
+                    val requestedTarget = if (isTargetedPress) action.optString("text") else ""
                     val before = snapshot()
-                    if (AgentLoopGuard.isScreenAction(type) && (screen.isBlank() || before != screen)) {
+                    // Use the actually observed reference, not a model's
+                    // recomposed label (e.g. name plus presence status).
+                    var stableTarget = false
+                    if (isTargetedPress) {
+                        val resolved = AgentVisibleTarget.resolveSnapshot(requestedTarget, screen)
+                        val ref = resolved.ref
+                        if (ref == null) {
+                            if (!duplicateRecoveryUsed && before.isNotBlank()) {
+                                duplicateRecoveryUsed = true
+                                screen = before
+                                val reason = if (resolved.ambiguous) "несколько совпадений" else "цель отсутствует в видимом списке"
+                                history = (history + "Нажатие НЕ выполнялось: $reason. Используй точную свежую ссылку @ui из текста экрана; при неоднозначности уточни цель. ").takeLast(1500)
+                                Bus.log("AI Agent: выбор цели перепланирован · $reason")
+                                continue
+                            }
+                            reply(if (resolved.ambiguous) "Найдено несколько совпадений; не могу однозначно выбрать элемент." else "Не удалось найти точный видимый элемент.")
+                            complete = true
+                            break
+                        }
+                        stableTarget = AgentVisibleTarget.stillVisible(ref, screen, before)
+                        action.put("text", ref)
+                    }
+                    // Other list rows may change while planning. For a press
+                    // only, the exact same current ref is a sufficient check;
+                    // Android still resolves the live node again before execution.
+                    if (AgentLoopGuard.isScreenAction(type) && (screen.isBlank() || (before != screen && !stableTarget))) {
                         if (before.isBlank()) {
                             reply("Экран недоступен. Включи спецвозможности и передачу контекста экрана.")
                             complete = true
@@ -1272,7 +1298,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         break
                     }
                     if (!active()) break
-                    Bus.log("AI Agent: Выполняю · " + Actions.describe(action))
+                    Bus.log("AI Agent: Выполняю · " + Actions.describe(action) +
+                        (if (isTargetedPress && requestedTarget != action.optString("text")) " · цель «${requestedTarget.take(100)}»" else ""))
                     val result = Actions.run(this, action, showOverlay = false)
                     acted = true
                     var after = before

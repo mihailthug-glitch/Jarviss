@@ -206,8 +206,10 @@ object Actions {
                     val q = Uri.encode(a.optString("query"))
                     launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$q"))); "поиск открыт"
                 }
-                "click" -> needA11y { it.click(a.optString("text")) }
-                "long_press" -> needA11y { it.longPress(a.optString("text")) }
+                "click" -> KumarAccessibility.instance?.clickResult(a.optString("text"))
+                    ?: "сначала включи специальные возможности для Кумара в настройках Android"
+                "long_press" -> KumarAccessibility.instance?.longPressResult(a.optString("text"))
+                    ?: "сначала включи специальные возможности для Кумара в настройках Android"
                 "swipe" -> needA11y { it.swipe(a.optString("dir")) }
                 "type" -> KumarAccessibility.instance?.typeTextResult(a.optString("text"))
                     ?: "сначала включи специальные возможности для Кумара в настройках Android"
