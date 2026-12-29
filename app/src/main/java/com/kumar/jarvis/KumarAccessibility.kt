@@ -271,18 +271,21 @@ class KumarAccessibility : AccessibilityService() {
             .digest(identity.toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
-    private fun walkVisible(root: AccessibilityNodeInfo, visit: (AccessibilityNodeInfo, String) -> Unit) {
+    private fun walkVisible(root: AccessibilityNodeInfo, includeSecret: Boolean = false, visit: (AccessibilityNodeInfo, String) -> Unit): Boolean {
         var visited = 0
+        var complete = true
         fun walk(node: AccessibilityNodeInfo, path: String, depth: Int) {
-            if (depth > 24 || visited++ >= 420) return
-            if (node.isVisibleToUser && !isSecretField(node)) visit(node, path)
+            if (depth > 24 || visited++ >= 420) { complete = false; return }
+            if (node.isVisibleToUser && (includeSecret || !isSecretField(node))) visit(node, path)
             for (i in 0 until node.childCount) {
-                val child = node.getChild(i) ?: continue
+                val child = node.getChild(i)
+                if (child == null) { complete = false; continue }
                 try { walk(child, "$path.$i", depth + 1) } finally { child.recycle() }
-                if (visited >= 420) break
+                if (visited >= 420 && i + 1 < node.childCount) { complete = false; break }
             }
         }
         walk(root, "0", 0)
+        return complete
     }
 
     /** A bounded, ordered accessibility tree. Input focus/value state is visible,
@@ -310,6 +313,7 @@ class KumarAccessibility : AccessibilityService() {
                     val line = if (label.isNotBlank() && !label.contains("password", true) &&
                         !label.contains("парол", true) && !label.contains("verification code", true)) {
                         val role = when {
+                            !node.isEnabled -> "[недоступно]"
                             node.isClickable -> "[кнопка]"
                             node.isScrollable -> "[список]"
                             node.isCheckable -> if (node.isChecked) "[включено]" else "[выключено]"
@@ -340,55 +344,152 @@ class KumarAccessibility : AccessibilityService() {
     private val sensitiveInputLabel = Regex("password|парол|pin.?code|пин.?код|verification code|код подтверж|otp|cvv|card number|номер карт", RegexOption.IGNORE_CASE)
 
     private val forbiddenTarget = Regex(
-        "отправ|send|оплат|pay|перевод|перевест|transfer|удал|delete|купить|buy|заказать|подтверд|confirm|парол|password|wyślij|zapłać|usuń|kup|potwierdź",
+        "отправ|send|оплат|pay|перевод|перевест|transfer|удал|delete|купить|buy|заказать|подтверд|confirm|парол|password|wyślij|zapłać|usuń|kup|potwierdź|позвон|вызов|звонок|videocall|video call|voice call|\\bcall\\b|zadzwoń",
         RegexOption.IGNORE_CASE
     )
 
-    /** References resolve only against the current tree. Text must be an unambiguous exact match. */
-    private fun exactTarget(root: AccessibilityNodeInfo, text: String): AccessibilityNodeInfo? {
+    private data class TargetHit(val node: AccessibilityNodeInfo, val ref: String)
+
+    /** Resolve only visible, enabled nodes. The same normalization used by the
+     * planner handles whitespace and known presence suffixes, never substrings. */
+    private fun exactTarget(root: AccessibilityNodeInfo, text: String): TargetHit? {
         if (forbiddenTarget.containsMatchIn(text)) return null
-        val nodes = mutableListOf<AccessibilityNodeInfo>()
-        val isRef = text.startsWith("@ui:")
+        val ref = if (text.startsWith("@ui:")) {
+            if (!Regex("^@ui:[0-9a-f]{16}$").matches(text)) return null
+            text
+        } else {
+            val candidates = mutableListOf<AgentVisibleTarget.Candidate>()
+            walkVisible(root) { node, path ->
+                val label = nodeLabel(node)
+                if (node.isEnabled && label.isNotBlank() &&
+                    !forbiddenTarget.containsMatchIn(label) && !sensitiveInputLabel.containsMatchIn(label)) {
+                    candidates.add(AgentVisibleTarget.Candidate(nodeRef(node, path), label))
+                }
+            }
+            AgentVisibleTarget.resolve(text, candidates).ref ?: return null
+        }
+        val hits = mutableListOf<AccessibilityNodeInfo>()
         walkVisible(root) { node, path ->
-            val label = nodeLabel(node)
-            if (node.isEnabled && (label.isNotBlank() || (isTextField(node) && isRef)) &&
-                !forbiddenTarget.containsMatchIn(label) &&
-                (if (isRef) nodeRef(node, path) == text else label.equals(text.trim(), true))) {
-                nodes.add(AccessibilityNodeInfo.obtain(node))
+            if (node.isEnabled && (nodeLabel(node).isNotBlank() || isTextField(node)) && nodeRef(node, path) == ref &&
+                !forbiddenTarget.containsMatchIn(nodeLabel(node)) && !sensitiveInputLabel.containsMatchIn(nodeLabel(node))) {
+                hits.add(AccessibilityNodeInfo.obtain(node))
             }
         }
-        if (nodes.size == 1) return nodes[0]
-        nodes.forEach { it.recycle() }
-        return null
+        val hit = hits.singleOrNull()
+        if (hit == null) { hits.forEach { it.recycle() }; return null }
+        return TargetHit(hit, ref)
     }
 
-    private fun performTarget(text: String, long: Boolean): Boolean {
+    /** Android documents a direct tap fallback for clickable accessible nodes
+     * whose ACTION_CLICK fails. Never accept coordinates from the model.
+     * Re-resolve the exact node, ensure the same app/bounds and no higher
+     * window or protected control at the point, then dispatch at most once. */
+    private fun verifiedTap(ref: String, windowId: Int, expectedBounds: Rect): Boolean {
         val root = safeUiRoot() ?: return false
-        val target = try { exactTarget(root, text) } finally { root.recycle() } ?: return false
+        try {
+            if (root.windowId != windowId) return false
+            val hit = exactTarget(root, ref) ?: return false
+            val target = hit.node
+            val bounds = Rect()
+            val clickable: Boolean
+            try {
+                target.getBoundsInScreen(bounds)
+                if (bounds != expectedBounds || bounds.isEmpty || isTextField(target)) return false
+                val x = bounds.centerX()
+                val y = bounds.centerY()
+                // Require a visible clickable ancestor at the actual point.
+                // The selected label may be a non-clickable child of a row.
+                var n: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(target)
+                var found = false
+                while (n != null) {
+                    val current = n
+                    try {
+                        if (forbiddenTarget.containsMatchIn(nodeLabel(current)) || isSecretField(current)) return false
+                        val r = Rect().apply { current.getBoundsInScreen(this) }
+                        if (current.isEnabled && current.isVisibleToUser && r.contains(x, y) &&
+                            (current.isClickable || current.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })) {
+                            found = true; break
+                        }
+                        n = current.parent
+                    } finally { current.recycle() }
+                }
+                clickable = found
+                if (!clickable) return false
+            } finally { target.recycle() }
+            val x = bounds.centerX()
+            val y = bounds.centerY()
+            val allWindows = windows
+            val window = allWindows.singleOrNull { it.id == windowId } ?: return false
+            if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION || (!window.isFocused && !window.isActive)) return false
+            if (Build.VERSION.SDK_INT >= 30 && window.displayId != android.view.Display.DEFAULT_DISPLAY) return false
+            val windowBounds = Rect().apply { window.getBoundsInScreen(this) }
+            if (!windowBounds.contains(x, y) || bounds.height() > windowBounds.height() / 2) return false
+            if (allWindows.any { other ->
+                    other.id != window.id && other.layer > window.layer &&
+                    Rect().apply { other.getBoundsInScreen(this) }.contains(x, y)
+                }) return false
+            var dangerousOverlap = false
+            val inspected = walkVisible(root, includeSecret = true) { node, _ ->
+                if (!dangerousOverlap && Rect().apply { node.getBoundsInScreen(this) }.contains(x, y)) {
+                    val label = nodeLabel(node)
+                    if (forbiddenTarget.containsMatchIn(label) || sensitiveInputLabel.containsMatchIn(label) ||
+                        isSecretField(node) || isTextField(node)) dangerousOverlap = true
+                }
+            }
+            if (!inspected || dangerousOverlap) return false
+            // Last check: the same focused application is still present.
+            val current = safeUiRoot() ?: return false
+            val same = try {
+                if (current.windowId != windowId) false
+                else {
+                    val latest = exactTarget(current, ref)
+                    if (latest == null) false
+                    else try {
+                        Rect().apply { latest.node.getBoundsInScreen(this) } == bounds
+                    } finally { latest.node.recycle() }
+                }
+            } finally { current.recycle() }
+            if (!same) return false
+            return gesture(x.toFloat(), y.toFloat(), null, null, 65)
+        } finally { root.recycle() }
+    }
+
+    private fun performTarget(text: String, long: Boolean): String {
+        if (forbiddenTarget.containsMatchIn(text)) return "действие заблокировано: запрещённая цель"
+        val root = safeUiRoot() ?: return "действие заблокировано: активный экран недоступен или защищён"
+        val windowId = root.windowId
+        val hit = try { exactTarget(root, text) } finally { root.recycle() }
+            ?: return "действие не выполнено: точный элемент отсутствует, недоступен или неоднозначен"
+        val target = hit.node
+        val bounds = Rect().apply { target.getBoundsInScreen(this) }
         var n: AccessibilityNodeInfo? = target
         while (n != null) {
             val current = n
             try {
-                if (forbiddenTarget.containsMatchIn(nodeLabel(current))) return false
+                if (forbiddenTarget.containsMatchIn(nodeLabel(current))) return "действие заблокировано: запрещённая цель"
                 if (isTextField(current)) {
-                    if (long || isSecretField(current) || sensitiveInputLabel.containsMatchIn(nodeLabel(current))) return false
-                    if (current.isFocused) return true
-                    // Focus can be denied on some virtual editables; only a
-                    // known non-secret text field may receive the click fallback.
-                    return current.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
-                        current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    if (long || isSecretField(current) || sensitiveInputLabel.containsMatchIn(nodeLabel(current)))
+                        return "действие заблокировано: защищённое поле"
+                    if (current.isFocused) return "поле уже в фокусе"
+                    return if (current.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
+                        current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) "поле сфокусировано"
+                    else "действие не выполнено: Android отклонил фокус поля"
                 }
                 val action = if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
-                if (current.isEnabled && current.isVisibleToUser && (current.actionList.any { it.id == action } || (!long && current.isClickable) || (long && current.isLongClickable))) {
-                    return current.performAction(action)
+                if (current.isEnabled && current.isVisibleToUser &&
+                    (current.actionList.any { it.id == action } || (!long && current.isClickable) || (long && current.isLongClickable))) {
+                    if (current.performAction(action)) return "нажатие принято Android"
+                    if (!long && verifiedTap(hit.ref, windowId, bounds))
+                        return "нажатие по подтверждённому элементу передано Android; проверь новый экран"
+                    return "действие не выполнено: Android отклонил нажатие, резервный тап недоступен"
                 }
                 n = current.parent
             } finally { current.recycle() }
         }
-        return false
+        return "действие не выполнено: у элемента нет доступного действия нажатия"
     }
 
-    fun click(text: String): Boolean = performTarget(text, false)
+    fun clickResult(text: String): String = performTarget(text, false)
 
     private fun eligibleField(node: AccessibilityNodeInfo): Boolean =
         node.isEnabled && node.isVisibleToUser && isTextField(node) && !isSecretField(node) &&
@@ -455,7 +556,7 @@ class KumarAccessibility : AccessibilityService() {
         } finally { root.recycle() }
     }
 
-    fun longPress(text: String): Boolean = performTarget(text, true)
+    fun longPressResult(text: String): String = performTarget(text, true)
 
     fun swipe(direction: String): Boolean {
         if (rejectProtectedAction()) return false
