@@ -414,6 +414,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun cancelAll() {
+        AgentGoalState.session.clear()
         taskGeneration++
         busy = false
         main.removeCallbacks(retryListening)
@@ -686,6 +687,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             return if (running && alwaysListen() && !textOnlySession) START_STICKY else START_NOT_STICKY
         }
         if (intent?.action == ACTION_STOP) {
+            AgentGoalState.session.clear()
             // A manual stop is persistent: do not silently relaunch wake-word listening.
             Brain.prefs(this).edit().putBoolean("always_listen", false).apply()
             Bubble.hide()
@@ -1075,8 +1077,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         val deadline = SystemClock.elapsedRealtime() + 150_000L
         val owner = Auth.username(this)
         val server = Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
+        val session = AgentGoalState.session
+        val request = if (VoiceCommandText.isStopCommand(fullCommand)) {
+            session.clear()
+            null
+        } else session.begin(AgentGoalSession.Scope(owner, server.orEmpty()), fullCommand)
         worker.execute {
-            fun sameOwner() = owner == Auth.username(this) && server == Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
+            fun sameOwner() = owner == Auth.username(this) && server == Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL) && (request == null || session.isCurrent(request.id))
             fun active() = generation == taskGeneration && running && screenInteractive &&
                 sameOwner() && getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != true &&
                 SystemClock.elapsedRealtime() < deadline
@@ -1093,6 +1100,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     KumarAccessibility.instance?.dump().orEmpty() else ""
             var asked = false
             var complete = false
+            var question = ""
             try {
                 if (!active()) return@execute
                 if (AgentSkills.pending(this)) {
@@ -1105,9 +1113,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     complete = true
                     return@execute
                 }
+                if (request == null) {
+                    reply("Назови задачу полностью: последняя команда недоступна для безопасного повтора.")
+                    complete = true
+                    return@execute
+                }
                 // Never split a multi-step goal into independent commands that lose intent.
-                if (!typed && VoiceCommandText.useLocalFastPath(fullCommand)) {
-                    val local = LocalCommands.tryHandle(this, fullCommand)
+                // A repeat is resolved locally before the model sees the request.
+                if (!typed && VoiceCommandText.useLocalFastPath(request.command)) {
+                    session.actionStarted(request.id, "local")
+                    val local = LocalCommands.tryHandle(this, request.command)
                     if (local != null) {
                         reply(local.ifBlank { LocalCommands.lastResult })
                         asked = local.trim().endsWith("?")
@@ -1119,19 +1134,23 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 main.post { AssistantCard.dismiss() }
                 Thread.sleep(220)
                 var screen = snapshot()
-                var history = ""
+                var history = request.context
                 var failures = 0
                 var acted = false
                 val attempted = HashSet<String>()
-                val skill = AgentSkills.match(this, fullCommand)
-                val goal = skill?.goal ?: fullCommand
+                val skill = AgentSkills.match(this, request.command)
+                val goal = skill?.goal ?: request.command
                 val skillHint = skill?.hint().orEmpty()
                 if (skill != null) Bus.log("AI Agent: Навык · ${skill.goal}")
-                val memory = Memory.context(this, goal)
+                val memory = if (request.recall) Memory.context(this, goal) else ""
+                val namedChat = AgentNamedChatGuard.fromGoal(request.original, request.previousApp)
+                var searchOpened = false
+                var goalRecoveryCount = 0
                 val vision = AgentVisionBudget()
                 val visualRequest = Regex("экран|вижу|видно|картин|изображ|визуал|screen|look", RegexOption.IGNORE_CASE).containsMatchIn(goal)
                 var textRetryUsed = false
                 var duplicateRecoveryUsed = false
+                var targetRecoveryCount = 0
                 var lastTypeAccepted = false
                 for (step in 0 until 10) {
                     if (!active()) break
@@ -1179,7 +1198,35 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     val count = plan?.length() ?: 0
                     val phrase = response.optString("say")
                     if (count == 0) {
-                        response.optJSONArray("remember")?.let { arr ->
+                        // A model's clarification about an unrelated contact is not
+                        // a valid completion/continuation of the current goal.
+                        if (namedChat != null && phrase.trim().endsWith("?") &&
+                            Regex("како[йяюе]|кого|котор", RegexOption.IGNORE_CASE).containsMatchIn(phrase) &&
+                            Regex("контакт|чат|диалог", RegexOption.IGNORE_CASE).containsMatchIn(phrase) &&
+                            !namedChat.mentionsTarget(phrase)) {
+                            if (++goalRecoveryCount <= 2) {
+                                history = (history + "Уточнение относилось не к текущей цели. Уточняй только имя из текущей команды. ").takeLast(1500)
+                                continue
+                            }
+                            reply("Не удалось однозначно определить нужный чат из текущей команды.")
+                            complete = true
+                            break
+                        }
+                        if (namedChat != null && !phrase.trim().endsWith("?") &&
+                            !Regex("не удалось|не могу|не наш|не смог|не получ|недоступ|уточни|вручную|проверь|запрещ|не найден|останов", RegexOption.IGNORE_CASE).containsMatchIn(phrase) &&
+                            Regex("открыл|открыт|готово|выполнен", RegexOption.IGNORE_CASE).containsMatchIn(phrase) &&
+                            !namedChat.screenConfirmsChat(screen)) {
+                            if (++goalRecoveryCount <= 2) {
+                                history = (history + "Завершение не подтверждено: нужен открытый чат с нужным заголовком, не результаты поиска. Проверь текущий экран. ").takeLast(1500)
+                                continue
+                            }
+                            reply("Не могу подтвердить, что нужный чат открыт. Проверь экран.")
+                            complete = true
+                            break
+                        }
+                        // Operational goals must not populate durable dialogue memory with
+                        // incidental contacts, search results or model-generated questions.
+                        if (request.recall) response.optJSONArray("remember")?.let { arr ->
                             for (i in 0 until arr.length()) {
                                 if (!active()) break
                                 when (val item = arr.opt(i)) {
@@ -1195,8 +1242,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             }
                         }
                         reply(phrase.ifBlank { if (acted) "Дальнейшие действия не определены. Проверь результат на экране." else "Не удалось определить следующий шаг." })
-                        if (phrase.isNotBlank()) Memory.addTurn(this, goal, phrase)
+                        if (request.recall && phrase.isNotBlank()) Memory.addTurn(this, goal, phrase)
                         asked = phrase.trim().endsWith("?")
+                        if (asked) question = phrase
                         complete = true
                         break
                     }
@@ -1210,15 +1258,32 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     val isTargetedPress = type in setOf("click", "long_press")
                     val requestedTarget = if (isTargetedPress) action.optString("text") else ""
                     val before = snapshot()
+                    val searching = AgentNamedChatGuard.isSearchScreen(before) ||
+                        (searchOpened && before.contains("[поле ввода, текст скрыт; В ФОКУСЕ;"))
+                    val contactValue = action.optString("contact")
+                    val wrongQuery = namedChat != null && (
+                        (type == "type" && searching && !namedChat.acceptsQuery(action.optString("text"))) ||
+                        (type in setOf("open_chat", "open_chat_for_call", "prepare_message") && contactValue.isNotBlank() && !namedChat.acceptsQuery(contactValue)))
+                    if (wrongQuery) {
+                        if (++goalRecoveryCount <= 2) {
+                            screen = before
+                            history = (history + "Действие НЕ выполнено: имя поиска не совпадает с текущей целью. Введи только имя из текущей команды, не старое. ").takeLast(1500)
+                            continue
+                        }
+                        reply("Не удалось согласовать поиск с текущей целью, остановился.")
+                        complete = true
+                        break
+                    }
                     // Use the actually observed reference, not a model's
                     // recomposed label (e.g. name plus presence status).
                     var stableTarget = false
+                    var selectedLabel = ""
                     if (isTargetedPress) {
                         val resolved = AgentVisibleTarget.resolveSnapshot(requestedTarget, screen)
                         val ref = resolved.ref
                         if (ref == null) {
-                            if (!duplicateRecoveryUsed && before.isNotBlank()) {
-                                duplicateRecoveryUsed = true
+                            if (targetRecoveryCount < 2 && before.isNotBlank()) {
+                                targetRecoveryCount++
                                 screen = before
                                 val reason = if (resolved.ambiguous) "несколько совпадений" else "цель отсутствует в видимом списке"
                                 history = (history + "Нажатие НЕ выполнялось: $reason. Используй точную свежую ссылку @ui из текста экрана; при неоднозначности уточни цель. ").takeLast(1500)
@@ -1229,8 +1294,22 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             complete = true
                             break
                         }
-                        stableTarget = AgentVisibleTarget.stillVisible(ref, screen, before)
-                        action.put("text", ref)
+                        selectedLabel = AgentVisibleTarget.candidates(screen).singleOrNull { it.ref == ref }?.label.orEmpty()
+                        val isField = screen.lineSequence().any { it.startsWith(ref) && it.contains("[поле ввода, текст скрыт;") }
+                        if (namedChat != null && searching && !isField &&
+                            !namedChat.isNavigation(selectedLabel) && !namedChat.acceptsResult(selectedLabel)) {
+                            if (++goalRecoveryCount <= 2) {
+                                screen = before
+                                history = (history + "Нажатие НЕ выполнено: выбранный результат не соответствует имени в текущей цели. Если поиск старый, замени запрос; выбери только совпадающий результат. ").takeLast(1500)
+                                continue
+                            }
+                            reply("Не найден однозначный результат для текущей цели.")
+                            complete = true
+                            break
+                        }
+                        val currentRef = AgentVisibleTarget.rebind(ref, screen, before)
+                        stableTarget = currentRef != null
+                        action.put("text", currentRef ?: ref)
                     }
                     // Other list rows may change while planning. For a press
                     // only, the exact same current ref is a sufficient check;
@@ -1262,7 +1341,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     if (!active()) break
                     Bus.log("AI Agent: Выполняю · " + Actions.describe(action) +
                         (if (isTargetedPress && requestedTarget != action.optString("text")) " · цель «${requestedTarget.take(100)}»" else ""))
+                    session.actionStarted(request.id, type)
                     val result = Actions.run(this, action, showOverlay = false)
+                    if (type == "open_app" && !AgentLoopGuard.isActionFailure(result)) session.openedApp(request.id, action.optString("name"))
                     acted = true
                     var after = before
                     if (AgentLoopGuard.needsFreshScreen(type)) {
@@ -1284,6 +1365,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     }
                     if (!active()) break
                     val observation = AgentLoopGuard.screenObservation(before, after)
+                    if (!AgentLoopGuard.isActionFailure(result)) {
+                        if (type == "click" && Regex("поиск|search|szukaj", RegexOption.IGNORE_CASE).containsMatchIn(selectedLabel)) searchOpened = true
+                        if (!after.contains("[поле ввода, текст скрыт; В ФОКУСЕ;") && !AgentNamedChatGuard.isSearchScreen(after)) searchOpened = false
+                    }
                     if (type == "type") lastTypeAccepted = !AgentLoopGuard.isActionFailure(result)
                     else if (before != after && after.contains("[поле ввода, текст скрыт; В ФОКУСЕ; пустое]")) lastTypeAccepted = false
                     // Navigation target is a visible label/ref, never a draft value.
@@ -1300,7 +1385,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             complete = true
                             break
                         }
-                    } else failures = 0
+                    } else {
+                        failures = 0
+                        if (before != after) {
+                            targetRecoveryCount = 0
+                            duplicateRecoveryUsed = false
+                        }
+                    }
                     // Always obtain a fresh model decision after an action, even if it originally claimed completion.
                     // Never execute the remaining batch against a stale screen or announce its unverified speech.
                 }
@@ -1309,6 +1400,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (generation == taskGeneration) reply("Не удалось завершить команду. Проверь экран и повтори при необходимости.")
             } finally {
                 if (generation == taskGeneration) {
+                    if (request != null && sameOwner()) session.finish(request.id, question)
                     busy = false
                     Bus.log("AI Agent: Готов")
                     autoFollow = !typed && !asked
