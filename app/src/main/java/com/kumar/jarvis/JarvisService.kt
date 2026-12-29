@@ -34,8 +34,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -47,6 +45,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_STOP = "com.kumar.jarvis.STOP"
         const val ACTION_LISTEN = "com.kumar.jarvis.LISTEN"
         const val ACTION_CANCEL = "com.kumar.jarvis.CANCEL"
+        const val ACTION_PREVIEW_VOICE = "com.kumar.jarvis.PREVIEW_VOICE"
+        const val VOICE_PREVIEW_TEXT = "Здравствуй, бро. Кумар на связи. Говори, что нужно сделать. Разберёмся спокойно, без лишних слов."
         /** A command typed in the app; handled exactly like a recognized voice command. */
         const val ACTION_COMMAND = "com.kumar.jarvis.COMMAND"
         const val EXTRA_TEXT = "text"
@@ -217,7 +217,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private fun neuralOn() = Brain.prefs(this).getBoolean("neural_voice", true)
 
     /**
-     * Queue server TTS responses. Multi-step AI requests may return several phrases;
+     * Queue local TTS responses. Multi-step AI requests may return several phrases;
      * starting a new ExoPlayer for each phrase used to release and cut off the previous one.
      */
     private fun sayNeural(text: String, expectedTaskGeneration: Int? = null) {
@@ -256,15 +256,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Piper is preferred and runs entirely on this phone after its one-time model download.
-        val needsDownload = !LocalPiperTts.isModelInstalled(this)
+        // A voice profile sends no text to any provider: only the verified
+        // model is downloaded once. Preserve the existing Dmitri model as a
+        // local backup if present, then use an installed offline Android voice.
+        val profile = LocalPiperTts.selected(this)
+        val needsDownload = !LocalPiperTts.isModelInstalled(this, profile)
         if (needsDownload) {
-            Bus.log("Первый запуск: загружаю русский голос Piper. Прогресс виден в уведомлении Кумара.")
+            Bus.log("Загружаю локальный голос ${profile.label}. Прогресс виден в уведомлении Кумара.")
             updateVoiceDownloadNotification(0)
         }
         LocalPiperTts.synthesize(
-            this,
-            text,
+            this, text, profile = profile,
             onProgress = { percent ->
                 if (needsDownload && gen == speakGen && running) updateVoiceDownloadNotification(percent)
             }
@@ -272,71 +274,20 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             if (needsDownload && running) updateVoiceDownloadNotification(null)
             if (gen != speakGen || !running) return@synthesize
             if (file != null) {
-                Bus.log("Локальный голос Piper готов")
+                Bus.log("Локальная озвучка: ${profile.label}")
                 playNeuralFile(file, text, gen, speechRequestedAt, "локальная")
+            } else if (profile == LocalPiperTts.Profile.KUMAR &&
+                LocalPiperTts.isModelInstalled(this, LocalPiperTts.Profile.DMITRI)) {
+                Bus.log("Фирменный голос недоступен: $error. Использую установленный офлайн-голос Дмитрия.")
+                LocalPiperTts.synthesize(this, text, profile = LocalPiperTts.Profile.DMITRI) backupVoice@{ backup, _ ->
+                    if (gen != speakGen || !running) return@backupVoice
+                    if (backup != null) playNeuralFile(backup, text, gen, speechRequestedAt, "локальная резервная")
+                    else say(text)
+                }
             } else {
-                Bus.log("Локальный Piper недоступен: $error. Пробую серверный голос.")
-                playServerNeural(text, gen, speechRequestedAt)
+                Bus.log("Локальная модель недоступна: $error. Пробую установленный системный офлайн-голос.")
+                say(text)
             }
-        }
-    }
-
-    private fun playServerNeural(text: String, gen: Int, speechRequestedAt: Long) {
-        val base = (Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
-            ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
-        if (!base.startsWith("https://") || !Auth.isLoggedIn(this)) {
-            if (gen == speakGen) say(text)
-            return
-        }
-        val mediaSource = ProgressiveMediaSource.Factory(
-            StreamingTtsDataSourceFactory(this, text)
-        ).createMediaSource(MediaItem.fromUri("$base/jarvis_tts_stream"))
-        try {
-            streamPlayer?.release()
-            val exo = ExoPlayer.Builder(this)
-                .setLoadControl(DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(300, 1800, 100, 250).build())
-                .build()
-            streamPlayer = exo
-            var started = false
-            exo.volume = voiceVol()
-            exo.setAudioAttributes(
-                Media3AudioAttributes.Builder()
-                    .setUsage(C.USAGE_ASSISTANT)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
-                    .build(), false
-            )
-            requestSpeechFocus()
-            exo.addListener(object : Player.Listener {
-                override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    if (isPlaying && !started && gen == speakGen) {
-                        started = true
-                        Bus.log("Потоковый голос начался за ${SystemClock.elapsedRealtime() - speechRequestedAt} мс")
-                        startBarge()
-                    }
-                }
-                override fun onPlaybackStateChanged(state: Int) {
-                    if (state == Player.STATE_ENDED && gen == speakGen) {
-                        streamPlayer = null
-                        exo.release()
-                        finishNeuralItem()
-                    }
-                }
-                override fun onPlayerError(error: PlaybackException) {
-                    if (gen != speakGen) return
-                    Bus.log("Серверный нейроголос недоступен: ${error.errorCodeName}")
-                    streamPlayer = null
-                    exo.release()
-                    if (!started) say(text) else finishNeuralItem()
-                }
-            })
-            exo.setMediaSource(mediaSource)
-            exo.playWhenReady = true
-            exo.prepare()
-        } catch (e: Exception) {
-            Bus.log("Потоковый плеер: ${e.message}")
-            streamPlayer = null
-            if (gen == speakGen) say(text)
         }
     }
 
@@ -667,40 +618,38 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onInit(status: Int) {
+        ttsReady = false
         if (status != TextToSpeech.SUCCESS) {
-            Bus.log("Озвучка недоступна (проверь движок TTS)")
+            Bus.log("Системная озвучка недоступна; локальная нейромодель остаётся основной.")
             return
         }
-        tts?.language = Locale("ru", "RU")
-        // Prefer an installed Russian male voice. If the engine does not expose gender,
-        // lower pitch gives the system fallback a deeper, less synthetic character.
         try {
             val engine = tts
-            val maleVoice = engine?.voices
-                ?.filter { it.locale.language.equals("ru", true) }
-                ?.firstOrNull { voice ->
-                    voice.features.any { it.equals("male", true) } ||
-                        voice.name.contains("male", true) ||
-                        voice.name.contains("man", true)
-                }
-            if (maleVoice != null) {
-                engine.setVoice(maleVoice)
-                Bus.log("Выбран мужской голос TTS: ${maleVoice.name}")
-            } else {
-                Bus.log("Мужской русский голос не найден в движке Android. Использую низкий тембр.")
+            val installed = engine?.voices.orEmpty().filter {
+                it.locale.language.equals("ru", true) && !it.isNetworkConnectionRequired &&
+                    !it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
             }
-            engine?.setPitch(0.72f)
-        } catch (e: Exception) {
-            Bus.log("Не удалось выбрать мужской TTS: ${e.message}")
+            val chosen = installed.firstOrNull { voice ->
+                voice.features.any { it.equals("male", true) } ||
+                    voice.name.contains("male", true) || voice.name.contains("man", true)
+            } ?: installed.maxByOrNull { it.quality }
+            if (chosen == null || engine == null || engine.setVoice(chosen) != TextToSpeech.SUCCESS) {
+                Bus.log("Не установлен русский системный офлайн-голос. Серверный TTS не будет вызван.")
+                return
+            }
+            engine.setPitch(0.82f)
+            engine.setSpeechRate(0.94f)
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) { finishTtsSpeech() }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) { finishTtsSpeech() }
+            })
+            ttsReady = true
+            Bus.log("Установленный русский системный офлайн-голос готов.")
+        } catch (_: Exception) {
+            Bus.log("Системный офлайн-голос не удалось выбрать.")
         }
-        tts?.setSpeechRate(0.92f)
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { finishTtsSpeech() }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { finishTtsSpeech() }
-        })
-        ttsReady = true
     }
 
     /** Если Кумар задал вопрос, слушаем ответ ещё 6 секунд без слова «Кумар». */
@@ -728,6 +677,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_PREVIEW_VOICE) {
+            if (running && !busy && !speaking) sayNeural(VOICE_PREVIEW_TEXT)
+            else if (running) Toast.makeText(this, "Дождись завершения текущей команды.", Toast.LENGTH_SHORT).show()
+            else stopSelf(startId)
+            return if (running && alwaysListen() && !textOnlySession) START_STICKY else START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             // A manual stop is persistent: do not silently relaunch wake-word listening.
             Brain.prefs(this).edit().putBoolean("always_listen", false).apply()
@@ -804,17 +759,18 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         Bubble.setState(Bubble.State.ARMED)
         Hud.show(this)
         Brain.warmUp(this)
-        if (neuralOn() && !LocalPiperTts.isModelInstalled(this)) {
-            Bus.log("Первый запуск: устанавливаю русский голос Дмитрий. Прогресс загрузки будет в уведомлении Кумара.")
+        val selectedVoice = LocalPiperTts.selected(this)
+        if (neuralOn() && !LocalPiperTts.isModelInstalled(this, selectedVoice)) {
+            Bus.log("Первый запуск: устанавливаю ${selectedVoice.label}. После загрузки озвучка офлайн.")
             updateVoiceDownloadNotification(0)
             LocalPiperTts.prepare(
-                this,
+                this, profile = selectedVoice,
                 onProgress = { percent -> if (running) updateVoiceDownloadNotification(percent) }
             ) { ok, error ->
                 if (running) {
                     updateVoiceDownloadNotification(null)
-                    if (ok) Bus.log("Русский голос Дмитрий установлен. Теперь озвучка работает офлайн.")
-                    else Bus.log("Не удалось установить голос Piper: $error. При первой речи попробую ещё раз.")
+                    if (ok) Bus.log("Голос ${selectedVoice.label} установлен. Озвучка работает офлайн.")
+                    else Bus.log("Не удалось установить голос: $error. Будет использован доступный локальный резерв.")
                 }
             }
         }
@@ -838,7 +794,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         val builder = Notification.Builder(this, "kumar")
             .setContentTitle(if (downloading) "Загрузка голоса Кумара" else "Кумар слушает")
             .setContentText(
-                if (downloading) "Русский голос Дмитрий · ${percent!!.coerceIn(0, 100)}%"
+                if (downloading) "${LocalPiperTts.selected(this).label} · ${percent!!.coerceIn(0, 100)}%"
                 else if (alwaysListen()) "Скажи «Кумар» и команду" else "Нажми «Говорить» и скажи команду"
             )
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
@@ -1366,7 +1322,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun say(text: String, expectedTaskGeneration: Int? = null) {
         main.post {
-            if (!ttsReady || !running || (expectedTaskGeneration != null && expectedTaskGeneration != taskGeneration)) return@post
+            if (!running || (expectedTaskGeneration != null && expectedTaskGeneration != taskGeneration)) return@post
+            if (!ttsReady) {
+                Bus.log("Офлайн-голос пока недоступен; ответ остаётся в тексте.")
+                if (neuralQueueActive) finishNeuralItem() else afterSpeech()
+                return@post
+            }
             speaking = true
             unmuteBeeps()
             Bubble.setState(Bubble.State.SPEAKING)
@@ -1374,13 +1335,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             try {
                 rec?.cancel()
                 val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, voiceVol()) }
-                tts?.speak(text, TextToSpeech.QUEUE_ADD, params, "u" + System.nanoTime())
+                if (tts?.speak(text, TextToSpeech.QUEUE_ADD, params, "u" + System.nanoTime()) != TextToSpeech.SUCCESS) {
+                    Bus.log("Системный офлайн-голос не принял фразу.")
+                    if (neuralQueueActive) finishNeuralItem() else afterSpeech()
+                    return@post
+                }
                 muteSoft()
                 main.postDelayed({ startBarge() }, 300)
             } catch (e: Exception) {
                 speaking = false
-                Bus.log("Ошибка озвучки: ${e.message}")
-                if (!busy) listen()
+                Bus.log("Ошибка локальной озвучки: ${e.message}")
+                if (neuralQueueActive) finishNeuralItem() else afterSpeech()
             }
         }
     }

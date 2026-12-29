@@ -3,6 +3,8 @@ package com.kumar.jarvis
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import com.k2fsa.sherpa.onnx.GeneratedAudio
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
@@ -18,22 +20,42 @@ import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /**
- * On-device Russian Piper voice. The model is downloaded once into app-private storage;
- * synthesis itself is fully offline. No Kumar server or API token is used for speech.
+ * On-device Russian voices. Only the model archive is downloaded once.
+ * Synthesis and the Kumar signature tone remain on the device.
  */
 object LocalPiperTts {
-    private const val MODEL_URL =
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium.tar.bz2"
-    private const val MODEL_DIR = "vits-piper-ru_RU-dmitri-medium"
+    enum class Profile(val modelName: String, val label: String, val revision: String, val archiveSha: String?) {
+        KUMAR("ru_RU-denis-medium", "Kumar · Signature", KumarVoiceTone.VERSION,
+            "efa4c18e0b5e32b81d1b6df36b9d312831e5d545200e27848ef926a4cd930300"),
+        DMITRI("ru_RU-dmitri-medium", "Дмитрий · классический", "dmitri-v1", null);
+        val directory: String get() = "vits-piper-$modelName"
+        val url: String get() = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$directory.tar.bz2"
+    }
+
+    private const val MAX_DOWNLOAD_BYTES = 110_000_000L
+    private const val MAX_EXTRACT_BYTES = 180_000_000L
+    private const val DOWNLOAD_COOLDOWN_MS = 90_000L
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    @Volatile private var engine: OfflineTts? = null
+    // All native engine lifecycle operations run on the same worker.
+    private var engine: OfflineTts? = null
+    private var engineProfile: Profile? = null
+    private val retryAt = mutableMapOf<Profile, Long>()
 
-    fun prepare(context: Context, onProgress: (Int) -> Unit = {}, callback: (Boolean, String?) -> Unit) {
+    fun selected(context: Context): Profile =
+        if (Brain.prefs(context.applicationContext).getBoolean("signature_voice", true)) Profile.KUMAR else Profile.DMITRI
+
+    fun prepare(
+        context: Context,
+        profile: Profile = selected(context),
+        forceRetry: Boolean = false,
+        onProgress: (Int) -> Unit = {},
+        callback: (Boolean, String?) -> Unit
+    ) {
         val app = context.applicationContext
         executor.execute {
             try {
-                ensureModel(File(app.filesDir, MODEL_DIR)) { percent -> main.post { onProgress(percent) } }
+                ensureModel(app, profile, forceRetry) { percent -> main.post { onProgress(percent) } }
                 main.post { callback(true, null) }
             } catch (e: Exception) {
                 main.post { callback(false, e.message ?: e.javaClass.simpleName) }
@@ -44,151 +66,180 @@ object LocalPiperTts {
     fun synthesize(
         context: Context,
         text: String,
+        profile: Profile = selected(context),
         onProgress: (Int) -> Unit = {},
         callback: (File?, String?) -> Unit
     ) {
         val app = context.applicationContext
         executor.execute {
+            var temp: File? = null
             try {
+                // Model/profile changes never reuse a stale recording.
+                val speech = text.take(900)
                 val cacheDir = File(app.cacheDir, "local-piper").apply { mkdirs() }
-                val key = MessageDigest.getInstance("SHA-256")
-                    .digest(text.toByteArray(Charsets.UTF_8))
-                    .take(12).joinToString("") { "%02x".format(it) }
+                val key = sha256((profile.revision + "\u0000" + speech).toByteArray(Charsets.UTF_8)).take(24)
                 val output = File(cacheDir, "$key.wav")
                 if (output.isFile && output.length() > 1024L) {
                     output.setLastModified(System.currentTimeMillis())
                     main.post { callback(output, null) }
                     return@execute
                 }
-                val modelDir = File(app.filesDir, MODEL_DIR)
-                ensureModel(modelDir) { percent -> main.post { onProgress(percent) } }
-                val tts = engine ?: synchronized(this) {
-                    engine ?: createEngine(modelDir).also { engine = it }
+                ensureModel(app, profile, false) { percent -> main.post { onProgress(percent) } }
+                if (engineProfile != profile || engine == null) {
+                    releaseEngine()
+                    engine = createEngine(File(app.filesDir, profile.directory), profile)
+                    engineProfile = profile
                 }
-                val audio = tts.generate(text.take(900))
-                val temp = File(cacheDir, "$key.tmp.wav")
-                audio.save(temp.absolutePath)
-                if (!temp.renameTo(output)) {
-                    temp.copyTo(output, overwrite = true)
-                    temp.delete()
+                val tts = checkNotNull(engine)
+                val audio = tts.generate(speech, speed = if (profile == Profile.KUMAR) KumarVoiceTone.SYNTH_SPEED else 1f)
+                check(audio.samples.isNotEmpty()) { "Модель не создала аудио" }
+                val processed = if (profile == Profile.KUMAR)
+                    GeneratedAudio(KumarVoiceTone.process(audio.samples, audio.sampleRate), audio.sampleRate) else audio
+                val staging = File(cacheDir, "$key.tmp.wav")
+                temp = staging
+                check(processed.save(staging.absolutePath) && staging.length() > 1024L) { "Не удалось записать локальное аудио" }
+                if (!staging.renameTo(output)) {
+                    staging.copyTo(output, overwrite = true)
+                    staging.delete()
                 }
+                // Cache is private, bounded, and used only to avoid repeat CPU work.
                 cacheDir.listFiles()?.filter { it.name.endsWith(".wav") }
                     ?.sortedByDescending { it.lastModified() }
-                    ?.drop(40)?.forEach { it.delete() }
+                    ?.drop(30)?.forEach { it.delete() }
                 main.post { callback(output, null) }
             } catch (e: Exception) {
                 main.post { callback(null, e.message ?: e.javaClass.simpleName) }
-            }
+            } finally { temp?.delete() }
         }
     }
 
-    fun isModelInstalled(context: Context): Boolean {
-        val dir = File(context.applicationContext.filesDir, MODEL_DIR)
-        return File(dir, "ru_RU-dmitri-medium.onnx").isFile &&
-            File(dir, "tokens.txt").isFile &&
-            File(dir, "espeak-ng-data").isDirectory
-    }
+    fun isModelInstalled(context: Context, profile: Profile = selected(context)): Boolean =
+        installed(File(context.applicationContext.filesDir, profile.directory), profile)
 
-    private fun createEngine(dir: File): OfflineTts {
-        val model = File(dir, "ru_RU-dmitri-medium.onnx")
-        val tokens = File(dir, "tokens.txt")
-        val espeak = File(dir, "espeak-ng-data")
-        check(model.isFile && tokens.isFile && espeak.isDirectory) {
-            "Файлы локального голоса неполные"
-        }
-        val vits = OfflineTtsVitsModelConfig(
-            model = model.absolutePath,
-            tokens = tokens.absolutePath,
-            dataDir = espeak.absolutePath,
-        )
-        return OfflineTts(
-            config = OfflineTtsConfig(
-                model = OfflineTtsModelConfig(
-                    vits = vits,
-                    numThreads = 2,
-                    provider = "cpu",
-                )
+    private fun filesPresent(dir: File, profile: Profile): Boolean =
+        File(dir, "${profile.modelName}.onnx").length() > 1024L &&
+            File(dir, "tokens.txt").length() > 0L && File(dir, "espeak-ng-data").isDirectory
+
+    private fun installed(dir: File, profile: Profile): Boolean =
+        filesPresent(dir, profile) && (profile.archiveSha == null ||
+            runCatching { File(dir, ".verified").readText().trim() == profile.archiveSha }.getOrDefault(false))
+
+    private fun createEngine(dir: File, profile: Profile): OfflineTts {
+        check(installed(dir, profile)) { "Файлы локального голоса неполные" }
+        return OfflineTts(config = OfflineTtsConfig(
+            model = OfflineTtsModelConfig(
+                vits = OfflineTtsVitsModelConfig(
+                    model = File(dir, "${profile.modelName}.onnx").absolutePath,
+                    tokens = File(dir, "tokens.txt").absolutePath,
+                    dataDir = File(dir, "espeak-ng-data").absolutePath,
+                ),
+                numThreads = 2,
+                provider = "cpu",
             )
-        )
+        ))
     }
 
-    private fun ensureModel(dir: File, onProgress: (Int) -> Unit) {
-        val model = File(dir, "ru_RU-dmitri-medium.onnx")
-        val tokens = File(dir, "tokens.txt")
-        val espeak = File(dir, "espeak-ng-data")
-        if (model.isFile && tokens.isFile && espeak.isDirectory) return
-
-        val archive = File(dir.parentFile, "$MODEL_DIR.tar.bz2")
-        dir.parentFile?.mkdirs()
-        val connection = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 60000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Kumar-Jarviss-Android")
-        }
+    private fun ensureModel(context: Context, profile: Profile, force: Boolean, onProgress: (Int) -> Unit) {
+        val dir = File(context.filesDir, profile.directory)
+        if (installed(dir, profile)) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now < (retryAt[profile] ?: 0L)) error("Загрузка голоса временно недоступна; повтор позже")
         try {
-            connection.connect()
-            check(connection.responseCode in 200..299) {
-                "Не удалось скачать голос: HTTP ${connection.responseCode}"
+            download(dir, profile, onProgress)
+            retryAt.remove(profile)
+        } catch (e: Exception) {
+            retryAt[profile] = SystemClock.elapsedRealtime() + DOWNLOAD_COOLDOWN_MS
+            throw e
+        }
+    }
+
+    private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
+        .digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun download(dir: File, profile: Profile, onProgress: (Int) -> Unit) {
+        val archive = File(dir.parentFile, "${profile.directory}.tar.bz2.part")
+        val staging = File(dir.parentFile, "${profile.directory}.extracting")
+        dir.parentFile?.mkdirs()
+        archive.delete()
+        staging.deleteRecursively()
+        try {
+            val connection = (URL(profile.url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 45000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Kumar-Jarviss-Android")
             }
-            val totalBytes = connection.contentLengthLong
-            var downloaded = 0L
-            var lastReported = -1
-            connection.inputStream.use { input ->
-                FileOutputStream(archive).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        downloaded += count
-                        if (totalBytes > 0L) {
-                            val percent = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
-                            if (percent != lastReported) {
-                                lastReported = percent
-                                onProgress(percent)
+            val digest = MessageDigest.getInstance("SHA-256")
+            try {
+                connection.connect()
+                check(connection.responseCode in 200..299 && connection.url.protocol == "https") {
+                    "Не удалось скачать голос: HTTP ${connection.responseCode}"
+                }
+                val totalBytes = connection.contentLengthLong
+                check(totalBytes <= MAX_DOWNLOAD_BYTES) { "Архив голоса слишком большой" }
+                var downloaded = 0L
+                var lastReported = -1
+                connection.inputStream.use { input ->
+                    FileOutputStream(archive).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            downloaded += count
+                            check(downloaded <= MAX_DOWNLOAD_BYTES) { "Архив голоса слишком большой" }
+                            digest.update(buffer, 0, count)
+                            output.write(buffer, 0, count)
+                            if (totalBytes > 0L) {
+                                val percent = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                if (percent != lastReported) {
+                                    onProgress(percent)
+                                    lastReported = percent
+                                }
                             }
                         }
                     }
-                    output.fd.sync()
                 }
-            }
-        } finally {
-            connection.disconnect()
-        }
+                check(downloaded > 0 && (totalBytes <= 0L || downloaded == totalBytes)) { "Архив голоса загружен не полностью" }
+            } finally { connection.disconnect() }
 
-        val staging = File(dir.parentFile, "$MODEL_DIR.extracting")
-        staging.deleteRecursively()
-        staging.mkdirs()
-        try {
-            TarArchiveInputStream(
-                BufferedInputStream(BZip2CompressorInputStream(archive.inputStream()))
-            ).use { tar ->
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            check(profile.archiveSha == null || profile.archiveSha == hash) { "Проверка целостности модели не прошла" }
+            staging.mkdirs()
+            val root = staging.canonicalFile
+            var extracted = 0L
+            var entries = 0
+            TarArchiveInputStream(BufferedInputStream(BZip2CompressorInputStream(archive.inputStream()))).use { tar ->
                 while (true) {
                     val entry = tar.nextTarEntry ?: break
+                    check(++entries <= 4096 && entry.size >= 0 && entry.size <= MAX_EXTRACT_BYTES - extracted) { "Архив модели превышает лимит" }
+                    check(entry.isDirectory || (entry.isFile && !entry.isSymbolicLink && !entry.isLink)) { "Недопустимый элемент архива модели" }
                     val target = File(staging, entry.name)
-                    val root = staging.canonicalFile
-                    check(target.canonicalFile.path == root.path ||
-                        target.canonicalFile.path.startsWith(root.path + File.separator)) {
-                        "Некорректный путь в архиве модели"
-                    }
+                    val canonical = target.canonicalFile
+                    check(canonical.path == root.path || canonical.path.startsWith(root.path + File.separator)) { "Некорректный путь в архиве модели" }
                     if (entry.isDirectory) target.mkdirs()
                     else {
                         target.parentFile?.mkdirs()
-                        FileOutputStream(target).use { tar.copyTo(it, 64 * 1024) }
+                        FileOutputStream(target).use { out ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val count = tar.read(buffer)
+                                if (count < 0) break
+                                extracted += count
+                                check(extracted <= MAX_EXTRACT_BYTES) { "Архив модели превышает лимит" }
+                                out.write(buffer, 0, count)
+                            }
+                        }
                     }
                 }
             }
-            val extractedRoot = File(staging, MODEL_DIR).takeIf { it.isDirectory } ?: staging
-            check(File(extractedRoot, "ru_RU-dmitri-medium.onnx").isFile &&
-                File(extractedRoot, "tokens.txt").isFile &&
-                File(extractedRoot, "espeak-ng-data").isDirectory) {
-                "Архив русского голоса повреждён или имеет неизвестную структуру"
-            }
-            dir.deleteRecursively()
+            val extractedRoot = File(staging, profile.directory).takeIf { it.isDirectory } ?: staging
+            check(filesPresent(extractedRoot, profile)) { "Архив русского голоса повреждён или имеет неизвестную структуру" }
+            profile.archiveSha?.let { File(extractedRoot, ".verified").writeText(it) }
+            if (dir.exists()) dir.deleteRecursively()
             if (!extractedRoot.renameTo(dir)) {
-                extractedRoot.copyRecursively(dir, overwrite = true)
+                check(extractedRoot.copyRecursively(dir, overwrite = true)) { "Не удалось сохранить модель" }
             }
+            check(installed(dir, profile)) { "Модель голоса не установлена" }
             onProgress(100)
         } finally {
             staging.deleteRecursively()
@@ -196,10 +247,13 @@ object LocalPiperTts {
         }
     }
 
+    private fun releaseEngine() {
+        try { engine?.release() } catch (_: Exception) { }
+        engine = null
+        engineProfile = null
+    }
+
     fun shutdown() {
-        synchronized(this) {
-            try { engine?.release() } catch (_: Exception) { }
-            engine = null
-        }
+        executor.execute { releaseEngine() }
     }
 }
