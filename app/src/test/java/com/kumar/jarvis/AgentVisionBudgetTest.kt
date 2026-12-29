@@ -17,7 +17,9 @@ class AgentVisionBudgetTest {
     }
     @Test fun denseSemanticScreenDoesNotNeedExtraFrames() {
         val b=AgentVisionBudget()
-        assertTrue(b.shouldCapture(true,"first",false,false))
         assertFalse(b.shouldCapture(true,"@ui:0000000000000001 @ui:0000000000000002 @ui:0000000000000003",false,false))
+        assertTrue(b.shouldCapture(true,"first",false,false))
+        b.disableForTask()
+        assertFalse(b.shouldCapture(true,"new screen",true,true))
     }
 }

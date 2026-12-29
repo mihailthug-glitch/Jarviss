@@ -376,10 +376,15 @@ object Actions {
         val t = if (text.isNullOrBlank()) "" else text
         return when (p) {
             "com.whatsapp" -> if (number.isNotBlank()) Uri.parse("https://wa.me/$number" + if (t.isNotEmpty()) "?text=${Uri.encode(t)}" else "") else null
-            "org.telegram.messenger" -> when {
-                user.isNotBlank() -> Uri.parse("tg://resolve?domain=${Uri.encode(user)}")
-                number.isNotBlank() -> Uri.parse("tg://resolve?phone=$number")
-                else -> null
+            "org.telegram.messenger" -> {
+                // Telegram supports prefilled UTF-8 drafts on both resolve links.
+                val base = when {
+                    user.isNotBlank() -> "tg://resolve?domain=${Uri.encode(user)}"
+                    number.isNotBlank() -> "tg://resolve?phone=$number"
+                    else -> return null
+                }
+                val draft = if (t.startsWith("@")) " $t" else t
+                Uri.parse(base + if (draft.isNotEmpty()) "&text=${Uri.encode(draft)}" else "")
             }
             else -> if (number.isNotBlank()) Uri.parse("viber://chat?number=${Uri.encode("+$number")}") else null
         }
@@ -410,8 +415,8 @@ object Actions {
             ?: return "не нашёл номер или username контакта «$contact»: проверь контакт и разрешения"
         return try {
             launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(p))
-            if (p == "com.whatsapp") "сообщение подготовлено в $app для $contact. Проверь и нажми отправить."
-            else "чат открыт в $app. Проверь текст и отправь сообщение вручную."
+            if (p == "com.whatsapp" || p == "org.telegram.messenger") "запрошено открытие чата с черновиком в $app. Проверь получателя и текст, отправь вручную."
+            else "запрошено открытие чата в $app. Черновик через ссылку недоступен."
         } catch (_: Exception) {
             "не смог открыть $app: приложение не установлено или не поддерживает ссылку"
         }
@@ -452,7 +457,16 @@ object Actions {
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?",
                 arrayOf("%$q%"), null
             ) ?: continue
-            c.use { if (it.moveToFirst()) return it.getString(0) }
+            c.use {
+                val numbers = linkedMapOf<String, String>()
+                while (it.moveToNext()) {
+                    val raw = it.getString(0) ?: continue
+                    val normalized = e164(ctx, raw)
+                    if (normalized.isNotBlank()) numbers[normalized] = raw
+                    if (numbers.size > 1) return null
+                }
+                if (numbers.size == 1) return numbers.values.first()
+            }
         }
         return null
     }

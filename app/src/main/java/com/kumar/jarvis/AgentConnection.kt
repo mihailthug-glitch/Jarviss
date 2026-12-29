@@ -18,7 +18,7 @@ object AgentConnection {
         val code = result.optString("error_code")
         if (code in setOf("auth", "rate_limit", "request", "redirect")) return false
         return result.optBoolean("stream_error") ||
-            (imageSent && failed(result))
+            (imageSent && failed(result)) || (failed(result) && code in setOf("model_unavailable", "server", "invalid_decision"))
     }
 
     fun message(result: JSONObject, acted: Boolean): String {
