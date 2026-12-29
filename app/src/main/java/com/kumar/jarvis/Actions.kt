@@ -209,7 +209,8 @@ object Actions {
                 "click" -> needA11y { it.click(a.optString("text")) }
                 "long_press" -> needA11y { it.longPress(a.optString("text")) }
                 "swipe" -> needA11y { it.swipe(a.optString("dir")) }
-                "type" -> needA11y { it.typeText(a.optString("text")) }
+                "type" -> KumarAccessibility.instance?.typeTextResult(a.optString("text"))
+                    ?: "сначала включи специальные возможности для Кумара в настройках Android"
                 "enter" -> needA11y { it.enter() }
                 "scroll" -> needA11y { it.scroll(a.optString("dir") != "up") }
                 "back" -> needA11y { it.global(AccessibilityService.GLOBAL_ACTION_BACK) }

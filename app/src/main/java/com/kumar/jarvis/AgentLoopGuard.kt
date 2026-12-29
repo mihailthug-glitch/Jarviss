@@ -35,6 +35,23 @@ internal object AgentLoopGuard {
         recoveryRequested || (modelRequested && actionCount > 0 && successfulCount == actionCount)
     )
 
+    /** Safe field state for planning. No editable value is accepted as input. */
+    fun fieldState(focused: Boolean, hasValue: Boolean): String =
+        "[поле ввода, текст скрыт; " + (if (focused) "В ФОКУСЕ" else "без фокуса") +
+            "; " + (if (hasValue) "заполнено" else "пустое") + "]"
+
+    /** A bounded replan, not a second execution, when the model repeats itself. */
+    fun duplicateRecoveryHint(type: String, snapshot: String, alreadySubmitted: Boolean): String {
+        val focused = snapshot.lineSequence().any { it.contains("[поле ввода, текст скрыт; В ФОКУСЕ;") }
+        val empty = snapshot.lineSequence().any { it.contains("[поле ввода, текст скрыт; В ФОКУСЕ; пустое]") }
+        val guidance = when {
+            focused && empty && !alreadySubmitted -> "Поле ввода уже в фокусе и пустое: если цель требует его заполнить, следующий шаг type с нужным текстом из цели, не нажимай поиск снова."
+            focused && alreadySubmitted -> "Ввод уже принят: не вводи снова, оцени результаты на свежем экране. Если результата ещё нет, подожди один раз."
+            else -> "Не повторяй тот же шаг; выбери другое видимое действие или честно объясни, что мешает."
+        }
+        return "Повтор $type на том же состоянии отклонён, действие НЕ выполнялось. $guidance "
+    }
+
     /** Describe only whether the sanitized accessibility snapshot changed, never its contents. */
     fun screenObservation(before: String?, after: String?): String = when {
         before.isNullOrBlank() || after.isNullOrBlank() -> "проверка экрана недоступна"

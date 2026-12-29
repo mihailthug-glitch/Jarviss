@@ -1169,6 +1169,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 val vision = AgentVisionBudget()
                 val visualRequest = Regex("экран|вижу|видно|картин|изображ|визуал|screen|look", RegexOption.IGNORE_CASE).containsMatchIn(goal)
                 var textRetryUsed = false
+                var duplicateRecoveryUsed = false
+                var lastTypeAccepted = false
                 for (step in 0 until 10) {
                     if (!active()) break
                     Bus.log("AI Agent: Анализ · шаг ${step + 1}")
@@ -1256,7 +1258,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         continue
                     }
                     if (!attempted.add(AgentLoopGuard.attemptKey(action, before))) {
-                        reply("Повторяющийся шаг без нового состояния. Остановился, чтобы не зациклиться.")
+                        // Do not execute a duplicate. Give the model one
+                        // bounded recovery turn with fresh focus/input state.
+                        if (!duplicateRecoveryUsed && before.isNotBlank()) {
+                            duplicateRecoveryUsed = true
+                            screen = before
+                            history = (history + AgentLoopGuard.duplicateRecoveryHint(type, before, lastTypeAccepted)).takeLast(1500)
+                            Bus.log("AI Agent: повтор заблокирован · перепланирую без исполнения")
+                            continue
+                        }
+                        reply("Повторяющийся шаг без нового состояния. Не нашёл другой безопасный путь, остановился.")
                         complete = true
                         break
                     }
@@ -1267,17 +1278,30 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     var after = before
                     if (AgentLoopGuard.needsFreshScreen(type)) {
                         // Allow the UI to settle without screenshots, polling only while the task is active.
-                        val settleUntil = SystemClock.elapsedRealtime() + 1800L
+                        val started = SystemClock.elapsedRealtime()
+                        val settleUntil = started + (if (type == "type") 3000L else 2200L)
+                        val minimum = if (type == "type") 900L else 450L
+                        var previous = before
+                        var stableReadings = 0
                         do {
                             Thread.sleep(250)
                             if (!active()) break
                             after = snapshot()
-                            if (after.isNotBlank() && after != before) break
+                            stableReadings = if (after.isNotBlank() && after == previous) stableReadings + 1 else 0
+                            previous = after
+                            if (after.isNotBlank() && after != before && stableReadings >= 1 &&
+                                SystemClock.elapsedRealtime() - started >= minimum) break
                         } while (SystemClock.elapsedRealtime() < settleUntil)
                     }
                     if (!active()) break
                     val observation = AgentLoopGuard.screenObservation(before, after)
-                    history = (history + "Шаг ${step + 1} $type: ${result.take(180)}; $observation. Контрольная точка модели (не подтверждение): ${phrase.take(250)}. ").takeLast(1500)
+                    if (type == "type") lastTypeAccepted = !AgentLoopGuard.isActionFailure(result)
+                    else if (before != after && after.contains("[поле ввода, текст скрыт; В ФОКУСЕ; пустое]")) lastTypeAccepted = false
+                    // Navigation target is a visible label/ref, never a draft value.
+                    val target = if (type in setOf("click", "long_press")) " цель ${action.optString("text").take(100)}" else ""
+                    val inputHint = if (type == "click" && after.contains("[поле ввода, текст скрыт; В ФОКУСЕ; пустое]"))
+                        " Поле ввода открыто и в фокусе; если цель требует заполнения, используй type, не повторяй click." else ""
+                    history = (history + "Шаг ${step + 1} $type$target: ${result.take(180)}; $observation.$inputHint Контрольная точка модели (не подтверждение): ${phrase.take(160)}. ").takeLast(1500)
                     Bus.log("→ $type: $result ($observation)")
                     screen = after
                     if (AgentLoopGuard.isActionFailure(result)) {
