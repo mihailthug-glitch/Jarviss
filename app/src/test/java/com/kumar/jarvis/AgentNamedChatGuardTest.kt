@@ -54,6 +54,11 @@ class AgentNamedChatGuardTest {
         assertEquals(third,AgentVisibleTarget.rebind(second,results,results.replace(second,third)))
         val opened="Приложение: org.telegram.messenger\n$third [текст] Мистер Макс\n$first [поле ввода, текст скрыт; без фокуса; пустое] Сообщение"
         assertTrue(guard.screenConfirmsChat(opened))
+        assertTrue(guard.shouldFinish(opened))
+        assertFalse(guard.shouldFinish(results))
+        val draft = requireNotNull(AgentNamedChatGuard.fromGoal("Открой чат с Мистером Максом и напиши привет"))
+        assertTrue(draft.screenConfirmsChat(opened))
+        assertFalse(draft.shouldFinish(opened))
         session.finish(next.id)
         assertEquals(next.command,session.begin(scope,"Ещё раз")?.command)
     }

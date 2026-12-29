@@ -1154,6 +1154,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 var lastTypeAccepted = false
                 for (step in 0 until 10) {
                     if (!active()) break
+                    if (namedChat != null && namedChat.shouldFinish(screen)) {
+                        val fresh = snapshot()
+                        if (namedChat.shouldFinish(fresh) && active()) {
+                            Bus.log("AI Agent: Проверка · чат открыт, повторное нажатие не требуется")
+                            reply("Нужный чат открыт.")
+                            complete = true
+                            break
+                        }
+                        screen = fresh
+                    }
                     Bus.log("AI Agent: Анализ · шаг ${step + 1}")
                     val prefs = Brain.prefs(this)
                     val enabled = prefs.getBoolean("share_screen_context", false) && prefs.getBoolean("share_screen_vision", false)

@@ -4,7 +4,7 @@ package com.kumar.jarvis
  * explicit name for a chat, a stale search or another visible person cannot
  * silently replace that name. Ordinal, descriptive and arbitrary goals still
  * go through the general planner. */
-internal class AgentNamedChatGuard private constructor(private val target: List<String>) {
+internal class AgentNamedChatGuard private constructor(private val target: List<String>, private val openOnly: Boolean) {
     companion object {
         private val named = Regex("""(?:чат|диалог|переписку)\s+(?:с|со)\s+([^\n,;!?]+?)(?=\s+и\s+(?:напиши|отправь|позвони|набери|открой|покажи)|\s+(?:затем|потом)|[.!?]|$)""", RegexOption.IGNORE_CASE)
         private val short = Regex("""^([^\n,;!?]+?)\s+открой[.!?]?$""", RegexOption.IGNORE_CASE)
@@ -24,7 +24,9 @@ internal class AgentNamedChatGuard private constructor(private val target: List<
                 ?: return null
             if (descriptive.containsMatchIn(label) || app.containsMatchIn(label) || label.length !in 2..80) return null
             val words = tokens(label)
-            return if (words.isEmpty() || words.size > 5) null else AgentNamedChatGuard(words)
+            val openOnly = Regex("открой|открыть|зайди|зайти|перейди|перейти", RegexOption.IGNORE_CASE).containsMatchIn(goal) &&
+                !Regex("напиш|отправ|позвон|набери|вызов|покаж|прочит|найди сообщ|прокрут|затем|потом|и (?:нажми|сделай|введи|поставь)", RegexOption.IGNORE_CASE).containsMatchIn(goal)
+            return if (words.isEmpty() || words.size > 5) null else AgentNamedChatGuard(words, openOnly)
         }
         fun isSearchScreen(screen: String): Boolean = screen.lineSequence().any {
             it.contains("[поле ввода, текст скрыт;") && search.containsMatchIn(it.substringAfter(']'))
@@ -59,14 +61,23 @@ internal class AgentNamedChatGuard private constructor(private val target: List<
     /** Search results alone never prove that a conversation was opened. */
     fun screenConfirmsChat(screen: String): Boolean {
         if (isSearchScreen(screen)) return false
-        val labels = AgentVisibleTarget.candidates(screen).filterNot { it.label.isBlank() }
-        val hasHeader = labels.take(8).any { acceptsResult(it.label) }
+        val fields = screen.lineSequence().filter { it.contains("[поле ввода, текст скрыт;") }
+            .map { it.substringBefore(' ') }.toSet()
+        val labels = AgentVisibleTarget.candidates(screen).filterNot { it.label.isBlank() || it.ref in fields }
+        // A toolbar title belongs near the top of the semantic tree. Do not
+        // mistake matching text deep inside the message list for the header.
+        val hasHeader = labels.take(4).any { acceptsResult(it.label) }
         val messageField = screen.lineSequence().any {
             it.contains("[поле ввода, текст скрыт;") &&
                 Regex("сообщение|message|wiadomość", RegexOption.IGNORE_CASE).containsMatchIn(it.substringAfter(']'))
         }
         return hasHeader && messageField
     }
+
+    /** This is a verified terminal condition, not a local execution path:
+     * do not ask a stochastic provider to click a chat that is already open.
+     * Complex goals (draft, call, further UI actions) must still be planned. */
+    fun shouldFinish(screen: String): Boolean = openOnly && screenConfirmsChat(screen)
 
     fun isNavigation(label: String): Boolean = tokens(label).joinToString(" ") in nav ||
         label.contains("[поле ввода, текст скрыт;")
