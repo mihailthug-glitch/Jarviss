@@ -49,6 +49,15 @@ internal object VoiceCommandText {
 
     fun isStopCommand(hypothesis: String): Boolean = stopPattern.matches(hypothesis.trim())
 
+    /** Only unambiguous, complete offline requests may bypass the agent planner. */
+    fun useLocalFastPath(command: String): Boolean {
+        val normalized = command.trim().lowercase().replace('ё', 'е').trimEnd('.', '!', '?')
+        return normalized in setOf("который час", "сколько времени", "скажи время",
+            "включи фонарик", "выключи фонарик", "пауза", "громче", "тише",
+            "следующий трек", "предыдущий трек", "продолжи музыку", "останови музыку",
+            "что ты обо мне знаешь", "покажи память")
+    }
+
     private const val VERBS = "открой|открыть|включи|включить|запусти|запустить|поставь|поставить|найди|поищи|загугли|погугли|" +
         "позвони|набери|вызови|выключи|выключить|прокрути|листай|пролистай|увеличь|прибавь|убавь|уменьши|сделай|нажми|" +
         "вруби|воспроизведи|покажи|зайди|перейди|вернись|закрой|пауза|дальше|громче|тише|домой|назад|играй|продолжи"

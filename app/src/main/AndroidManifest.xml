@@ -61,7 +61,7 @@
         <service
             android:name=".JarvisService"
             android:exported="false"
-            android:foregroundServiceType="microphone"/>
+            android:foregroundServiceType="microphone|shortService"/>
         <service
             android:name=".KumarCallService"
             android:exported="false"

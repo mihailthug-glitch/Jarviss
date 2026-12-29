@@ -19,7 +19,7 @@ import org.json.JSONObject
 
 object Actions {
     private val aliases = mapOf(
-        "ютуб" to "youtube", "телега" to "telegram", "телеграм" to "telegram",
+        "ютуб" to "youtube", "телега" to "telegram", "телеграм" to "telegram", "телеграмм" to "telegram",
         "гугл" to "google", "хром" to "chrome", "камера" to "camera",
         "настройки" to "настройки", "ватсап" to "whatsapp", "вотсап" to "whatsapp",
         "инстаграм" to "instagram", "тикток" to "tiktok", "карты" to "maps",
@@ -144,15 +144,15 @@ object Actions {
         }
     }
 
-    fun run(ctx: Context, a: JSONObject): String {
+    fun run(ctx: Context, a: JSONObject, showOverlay: Boolean = true): String {
         val type = a.optString("type")
         if (!isValidAction(a)) {
             Bus.log("Отклонено небезопасное или некорректное действие: $type")
             return "действие отклонено: некорректные параметры или неизвестная команда"
         }
-        AssistantCard.action(ctx, describe(a))
+        if (showOverlay) AssistantCard.action(ctx, describe(a))
         val result = runInternal(ctx, a, type)
-        AssistantCard.action(ctx, describe(a) + " — " + result)
+        if (showOverlay) AssistantCard.action(ctx, describe(a) + " — " + result)
         return result
     }
 
@@ -303,9 +303,10 @@ object Actions {
         val pm = ctx.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(launcher, PackageManager.MATCH_ALL)
-        return apps.firstOrNull { normalize(it.loadLabel(pm).toString()) == wanted }
-            ?: apps.firstOrNull { val label = normalize(it.loadLabel(pm).toString()); label.length >= 3 && (label.contains(wanted) || wanted.contains(label)) }
-            ?: apps.firstOrNull { normalize(it.activityInfo.packageName).contains(wanted.replace(" ", "")) }
+        val distinct = apps.distinctBy { it.activityInfo.packageName }
+        val exact = distinct.filter { normalize(it.loadLabel(pm).toString()) == wanted || normalize(it.activityInfo.packageName) == wanted }
+        if (exact.isNotEmpty()) return exact.singleOrNull()
+        return distinct.filter { val label = normalize(it.loadLabel(pm).toString()); wanted.length >= 3 && label.contains(wanted) }.singleOrNull()
     }
 
     private fun openApp(ctx: Context, nameRaw: String): String {
@@ -358,7 +359,7 @@ object Actions {
         if (d.startsWith("+")) return d.filter { it.isDigit() }
         val iso = try {
             val tm = ctx.getSystemService(android.telephony.TelephonyManager::class.java)
-            (tm.simCountryIso.takeIf { it.isNotBlank() } ?: tm.networkCountryIso).uppercase()
+            (tm?.simCountryIso?.takeIf { it.isNotBlank() } ?: tm?.networkCountryIso.orEmpty()).uppercase()
         } catch (_: Exception) { "" }.ifBlank { java.util.Locale.getDefault().country }
         val f = try { android.telephony.PhoneNumberUtils.formatNumberToE164(d, iso) } catch (_: Exception) { null }
         return (f ?: d).filter { it.isDigit() }

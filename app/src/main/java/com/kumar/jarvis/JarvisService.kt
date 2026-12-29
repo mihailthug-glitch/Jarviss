@@ -54,7 +54,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newFixedThreadPool(2)
+    private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var screenInteractive = true
     private var screenReceiverRegistered = false
     private val screenStateReceiver = object : BroadcastReceiver() {
@@ -71,6 +71,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     @Volatile private var wakeEngineFailed = false
     private var wakeRetryPending = false
     private var wakeRetryCount = 0
+    private var textOnlySession = false
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speaking = false
@@ -473,7 +474,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
         listening = false
         endSession(300L)
-        if (wakeWordAvailable()) main.postDelayed({ listen() }, 350L)
+        if (textOnlySession) stopSelf() else if (wakeWordAvailable()) main.postDelayed({ listen() }, 350L)
     }
 
     private fun alwaysListen() = Brain.prefs(this).getBoolean("always_listen", false)
@@ -579,6 +580,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     /** In wake-word mode the lightweight local detector, not SpeechRecognizer, owns the mic while idle. */
     private fun pauseVoiceForScreenOff() {
         screenInteractive = false
+        if (busy) { cancelAll(); Bus.log("AI Agent: Остановлено") }
         main.removeCallbacks(retryListening)
         retryPending = false
         main.removeCallbacks(silenceCheck)
@@ -662,7 +664,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         } catch (_: Exception) {
             Bus.log("Не удалось включить энергосбережение экрана.")
         }
-        tts = TextToSpeech(this, this)
     }
 
     override fun onInit(status: Int) {
@@ -742,12 +743,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
         if (intent?.action == ACTION_CANCEL) {
             cancelAll()
-            return START_STICKY
+            Bus.log("AI Agent: Остановлено")
+            return if (alwaysListen() && !textOnlySession) START_STICKY else START_NOT_STICKY
         }
         if (intent?.action == ACTION_COMMAND) {
             val typed = intent.getStringExtra(EXTRA_TEXT).orEmpty().trim().take(500)
-            if (!running && !startKumar()) return START_NOT_STICKY
-            if (typed.isBlank()) return START_STICKY
+            if (typed.isBlank()) { if (!running) stopSelf(); return START_NOT_STICKY }
+            if (!running && !startKumar(textOnly = true)) return START_NOT_STICKY
             // Drop a recognition session in progress so it cannot replace the typed command.
             main.removeCallbacks(retryListening)
             retryPending = false
@@ -758,14 +760,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             rec?.let { old -> rec = null; try { old.cancel(); old.destroy() } catch (_: Exception) { } }
             listening = false
             Bus.log("Команда: $typed")
-            AssistantCard.user(this, typed)
-            AssistantCard.thinking(this)
-            Bubble.setState(Bubble.State.THINKING)
+            AssistantCard.dismiss()
             process(typed, typed = true)
-            return if (alwaysListen()) START_STICKY else START_NOT_STICKY
+            return if (alwaysListen() && !textOnlySession) START_STICKY else START_NOT_STICKY
         }
         if (intent?.action == ACTION_LISTEN) {
-            if (!running && !startKumar()) return START_NOT_STICKY
+            if ((!running || textOnlySession) && !startKumar()) return START_NOT_STICKY
             wakeCommandPending = true
             awaiting = true
             retriedOnce = false
@@ -782,14 +782,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     /** Запускает сервис в фореграунде. false — нет доступа к микрофону. */
-    private fun startKumar(): Boolean {
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+    private fun startKumar(textOnly: Boolean = false): Boolean {
+        if (!textOnly && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Bus.log("Нет разрешения на микрофон. Открой Jarviss и выдай доступ.")
             stopSelf()
             return false
         }
-        startInForeground()
+        textOnlySession = textOnly
+        startInForeground(textOnly)
         running = true
+        if (textOnly) return true
+        if (tts == null) tts = TextToSpeech(this, this)
         wakeEngineFailed = false
         wakeCommandPending = false
         if (alwaysListen()) {
@@ -822,7 +825,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private fun updateVoiceDownloadNotification(percent: Int?) {
         if (!running) return
-        val nm = getSystemService(NotificationManager::class.java)
+        val nm = getSystemService(NotificationManager::class.java) ?: return
         val stop = PendingIntent.getService(
             this, 0, Intent(this, JarvisService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE
@@ -846,8 +849,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         nm.notify(1, builder.build())
     }
 
-    private fun startInForeground() {
-        val nm = getSystemService(NotificationManager::class.java)
+    private fun startInForeground(textOnly: Boolean = false) {
+        val nm = getSystemService(NotificationManager::class.java) ?: throw IllegalStateException("Нет службы уведомлений")
         nm.createNotificationChannel(NotificationChannel("kumar", "Кумар", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(
             this, 0, Intent(this, JarvisService::class.java).setAction(ACTION_STOP),
@@ -858,14 +861,18 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             PendingIntent.FLAG_IMMUTABLE
         )
         val n = Notification.Builder(this, "kumar")
-            .setContentTitle("Кумар слушает")
-            .setContentText(if (alwaysListen()) "Скажи «Кумар» и команду" else "Нажми «Говорить» и скажи команду")
+            .setContentTitle(if (textOnly) "Kumar AI · Агент" else "Кумар слушает")
+            .setContentText(if (textOnly) "Выполняю команду на телефоне" else if (alwaysListen()) "Скажи «Кумар» и команду" else "Нажми «Говорить» и скажи команду")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .addAction(Notification.Action.Builder(android.R.drawable.ic_btn_speak_now, "Говорить", listenNow).build())
             .addAction(Notification.Action.Builder(android.R.drawable.ic_media_pause, "Стоп", stop).build())
             .setOngoing(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 30) {
+        if (textOnly && Build.VERSION.SDK_INT >= 34) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE)
+        } else if (textOnly && Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, 0)
+        } else if (Build.VERSION.SDK_INT >= 30) {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
             startForeground(1, n)
@@ -1098,196 +1105,165 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         process(command)
     }
 
-    /** [typed] commands never reopen the microphone for a follow-up. */
+    /** One goal, one worker: observe, decide, act once, observe again. */
     private fun process(fullCommand: String, typed: Boolean = false) {
-        // A newly accepted command supersedes both the previous model request and its audio.
         val generation = ++taskGeneration
         stopSpeechOutput()
         busy = true
+        val deadline = SystemClock.elapsedRealtime() + 90_000L
+        val owner = Auth.username(this)
         worker.execute {
-            var history = ""
+            fun sameOwner() = owner == Auth.username(this)
+            fun active() = generation == taskGeneration && running && screenInteractive &&
+                sameOwner() && getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != true &&
+                SystemClock.elapsedRealtime() < deadline
+            fun reply(text: String) {
+                if (generation != taskGeneration || !sameOwner() || text.isBlank()) return
+                Bus.log("Кумар: $text")
+                if (!typed) {
+                    AssistantCard.answer(this, text)
+                    sayNeural(text, generation)
+                }
+            }
+            fun snapshot(): String =
+                if (Brain.prefs(this).getBoolean("share_screen_context", false))
+                    KumarAccessibility.instance?.dump().orEmpty() else ""
             var asked = false
-            var stopAgentLoop = false
-            var recoveryAttempts = 0
-            var stoppedByUser = false
-            val executedActionKeys = HashSet<String>()
+            var complete = false
             try {
-                // «Включи Ютуб и включи там музыку» — это две команды: выполняем по очереди.
-                val parts = VoiceCommandText.splitCommands(fullCommand)
-                if (parts.size > 1) Bus.log("Составная команда: ${parts.joinToString(" → ")}")
-                parts@ for ((partIndex, command) in parts.withIndex()) {
-                if (generation != taskGeneration) return@execute
-                if (partIndex > 0) Thread.sleep(1800) // даём предыдущему приложению открыться
-                val local = try { LocalCommands.tryHandle(this, command) }
-                catch (e: Exception) { Bus.log("Локальная команда: ${e.message}"); null }
-                if (generation != taskGeneration) return@execute
-                if (local != null) {
-                    if (local.isNotBlank()) {
-                        Bus.log("Кумар: $local")
-                        say(local, generation)
-                        if (local.trim().endsWith("?")) asked = true
-                    } else if (VoiceCommandText.isStopCommand(command)) stoppedByUser = true
-                    val shown = if (local.isNotBlank()) local else LocalCommands.lastResult
-                    if (shown.isNotBlank()) AssistantCard.answer(this, shown)
-                    history += "$command: ${LocalCommands.lastResult.ifBlank { "выполнено" }}; "
-                    continue@parts
+                if (!active()) return@execute
+                if (VoiceCommandText.isStopCommand(fullCommand)) {
+                    reply("Остановился.")
+                    complete = true
+                    return@execute
                 }
+                // Never split a multi-step goal into independent commands that lose intent.
+                if (!typed && VoiceCommandText.useLocalFastPath(fullCommand)) {
+                    val local = LocalCommands.tryHandle(this, fullCommand)
+                    if (local != null) {
+                        reply(local.ifBlank { LocalCommands.lastResult })
+                        asked = local.trim().endsWith("?")
+                        complete = true
+                        return@execute
+                    }
+                }
+                // Remove the assistant overlay before observing third-party interfaces.
+                main.post { AssistantCard.dismiss() }
+                Thread.sleep(220)
+                var screen = snapshot()
+                var history = ""
+                var failures = 0
+                var acted = false
+                val attempted = HashSet<String>()
+                val memory = Memory.context(this, fullCommand)
                 for (step in 0 until 10) {
-                    if (generation != taskGeneration) break
-                    val shareScreen = Brain.prefs(this).getBoolean("share_screen_context", false)
-                    val screen = if (shareScreen) {
-                        KumarAccessibility.instance?.dump().orEmpty().take(1800)
-                    } else ""
-                    val screenImage = if (shareScreen) KumarAccessibility.instance?.captureScreenshotJpeg() else null
-                    val t0 = SystemClock.elapsedRealtime()
-                    val streamedText = StringBuilder()
-                    val speechBuffer = StringBuilder()
-                    val response = try {
-                        Brain.askStreaming(
-                            this, command, screen, step, history, Memory.context(this, command),
-                            screenImage = screenImage,
-                            isActive = { generation == taskGeneration },
-                            onDelta = { piece ->
-                                if (generation == taskGeneration) {
-                                    streamedText.append(piece)
-                                    speechBuffer.append(piece)
-                                    while (true) {
-                                        val current = speechBuffer.toString()
-                                        val boundary = Regex("[.!?][\"»)]*\\s*|\\n").find(current)
-                                        val cut: Int = if (boundary != null) boundary.range.last + 1
-                                            else if (speechBuffer.length >= 120) (current.lastIndexOf(' ', 119).takeIf { it > 40 } ?: -1)
-                                            else -1
-                                        if (cut <= 0) break
-                                        val ready = speechBuffer.substring(0, cut).trim()
-                                        speechBuffer.delete(0, cut)
-                                        if (ready.isNotBlank()) sayNeural(ready, generation)
-                                    }
-                                }
-                            }
-                        ) ?: Brain.ask(this, command, screen, step, history, Memory.context(this, command), screenImage = screenImage)
-                    } catch (e: Exception) {
-                        if (generation == taskGeneration) {
-                            Bus.log("Сервер недоступен: ${e.message}")
-                            aiFallback(command, generation)
-                        }
-                        return@execute
+                    if (!active()) break
+                    Bus.log("AI Agent: Анализ · шаг ${step + 1}")
+                    val response = Brain.askStreaming(
+                        this, fullCommand, screen, step, history, memory,
+                        isActive = { active() }, onDelta = {}
+                    ) ?: Brain.ask(this, fullCommand, screen, step, history, memory)
+                    if (!active()) break
+                    if (response.optBoolean("ai_failed") || response.optBoolean("stream_error")) {
+                        reply("Связь с ИИ прервана. Не могу подтвердить выполнение задачи.")
+                        complete = true
+                        break
                     }
-                    if (generation != taskGeneration) return@execute
-                    Bus.log("⏱ сервер ответил за ${SystemClock.elapsedRealtime() - t0} мс")
-                    if (response.optBoolean("ai_failed", false)) {
-                        aiFallback(command, generation)
-                        return@execute
-                    }
+                    val plan = response.optJSONArray("actions")
+                    val count = plan?.length() ?: 0
                     val phrase = response.optString("say")
-                    if (streamedText.isNotEmpty()) {
-                        val remaining = speechBuffer.toString().trim()
-                        if (remaining.isNotBlank()) sayNeural(remaining, generation)
-                        if (phrase.startsWith(streamedText.toString()) && phrase.length > streamedText.length) {
-                            sayNeural(phrase.substring(streamedText.length).trim(), generation)
-                        }
-                    }
-                    var overlayText = phrase
-                    response.optJSONArray("remember")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            if (generation != taskGeneration) return@execute
-                            when (val item = arr.opt(i)) {
-                                is org.json.JSONObject -> when (item.optString("type")) {
-                                    "fact" -> Memory.addFact(this, item.optString("text"))
-                                    "project" -> Memory.addProject(this, item.optString("name"), item.optString("summary"), item.optString("status", "active"))
-                                    "episode" -> Memory.addEpisode(this, item.optString("title"), item.optString("detail"))
-                                    "knowledge" -> Memory.addKnowledge(this, item.optString("topic"), item.optString("content"))
-                                    "task" -> Memory.recordTask(this, item.optString("task"), item.optString("status"), item.optString("result"))
-                                }
-                                is String -> Memory.addFact(this, item)
-                            }
-                        }
-                    }
-                    if (phrase.isNotBlank()) Memory.addTurn(this, command, phrase)
-                    val noActions = (response.optJSONArray("actions")?.length() ?: 0) == 0
-                    if (convoOn() && noActions && phrase.isNotBlank() && !response.optBoolean("continue", false)) asked = true
-                    if (phrase.trim().endsWith("?")) asked = true
-                    if (phrase.isNotBlank()) {
-                        Bus.log("Кумар: $phrase")
-                        if (streamedText.isEmpty()) sayNeural(phrase, generation)
-                        AssistantCard.answer(this, phrase)
-                    }
-                    val actions = response.optJSONArray("actions")
-                    val requestedActionCount = actions?.length() ?: 0
-                    var successfulActionCount = 0
-                    var recoveryRequested = false
-                    if (actions != null) {
-                        if (requestedActionCount > 8) {
-                            Bus.log("⛔ Agent Loop остановлен: модель вернула больше 8 действий за один шаг.")
-                            stopAgentLoop = true
-                        } else {
-                            var observedScreen = screen.takeIf { shareScreen }
-                            for (index in 0 until requestedActionCount) {
-                                if (generation != taskGeneration) return@execute
-                                val action = actions.optJSONObject(index)
-                                if (action == null) {
-                                    Bus.log("⛔ Agent Loop остановлен: некорректное действие в плане.")
-                                    stopAgentLoop = true
-                                    break
-                                }
-                                if (!executedActionKeys.add(AgentLoopGuard.actionKey(action))) {
-                                    Bus.log("⛔ Agent Loop остановлен: Кумар повторил уже выполненное действие.")
-                                    stopAgentLoop = true
-                                    break
-                                }
-                                val result = Actions.run(this, action)
-                                val afterScreen = if (shareScreen) {
-                                    KumarAccessibility.instance?.dump()?.take(1800)
-                                } else null
-                                val observation = AgentLoopGuard.screenObservation(observedScreen, afterScreen)
-                                if (shareScreen) observedScreen = afterScreen
-                                Bus.log("→ ${action.optString("type")}: $result ($observation)")
-                                history += "${action.optString("type")}: $result; Проверка экрана: $observation; "
-                                overlayText = (overlayText + "\n→ " + result + " · " + observation).trim()
-                                if (phrase.isBlank()) AssistantCard.answer(this, result)
-                                if (AgentLoopGuard.isActionFailure(result)) {
-                                    if (recoveryAttempts < 2) {
-                                        recoveryAttempts++
-                                        recoveryRequested = true
-                                        Bus.log("↻ Действие не выполнено. Кумар попробует безопасный альтернативный путь ($recoveryAttempts/2).")
-                                    } else {
-                                        Bus.log("⛔ Agent Loop остановлен: исчерпан лимит восстановления.")
-                                        stopAgentLoop = true
+                    if (count == 0) {
+                        response.optJSONArray("remember")?.let { arr ->
+                            for (i in 0 until arr.length()) {
+                                if (!active()) break
+                                when (val item = arr.opt(i)) {
+                                    is org.json.JSONObject -> when (item.optString("type")) {
+                                        "fact" -> Memory.addFact(this, item.optString("text"))
+                                        "project" -> Memory.addProject(this, item.optString("name"), item.optString("summary"), item.optString("status", "active"))
+                                        "episode" -> Memory.addEpisode(this, item.optString("title"), item.optString("detail"))
+                                        "knowledge" -> Memory.addKnowledge(this, item.optString("topic"), item.optString("content"))
+                                        "task" -> Memory.recordTask(this, item.optString("task"), item.optString("status"), item.optString("result"))
                                     }
-                                    break
+                                    is String -> Memory.addFact(this, item)
                                 }
-                                successfulActionCount++
                             }
                         }
+                        reply(phrase.ifBlank { if (acted) "Дальнейшие действия не определены. Проверь результат на экране." else "Не удалось определить следующий шаг." })
+                        if (phrase.isNotBlank()) Memory.addTurn(this, fullCommand, phrase)
+                        asked = phrase.trim().endsWith("?")
+                        complete = true
+                        break
                     }
-                    if (!AgentLoopGuard.shouldContinue(
-                            response.optBoolean("continue", false),
-                            requestedActionCount,
-                            successfulActionCount,
-                            stopAgentLoop,
-                            recoveryRequested
-                        )
-                    ) break
+                    val action = plan?.optJSONObject(0)
+                    if (action == null || count > 8) {
+                        reply("Некорректный план. Остановился.")
+                        complete = true
+                        break
+                    }
+                    val type = action.optString("type")
+                    // Recheck the live snapshot before touching it. A changed viewport invalidates old plans.
+                    val before = snapshot()
+                    if (AgentLoopGuard.isScreenAction(type) && (screen.isBlank() || before != screen)) {
+                        if (before.isBlank()) {
+                            reply("Экран недоступен. Включи спецвозможности и передачу контекста экрана.")
+                            complete = true
+                            break
+                        }
+                        screen = before
+                        history = (history + "Экран изменился до действия; план пересчитан. ").takeLast(1500)
+                        continue
+                    }
+                    if (!attempted.add(AgentLoopGuard.attemptKey(action, before))) {
+                        reply("Повторяющийся шаг без нового состояния. Остановился, чтобы не зациклиться.")
+                        complete = true
+                        break
+                    }
+                    if (!active()) break
+                    Bus.log("AI Agent: Выполняю · " + Actions.describe(action))
+                    val result = Actions.run(this, action, showOverlay = false)
+                    acted = true
+                    var after = before
+                    if (AgentLoopGuard.needsFreshScreen(type)) {
+                        // Allow the UI to settle without screenshots, polling only while the task is active.
+                        val settleUntil = SystemClock.elapsedRealtime() + 1800L
+                        do {
+                            Thread.sleep(250)
+                            if (!active()) break
+                            after = snapshot()
+                            if (after.isNotBlank() && after != before) break
+                        } while (SystemClock.elapsedRealtime() < settleUntil)
+                    }
+                    if (!active()) break
+                    val observation = AgentLoopGuard.screenObservation(before, after)
+                    history = (history + "Шаг ${step + 1} $type: ${result.take(180)}; $observation. Контрольная точка модели (не подтверждение): ${phrase.take(250)}. ").takeLast(1500)
+                    Bus.log("→ $type: $result ($observation)")
+                    screen = after
+                    if (AgentLoopGuard.isActionFailure(result)) {
+                        failures++
+                        if (failures >= 2 || result.contains("заблокировано", true)) {
+                            reply("Не удалось выполнить задачу: $result.")
+                            complete = true
+                            break
+                        }
+                    } else failures = 0
+                    // Always obtain a fresh model decision after an action, even if it originally claimed completion.
+                    // Never execute the remaining batch against a stale screen or announce its unverified speech.
                 }
-                if (stopAgentLoop) break@parts
-                }
+                if (!complete && generation == taskGeneration) reply("Достигнут лимит выполнения или экран заблокирован. Не могу подтвердить завершение задачи.")
             } catch (e: Exception) {
-                if (generation == taskGeneration) {
-                    Bus.log("Ошибка: ${e.message}")
-                    AssistantCard.error(this, e.message ?: "что-то сломалось")
-                    Bubble.setState(Bubble.State.ERROR)
-                    say("Сорян, братан, что-то сломалось", generation)
-                }
+                if (generation == taskGeneration) reply("Не удалось завершить команду. Проверь экран и повтори при необходимости.")
             } finally {
                 if (generation == taskGeneration) {
                     busy = false
-                    // После команды слушаем дальше без слова «Кумар» (кроме «стоп» и пустого ответа при ошибке).
-                    autoFollow = !typed && !asked && !stoppedByUser
+                    Bus.log("AI Agent: Готов")
+                    autoFollow = !typed && !asked
                     followUp = !typed && (asked || autoFollow)
                     main.post {
                         if (generation != taskGeneration) return@post
-                        if (!speaking) {
+                        if (textOnlySession || (typed && !alwaysListen())) stopSelf()
+                        else if (!speaking) {
                             armFollowUp()
-                            if (keepListening()) listen() else endSession(3500L)
+                            if (keepListening()) listen() else endSession(600L)
                         }
                     }
                 }
@@ -1314,6 +1290,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (!busy) listen()
             }
         }
+    }
+
+    @android.annotation.TargetApi(34)
+    override fun onTimeout(startId: Int) {
+        cancelAll()
+        stopSelf(startId)
     }
 
     override fun onDestroy() {

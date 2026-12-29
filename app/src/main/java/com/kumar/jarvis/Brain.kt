@@ -46,9 +46,9 @@ object Brain {
             c.setRequestProperty("Authorization", "Bearer $token")
             val body = JSONObject()
                 .put("text", text.take(2000))
-                .put("screen", screen.take(1800))
+                .put("screen", screen.take(3000))
                 .put("step", step.coerceIn(0, 9))
-                .put("history", history.take(1000))
+                .put("history", history.takeLast(1500))
                 .put("memory", memory.take(2400))
             if (screenImage != null && screenImage.size <= 180_000) {
                 body.put("screen_image", Base64.encodeToString(screenImage, Base64.NO_WRAP))
@@ -107,10 +107,11 @@ object Brain {
             .put("remember", "")
             .put("continue", false)
             .put("stream_error", true)
+        val deadline = android.os.SystemClock.elapsedRealtime() + 25_000L
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)
         Thread {
             while (!finished.get()) {
-                if (!isActive()) { try { c.disconnect() } catch (_: Exception) { }; break }
+                if (!isActive() || android.os.SystemClock.elapsedRealtime() >= deadline) { try { c.disconnect() } catch (_: Exception) { }; break }
                 try { Thread.sleep(150) } catch (_: InterruptedException) { break }
             }
         }.apply { isDaemon = true; start() }
@@ -127,9 +128,9 @@ object Brain {
             c.setRequestProperty("Authorization", "Bearer $token")
             val body = JSONObject()
                 .put("text", text.take(500))
-                .put("screen", screen.take(1800))
+                .put("screen", screen.take(3000))
                 .put("step", step.coerceIn(0, 9))
-                .put("history", history.take(1000))
+                .put("history", history.takeLast(1500))
                 .put("memory", memory.take(2400))
             if (screenImage != null && screenImage.size <= 180_000) {
                 body.put("screen_image", Base64.encodeToString(screenImage, Base64.NO_WRAP))
@@ -141,12 +142,12 @@ object Brain {
                 Auth.expireAccess(ctx)
                 return ask(ctx, text, screen, step, history, memory, screenImage = screenImage)
             }
-            if (code == 404 || code == 405 || code == 501 || code >= 500) return null
+            if (code == 404 || code == 405 || code == 501) return null
             if (code != 200) return JSONObject().put("say", "Ошибка потокового сервера: $code")
             val reader = java.io.BufferedReader(java.io.InputStreamReader(c.inputStream, Charsets.UTF_8))
             var eventName = ""
             var finalResult: JSONObject? = null
-            while (isActive()) {
+            while (isActive() && android.os.SystemClock.elapsedRealtime() < deadline) {
                 val line = try {
                     reader.readLine()
                 } catch (_: java.net.SocketTimeoutException) {
@@ -160,6 +161,7 @@ object Brain {
                     when (eventName) {
                         "delta" -> {
                             val piece = payload.optString("text")
+                            if (streamedText.length + piece.length > 16_000) return partialResult()
                             if (piece.isNotEmpty() && isActive()) {
                                 streamedText.append(piece)
                                 onDelta(piece)
@@ -177,18 +179,16 @@ object Brain {
                 }
             }
             if (!isActive()) return JSONObject().put("cancelled", true)
-            return finalResult ?: if (streamedText.isNotEmpty()) partialResult() else null
+            return finalResult ?: partialResult()
         } catch (_: java.net.SocketTimeoutException) {
             return when {
                 !isActive() -> JSONObject().put("cancelled", true)
-                streamedText.isNotEmpty() -> partialResult()
-                else -> null
+                else -> partialResult()
             }
         } catch (_: Exception) {
             return when {
                 !isActive() -> JSONObject().put("cancelled", true)
-                streamedText.isNotEmpty() -> partialResult()
-                else -> null
+                else -> partialResult()
             }
         } finally {
             finished.set(true)

@@ -30,19 +30,19 @@ class KumarAvatarView(context: Context) : View(context) {
         contentDescription = "Анимированный аватар Кумара"
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         isFocusable = false
-        if (KumarTheme.animationsEnabled) startAnimation()
     }
 
     private fun startAnimation() {
-        if (animator != null || !KumarTheme.animationsEnabled) return
+        if (animator != null || !KumarTheme.animationsEnabled || !isShown || windowVisibility != VISIBLE || !isAttachedToWindow ||
+            context.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true) return
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 2800L
-            repeatCount = ValueAnimator.INFINITE
+            repeatCount = 3
             repeatMode = ValueAnimator.REVERSE
             interpolator = AccelerateDecelerateInterpolator()
             addUpdateListener {
-                phase = it.animatedValue as Float
-                invalidate()
+                val next = it.animatedValue as Float
+                if (kotlin.math.abs(next - phase) >= 0.025f) { phase = next; invalidate() }
             }
             start()
         }
@@ -58,6 +58,11 @@ class KumarAvatarView(context: Context) : View(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         startAnimation()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) startAnimation() else stopAnimation()
     }
 
     override fun onDetachedFromWindow() {
