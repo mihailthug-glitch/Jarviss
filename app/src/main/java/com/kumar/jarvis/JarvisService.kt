@@ -1112,8 +1112,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         busy = true
         val deadline = SystemClock.elapsedRealtime() + 90_000L
         val owner = Auth.username(this)
+        val server = Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
         worker.execute {
-            fun sameOwner() = owner == Auth.username(this)
+            fun sameOwner() = owner == Auth.username(this) && server == Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
             fun active() = generation == taskGeneration && running && screenInteractive &&
                 sameOwner() && getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != true &&
                 SystemClock.elapsedRealtime() < deadline
@@ -1132,6 +1133,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             var complete = false
             try {
                 if (!active()) return@execute
+                if (AgentSkills.pending(this)) {
+                    reply("Сначала заверши или отмени обучение в разделе Навыки.")
+                    complete = true
+                    return@execute
+                }
                 if (VoiceCommandText.isStopCommand(fullCommand)) {
                     reply("Остановился.")
                     complete = true
@@ -1155,14 +1161,39 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 var failures = 0
                 var acted = false
                 val attempted = HashSet<String>()
-                val memory = Memory.context(this, fullCommand)
+                val skill = AgentSkills.match(this, fullCommand)
+                val goal = skill?.goal ?: fullCommand
+                val skillHint = skill?.hint().orEmpty()
+                if (skill != null) Bus.log("AI Agent: Навык · ${skill.goal}")
+                val memory = Memory.context(this, goal)
+                val vision = AgentVisionBudget()
+                val visualRequest = Regex("экран|вижу|видно|картин|изображ|визуал|screen|look", RegexOption.IGNORE_CASE).containsMatchIn(goal)
+                var visionFallbackUsed = false
                 for (step in 0 until 10) {
                     if (!active()) break
                     Bus.log("AI Agent: Анализ · шаг ${step + 1}")
-                    val response = Brain.askStreaming(
-                        this, fullCommand, screen, step, history, memory,
+                    val prefs = Brain.prefs(this)
+                    val enabled = prefs.getBoolean("share_screen_context", false) && prefs.getBoolean("share_screen_vision", false)
+                    var image: ByteArray? = null
+                    if (!screen.startsWith("Приложение: $packageName") &&
+                        vision.shouldCapture(enabled, screen, failures > 0, visualRequest)) {
+                        Bus.log("AI Agent: Vision · анализ окна")
+                        image = KumarAccessibility.instance?.captureScreenshotJpeg()
+                        // The captured image and semantic tree must describe the same live state.
+                        if (snapshot() != screen || !active() || !prefs.getBoolean("share_screen_vision", false)) image = null
+                    }
+                    if (!active()) break
+                    fun decide(frame: ByteArray?): org.json.JSONObject = Brain.askStreaming(
+                        this, goal, screen, step, history, memory, screenImage = frame, skillHint = skillHint,
                         isActive = { active() }, onDelta = {}
-                    ) ?: Brain.ask(this, fullCommand, screen, step, history, memory)
+                    ) ?: Brain.ask(this, goal, screen, step, history, memory, screenImage = frame, skillHint = skillHint)
+                    var response = decide(image)
+                    if (image != null && response.optBoolean("ai_failed") && !response.optBoolean("stream_error") && active() && !visionFallbackUsed) {
+                        // Explicit model failure, not a lost response: retry only once without sending the frame again.
+                        visionFallbackUsed = true
+                        Bus.log("AI Agent: Vision недоступен · текстовый режим")
+                        response = decide(null)
+                    }
                     if (!active()) break
                     if (response.optBoolean("ai_failed") || response.optBoolean("stream_error")) {
                         reply("Связь с ИИ прервана. Не могу подтвердить выполнение задачи.")
@@ -1189,7 +1220,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                             }
                         }
                         reply(phrase.ifBlank { if (acted) "Дальнейшие действия не определены. Проверь результат на экране." else "Не удалось определить следующий шаг." })
-                        if (phrase.isNotBlank()) Memory.addTurn(this, fullCommand, phrase)
+                        if (phrase.isNotBlank()) Memory.addTurn(this, goal, phrase)
                         asked = phrase.trim().endsWith("?")
                         complete = true
                         break

@@ -1618,6 +1618,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         root.addView(tv(if (kumarAgentMode) "АНАЛИЗ → ДЕЙСТВИЕ → ПРОВЕРКА" else "ЛИЧНЫЙ ДИАЛОГ · ИСТОРИЯ", 10f, pal.muted, true).apply {
             gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(6))
         })
+        if (kumarAgentMode) {
+            val advanced = LinearLayout(ctx).apply { setPadding(dp(12), 0, dp(12), dp(6)) }
+            val visionOn = Brain.prefs(ctx).getBoolean("share_screen_vision", false)
+            advanced.addView(Glass.pillButton(ctx, if (visionOn) "👁 Vision · ON" else "👁 Vision · OFF", visionOn) {
+                showAgentVisionDialog()
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+            advanced.addView(Glass.pillButton(ctx, if (AgentSkills.pending(ctx)) "● Обучение" else "Навыки · ${AgentSkills.list(ctx).size}", false) {
+                showAgentSkills()
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            root.addView(advanced)
+        }
         val host = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(14), dp(14), dp(14))
@@ -1660,6 +1671,90 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             leftMargin = dp(8); rightMargin = dp(8); bottomMargin = dp(8)
         })
         renderKumarAiMessages()
+    }
+
+    private fun showAgentVisionDialog() {
+        val prefs = Brain.prefs(ctx)
+        if (prefs.getBoolean("share_screen_vision", false)) {
+            prefs.edit().putBoolean("share_screen_vision", false).apply()
+            toast("Vision выключен"); build(); return
+        }
+        if (android.os.Build.VERSION.SDK_INT < 34) { toast("Vision требует Android 14 или новее."); return }
+        GlassDialog.Builder(ctx).setTitle("Включить Vision?")
+            .setMessage("Только во время твоих команд Кумар передаёт серверу и модели доступные элементы интерфейса и до трёх уменьшенных снимков активного окна. Снимки не записываются локально. Не включай, если на экране личные данные. Защищённые окна и поля ввода исключены. Нажатия по изображению без доступного элемента не выполняются.")
+            .setNegativeButton("Отмена")
+            .setPositiveButton("Разрешить") { _, _ ->
+                prefs.edit().putBoolean("share_screen_context", true).putBoolean("share_screen_vision", true).apply()
+                toast("Vision включён"); build()
+            }.show()
+    }
+
+    private fun showAgentSkills() {
+        if (kumarAgentRunning) { toast("Сначала останови текущую задачу."); return }
+        if (AgentSkills.pending(ctx)) {
+            GlassDialog.Builder(ctx).setTitle("Обучение навыку")
+                .setMessage("Запись ограничена 90 секундами и 12 шагами. Сохраняются только безопасные названия действий; сначала ты увидишь результат.")
+                .setNegativeButton("Отменить запись") { _, _ ->
+                    KumarAccessibility.instance?.stopTeaching(discard = true)
+                    AgentSkills.discard(); build()
+                }
+                .setPositiveButton("Завершить и проверить") { _, _ ->
+                    KumarAccessibility.instance?.stopTeaching()
+                    val skill = AgentSkills.finish(ctx)
+                    if (skill == null || skill.steps.isEmpty()) {
+                        AgentSkills.discard(); toast("Нет записанных действий."); build()
+                    } else reviewAgentSkill(skill)
+                }.show()
+            return
+        }
+        val skills = AgentSkills.list(ctx)
+        val options = listOf("＋ Обучить новый навык") + skills.map { it.goal }
+        GlassDialog.Builder(ctx).setTitle("Навыки Кумара · ${skills.size}/12")
+            .setItems(options.toTypedArray()) { _, index ->
+                if (index == 0) teachAgentSkill()
+                else skills.getOrNull(index - 1)?.let { skill ->
+                    GlassDialog.Builder(ctx).setTitle(skill.goal).setMessage(skill.steps.joinToString("\n"))
+                        .setNegativeButton("Удалить") { _, _ ->
+                            GlassDialog.Builder(ctx).setTitle("Удалить этот навык?")
+                                .setNegativeButton("Отмена").setPositiveButton("Удалить") { _, _ ->
+                                    if (AgentSkills.remove(ctx, skill.goal)) { toast("Навык удалён"); build() } else toast("Не удалось удалить.")
+                                }.show()
+                        }
+                        .setPositiveButton("Запустить") { _, _ ->
+                            kumarAiInput?.setText("навык: " + skill.goal)
+                            sendKumarAgentMessage()
+                        }.show()
+                }
+            }.show()
+    }
+
+    private fun teachAgentSkill() {
+        if (JarvisService.running) { toast("Останови голосового ассистента перед обучением."); return }
+        val service = KumarAccessibility.instance
+        if (service == null) { toast("Сначала включи спецвозможности в настройках Android."); return }
+        val goal = EditText(ctx).apply {
+            hint = "Например: открой настройки Wi-Fi"
+            setSingleLine(true); setTextColor(pal.text); setHintTextColor(pal.muted)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(AgentSkillModel.MAX_GOAL))
+        }
+        GlassDialog.Builder(ctx).setTitle("Покажи, как выполнить задачу")
+            .setMessage("Введи цель и нажми Начать. Перейди в нужное приложение и сделай действия вручную. Кумар запишет названия нажатых элементов, приложения и прокрутку, но не введённый текст и не изображения. Вернись сюда и проверь запись перед сохранением.")
+            .setView(goal).setNegativeButton("Отмена")
+            .setPositiveButton("Начать") { _, _ ->
+                if (service.startTeaching(goal.text.toString())) {
+                    toast("Обучение началось. Вернись в Навыки для завершения."); build()
+                } else toast("Не удалось начать. Проверь цель, разрешения, состояние ассистента и лимит 12 навыков.")
+            }.show()
+    }
+
+    private fun reviewAgentSkill(skill: AgentSkill) {
+        GlassDialog.Builder(ctx).setTitle("Сохранить навык?")
+            .setMessage(skill.goal + "\n\n" + skill.steps.joinToString("\n") + "\n\nХранится на телефоне. При запуске подсказки отправляются модели; экран проверяется заново, это не автоматический повтор нажатий.")
+            .setNegativeButton("Отменить") { _, _ -> AgentSkills.discard(); build() }
+            .setPositiveButton("Сохранить") { _, _ ->
+                if (AgentSkills.save(ctx, skill)) { toast("Навык сохранён"); build() }
+                else toast("Не удалось сохранить. Возможно, достигнут лимит навыков.")
+            }.show()
     }
 
     /** Render the safe Markdown subset returned by Kumar AI without exposing raw markers. */
@@ -1760,6 +1855,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun sendKumarAgentMessage() {
         checkAiScope()
         if (kumarAgentRunning) { toast("Агент уже выполняет задачу. Можно остановить её."); return }
+        if (AgentSkills.pending(ctx)) { toast("Сначала закончи или отмени обучение в Навыках."); return }
         val input = kumarAiInput ?: return
         val command = input.text.toString().trim()
         if (command.isBlank()) return
