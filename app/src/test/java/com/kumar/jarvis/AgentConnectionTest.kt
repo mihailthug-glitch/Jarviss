@@ -14,7 +14,7 @@ class AgentConnectionTest {
 
     @Test fun visionFailureMayFallBackButAuthAndRateLimitMayNot() {
         assertTrue(AgentConnection.retryText(AgentConnection.failure("model_unavailable", ""), true, 15000))
-        assertFalse(AgentConnection.retryText(AgentConnection.failure("model_unavailable", ""), false, 15000))
+        assertTrue(AgentConnection.retryText(AgentConnection.failure("model_unavailable", ""), false, 15000))
         assertFalse(AgentConnection.retryText(AgentConnection.httpFailure(401), true, 15000))
         assertFalse(AgentConnection.retryText(AgentConnection.httpFailure(429), true, 15000))
     }

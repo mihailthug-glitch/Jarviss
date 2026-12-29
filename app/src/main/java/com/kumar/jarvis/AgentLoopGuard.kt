@@ -53,7 +53,7 @@ internal object AgentLoopGuard {
         } else actionKey(action)
 
     fun needsFreshScreen(type: String): Boolean =
-        type in setOf("open_app", "open_chat", "open_url", "search", "maps_search",
+        type in setOf("open_app", "open_chat", "messenger_message", "messenger_call", "open_url", "search", "maps_search",
             "settings_panel", "app_info", "play_music", "scroll", "swipe", "click",
             "long_press", "type", "enter", "back", "home", "recents", "notifications", "wait")
 

@@ -1168,7 +1168,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 val memory = Memory.context(this, goal)
                 val vision = AgentVisionBudget()
                 val visualRequest = Regex("экран|вижу|видно|картин|изображ|визуал|screen|look", RegexOption.IGNORE_CASE).containsMatchIn(goal)
-                var recoveryUsed = false
+                var textRetryUsed = false
                 for (step in 0 until 10) {
                     if (!active()) break
                     Bus.log("AI Agent: Анализ · шаг ${step + 1}")
@@ -1188,10 +1188,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         isActive = { active() }, onDelta = {}
                     ) ?: Brain.ask(this, goal, screen, step, history, memory, screenImage = frame, skillHint = skillHint)
                     var response = decide(image)
-                    if (active() && !recoveryUsed && AgentConnection.retryText(
+                    if (active() && (image != null || !textRetryUsed) && AgentConnection.retryText(
                             response, image != null, deadline - SystemClock.elapsedRealtime())) {
                         // Only the planning request is retried, never a previously executed UI action.
-                        recoveryUsed = true
+                        if (image != null) {
+                            vision.disableForTask()
+                            history = (history + "Снимок недоступен, используй только текст экрана. ").takeLast(1500)
+                        } else textRetryUsed = true
                         Bus.log("AI Agent: Восстанавливаю связь · текстовый режим")
                         Thread.sleep(500)
                         if (!active()) break
@@ -1199,6 +1202,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         response = decide(null)
                     }
                     if (!active()) break
+                    if (response.optString("vision_status") == "text_fallback") {
+                        vision.disableForTask()
+                        history = (history + "Снимок недоступен, используй только текст экрана. ").takeLast(1500)
+                    }
                     if (AgentConnection.failed(response)) {
                         reply(AgentConnection.message(response, acted))
                         complete = true
