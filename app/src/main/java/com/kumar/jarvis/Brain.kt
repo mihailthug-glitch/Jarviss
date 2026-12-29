@@ -28,18 +28,18 @@ object Brain {
     fun ask(ctx: Context, text: String, screen: String, step: Int, history: String, memory: String = "", retry: Boolean = true, screenImage: ByteArray? = null, skillHint: String = ""): JSONObject {
         val p = prefs(ctx)
         val base = (p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
-        if (base.isBlank()) return JSONObject().put("say", "Не задан адрес сервера.")
+        if (base.isBlank()) return AgentConnection.failure("request", "Не задан адрес сервера.")
         val endpoint = try { URL(base) } catch (_: Exception) { null }
         if (endpoint == null || endpoint.protocol != "https" || endpoint.host.isNullOrBlank())
-            return JSONObject().put("say", "Запрос заблокирован: нужен HTTPS адрес.")
+            return AgentConnection.failure("redirect", "Запрос заблокирован: нужен HTTPS адрес.")
         val token = Auth.accessToken(ctx)
-        if (token.isBlank()) return JSONObject().put("say", "Сначала войди в аккаунт в настройках приложения.")
+        if (token.isBlank()) return AgentConnection.failure("auth", "Сначала войди в аккаунт в настройках приложения.")
         val c = URL("$base/jarvis").openConnection() as HttpURLConnection
         try {
             c.instanceFollowRedirects = false
             c.requestMethod = "POST"
             c.connectTimeout = 6000
-            c.readTimeout = 20000
+            c.readTimeout = 36_000
             c.doOutput = true
             c.setRequestProperty("Accept", "application/json")
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -56,13 +56,14 @@ object Brain {
             }
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
-            if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")
+            if (code in 300..399) return AgentConnection.httpFailure(code)
             if (code == 401) {
                 Auth.expireAccess(ctx)
                 return if (retry) ask(ctx, text, screen, step, history, memory, retry = false, screenImage = screenImage, skillHint = skillHint)
-                else JSONObject().put("say", "Сессия истекла. Войди в аккаунт заново в настройках.")
+                else AgentConnection.httpFailure(401)
             }
-            val stream = if (code < 400) c.inputStream else c.errorStream
+            if (code != 200) return AgentConnection.httpFailure(code)
+            val stream = c.inputStream
             val out = java.io.ByteArrayOutputStream()
             if (stream != null) stream.use { input ->
                 val buf = ByteArray(4096)
@@ -70,11 +71,13 @@ object Brain {
                     val n = input.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
-                    if (out.size() > 65536) return JSONObject().put("say", "Ответ сервера слишком большой и был отклонён.")
+                    if (out.size() > 65536) return AgentConnection.failure("invalid_decision", "Ответ сервера слишком большой.")
                 }
             }
             val response = String(out.toByteArray(), Charsets.UTF_8)
-            return try { JSONObject(response) } catch (_: Exception) { JSONObject().put("say", "Ошибка ответа сервера: $code") }
+            return try { JSONObject(response).takeIf(AgentConnection::validFinal) ?: AgentConnection.failure("invalid_decision", "Некорректный ответ.") } catch (_: Exception) { AgentConnection.failure("invalid_decision", "Некорректный ответ.") }
+        } catch (_: Exception) {
+            return AgentConnection.failure("network", "Нет связи с сервером.").put("stream_error", true)
         } finally { c.disconnect() }
     }
 
@@ -100,7 +103,7 @@ object Brain {
         val endpoint = try { URL(base) } catch (_: Exception) { null }
         if (endpoint == null || endpoint.protocol != "https" || endpoint.host.isNullOrBlank()) return null
         val token = Auth.accessToken(ctx)
-        if (token.isBlank()) return JSONObject().put("say", "Сначала войди в аккаунт в настройках приложения.")
+        if (token.isBlank()) return AgentConnection.failure("auth", "Сначала войди в аккаунт в настройках приложения.")
         val c = URL("$base/jarvis_stream").openConnection() as HttpURLConnection
         val streamedText = StringBuilder()
         fun partialResult(): JSONObject = JSONObject()
@@ -109,7 +112,8 @@ object Brain {
             .put("remember", "")
             .put("continue", false)
             .put("stream_error", true)
-        val deadline = android.os.SystemClock.elapsedRealtime() + 25_000L
+            .put("error_code", "network")
+        val deadline = android.os.SystemClock.elapsedRealtime() + 40_000L
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)
         Thread {
             while (!finished.get()) {
@@ -123,7 +127,7 @@ object Brain {
             c.connectTimeout = 6000
             // Раньше было 1 с: если сервер не успевал ответить за секунду, поток обрывался и запрос
             // шёл второй раз обычным способом (двойное ожидание). Отмену теперь делает сторож ниже.
-            c.readTimeout = 12000
+            c.readTimeout = 20_000
             c.doOutput = true
             c.setRequestProperty("Accept", "text/event-stream")
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -140,13 +144,13 @@ object Brain {
             }
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode
-            if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")
+            if (code in 300..399) return AgentConnection.httpFailure(code)
             if (code == 401) {
                 Auth.expireAccess(ctx)
                 return ask(ctx, text, screen, step, history, memory, screenImage = screenImage, skillHint = skillHint)
             }
             if (code == 404 || code == 405 || code == 501) return null
-            if (code != 200) return JSONObject().put("say", "Ошибка потокового сервера: $code")
+            if (code != 200) return AgentConnection.httpFailure(code)
             val reader = java.io.BufferedReader(java.io.InputStreamReader(c.inputStream, Charsets.UTF_8))
             var eventName = ""
             var finalResult: JSONObject? = null
@@ -171,12 +175,11 @@ object Brain {
                             }
                         }
                         "final" -> {
-                            finalResult = payload
+                            finalResult = payload.takeIf(AgentConnection::validFinal)
                             break
                         }
                         "error" -> {
-                            return if (streamedText.isNotEmpty()) partialResult()
-                            else JSONObject().put("say", "Поток ответа оборвался. Повтори команду.")
+                            return partialResult()
                         }
                     }
                 }

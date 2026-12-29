@@ -1110,7 +1110,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         val generation = ++taskGeneration
         stopSpeechOutput()
         busy = true
-        val deadline = SystemClock.elapsedRealtime() + 90_000L
+        val deadline = SystemClock.elapsedRealtime() + 150_000L
         val owner = Auth.username(this)
         val server = Brain.prefs(this).getString("url", Brain.DEFAULT_SERVER_URL)
         worker.execute {
@@ -1168,7 +1168,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 val memory = Memory.context(this, goal)
                 val vision = AgentVisionBudget()
                 val visualRequest = Regex("экран|вижу|видно|картин|изображ|визуал|screen|look", RegexOption.IGNORE_CASE).containsMatchIn(goal)
-                var visionFallbackUsed = false
+                var recoveryUsed = false
                 for (step in 0 until 10) {
                     if (!active()) break
                     Bus.log("AI Agent: Анализ · шаг ${step + 1}")
@@ -1188,15 +1188,19 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         isActive = { active() }, onDelta = {}
                     ) ?: Brain.ask(this, goal, screen, step, history, memory, screenImage = frame, skillHint = skillHint)
                     var response = decide(image)
-                    if (image != null && response.optBoolean("ai_failed") && !response.optBoolean("stream_error") && active() && !visionFallbackUsed) {
-                        // Explicit model failure, not a lost response: retry only once without sending the frame again.
-                        visionFallbackUsed = true
-                        Bus.log("AI Agent: Vision недоступен · текстовый режим")
+                    if (active() && !recoveryUsed && AgentConnection.retryText(
+                            response, image != null, deadline - SystemClock.elapsedRealtime())) {
+                        // Only the planning request is retried, never a previously executed UI action.
+                        recoveryUsed = true
+                        Bus.log("AI Agent: Восстанавливаю связь · текстовый режим")
+                        Thread.sleep(500)
+                        if (!active()) break
+                        screen = snapshot()
                         response = decide(null)
                     }
                     if (!active()) break
-                    if (response.optBoolean("ai_failed") || response.optBoolean("stream_error")) {
-                        reply("Связь с ИИ прервана. Не могу подтвердить выполнение задачи.")
+                    if (AgentConnection.failed(response)) {
+                        reply(AgentConnection.message(response, acted))
                         complete = true
                         break
                     }
