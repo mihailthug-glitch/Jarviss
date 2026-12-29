@@ -327,14 +327,12 @@ class KumarAccessibility : AccessibilityService() {
                     !inputFocus.isShowingHintText && !inputFocus.text.isNullOrEmpty()) + " " + nodeLabel(inputFocus).take(70))
             }
         } finally { inputFocus?.recycle(); root.recycle() }
-        val sb = StringBuilder().append("Приложение: ").append(pkg).append('
-')
+        val sb = StringBuilder().append("Приложение: ").append(pkg).append('\n')
         // Important fields are always visible in the bounded report, even
         // when a large list precedes them in the accessibility tree.
         for (line in fields + labels) {
             if (sb.length + line.length + 1 > 3000) break
-            sb.append(line).append('
-')
+            sb.append(line).append('\n')
         }
         return sb.toString()
     }
