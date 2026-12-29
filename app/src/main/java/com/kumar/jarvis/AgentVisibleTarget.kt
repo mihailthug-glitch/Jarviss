@@ -54,17 +54,24 @@ internal object AgentVisibleTarget {
      * label observed on both screens in the same app; never a partial guess.
      * Android rechecks the new ref against the live tree before clicking. */
     fun rebind(ref: String, observed: String, current: String): String? {
-        if (stillVisible(ref, observed, current)) return ref
         val app = observed.lineSequence().firstOrNull().orEmpty()
         if (!app.startsWith("Приложение: ") || app != current.lineSequence().firstOrNull()) return null
         val old = candidates(observed)
         val selected = old.singleOrNull { it.ref == ref } ?: return null
         val label = normalize(selected.label)
+        val currentCandidates = candidates(current)
+        // If a previously unique label becomes ambiguous, replan instead
+        // of trusting an old position-bound hash in a reordered list.
+        if (stillVisible(ref, observed, current)) {
+            if (label.isNotBlank() && old.count { normalize(it.label) == label } == 1 &&
+                currentCandidates.count { normalize(it.label) == label } > 1) return null
+            return ref
+        }
         if (label.isBlank() || selected.label.length >= 90) return null
         // Search fields deliberately conceal content and may expose identical hints.
         if (observed.lineSequence().any { it.startsWith(ref) && it.contains("[поле ввода, текст скрыт;") }) return null
         if (old.count { normalize(it.label) == label } != 1) return null
-        return candidates(current).singleOrNull { normalize(it.label) == label }?.ref
+        return currentCandidates.singleOrNull { normalize(it.label) == label }?.ref
     }
 
     /** Other list rows/statuses may animate while the model thinks. Accept
