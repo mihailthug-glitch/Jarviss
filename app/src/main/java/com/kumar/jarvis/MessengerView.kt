@@ -1583,7 +1583,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                     GlassDialog.Builder(ctx).setTitle("Очистить локальную историю?")
                         .setNegativeButton("Отмена")
                         .setPositiveButton("Очистить") { _, _ ->
-                            kumarAgentMessages = JSONArray(); renderKumarAiMessages()
+                            AgentGoalState.session.clear(); kumarAgentMessages = JSONArray(); renderKumarAiMessages()
                         }.show()
                     return@setOnClickListener
                 }

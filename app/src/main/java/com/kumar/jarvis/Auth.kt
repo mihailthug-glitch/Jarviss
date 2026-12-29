@@ -119,6 +119,7 @@ object Auth {
     }
 
     private fun clear(ctx: Context) {
+        AgentGoalState.session.clear()
         SecretStore.put(ctx, "", ACCESS)
         SecretStore.put(ctx, "", REFRESH)
         Brain.prefs(ctx).edit().remove("access_exp").apply()

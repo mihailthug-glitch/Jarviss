@@ -32,4 +32,14 @@ class AgentVisibleTargetTest {
         assertFalse(AgentVisibleTarget.stillVisible(a,before,after.replace("org.example","other.app")))
         assertFalse(AgentVisibleTarget.stillVisible(a,before,after.replace("[текст] Контакт","[недоступно] Контакт")))
     }
+    @Test fun relayoutRebindsOnlyUniqueCompleteObservedLabel() {
+        val before="Приложение: org.example\n$a [текст] Контакт\n$b [текст] Другой"
+        val after="Приложение: org.example\n$c [текст] Контакт\n$b [текст] Другой"
+        assertEquals(c, AgentVisibleTarget.rebind(a,before,after))
+        assertNull(AgentVisibleTarget.rebind(a,before,after.replace("Контакт","Другой")))
+        assertNull(AgentVisibleTarget.rebind(a,before,after+"\n$a [текст] Контакт"))
+        assertNull(AgentVisibleTarget.rebind(a,before,after.replace("org.example","other.app")))
+        assertNull(AgentVisibleTarget.rebind(a,before.replace("Другой","Контакт"),after))
+        assertNull(AgentVisibleTarget.rebind(a,before.replace("Контакт","x".repeat(90)),after.replace("Контакт","x".repeat(90))))
+    }
 }
