@@ -417,10 +417,15 @@ class MainActivity : Activity() {
         addSwitch(voice, "barge_in", "Перебивать ответ голосом (экспериментально)", "Во время озвучки Кумар слушает слово активации: скажи «Кумар» и новую команду, чтобы прервать ответ. «Кумар, стоп» полностью отменяет текущую речь. Микрофон активен во время озвучки; функция выключена по умолчанию.", p.getBoolean("barge_in", false)) { enabled ->
             p.edit().putBoolean("barge_in", enabled).apply(); log(if (enabled) "✅ Перебивание включено." else "⏸ Перебивание выключено.")
         }
-        addSwitch(voice, "neural_voice", "Нейроголос", "Низкий мужской голос Дмитрий: спокойная подача и чуть замедленный темп; при сбое используется системный.", p.getBoolean("neural_voice", true)) { enabled ->
+        addSwitch(voice, "neural_voice", "Локальный нейроголос", "Озвучка на телефоне. Интернет нужен только для первой загрузки модели, текст на сервер TTS не отправляется.", p.getBoolean("neural_voice", true)) { enabled ->
             p.edit().putBoolean("neural_voice", enabled).apply()
-            log(if (enabled) "✅ Нейроголос включён (если сервер доступен)." else "⏸ Используется системный голос.")
+            log(if (enabled) "✅ Локальный нейроголос включён." else "⏸ Используется установленный системный офлайн-голос.")
         }
+        addSwitch(voice, "signature_voice", "Kumar · Signature", "Фирменный низкий баритон с обработкой тембра. Модель ≈67 МБ загружается один раз. Выкл. — прежний Дмитрий.", p.getBoolean("signature_voice", true)) { enabled ->
+            p.edit().putBoolean("signature_voice", enabled).apply()
+            log(if (enabled) "Выбран фирменный голос Кумара." else "Выбран классический Дмитрий.")
+        }
+        add(voice, button("ПРОСЛУШАТЬ ЛОКАЛЬНЫЙ ГОЛОС") { previewLocalVoice() }, 8)
         addSwitch(voice, "whisper", "Режим шёпота", "Кумар говорит тихо и дольше ждёт конец фразы. Голосом: «Кумар, говори нормально».", p.getBoolean("whisper", false)) { enabled ->
             p.edit().putBoolean("whisper", enabled).apply(); log(if (enabled) "🤫 Шёпот включён." else "⏸ Шёпот выключен.")
         }
@@ -1148,9 +1153,52 @@ class MainActivity : Activity() {
         shortToast("Скопировано")
     }
 
+    private var voicePreviewPlayer: android.media.MediaPlayer? = null
+    private var voicePreviewGeneration = 0
+
+    /** Explicit sample, independent of AI or the microphone. */
+    private fun previewLocalVoice() {
+        if (JarvisService.running) {
+            startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_PREVIEW_VOICE))
+            return
+        }
+        val gen = ++voicePreviewGeneration
+        voicePreviewPlayer?.release()
+        voicePreviewPlayer = null
+        val profile = LocalPiperTts.selected(this)
+        shortToast(if (LocalPiperTts.isModelInstalled(this, profile)) "Готовлю образец…" else "Загружаю локальную модель…")
+        LocalPiperTts.prepare(this, profile = profile, forceRetry = true,
+            onProgress = { percent -> if (gen == voicePreviewGeneration && percent == 100) log("Локальная модель установлена.") }
+        ) prepared@{ ok, error ->
+            if (gen != voicePreviewGeneration || isFinishing || isDestroyed) return@prepared
+            if (!ok) { shortToast("Голос пока недоступен: ${error.orEmpty().take(100)}"); return@prepared }
+            LocalPiperTts.synthesize(this, JarvisService.VOICE_PREVIEW_TEXT, profile = profile) synthesized@{ file, synthError ->
+                if (gen != voicePreviewGeneration || isFinishing || isDestroyed || JarvisService.running) return@synthesized
+                if (file == null) { shortToast("Не удалось создать образец: ${synthError.orEmpty().take(100)}"); return@synthesized }
+                try {
+                    val player = android.media.MediaPlayer.create(this, android.net.Uri.fromFile(file))
+                        ?: error("Плеер не открыл файл")
+                    voicePreviewPlayer = player
+                    player.setOnCompletionListener {
+                        if (voicePreviewPlayer === player) voicePreviewPlayer = null
+                        player.release()
+                    }
+                    player.start()
+                } catch (_: Exception) {
+                    voicePreviewPlayer?.release()
+                    voicePreviewPlayer = null
+                    shortToast("Не удалось воспроизвести локальный образец.")
+                }
+            }
+        }
+    }
+
     private var onReply: ((String) -> Unit)? = null
 
     override fun onDestroy() {
+        voicePreviewGeneration++
+        voicePreviewPlayer?.release()
+        voicePreviewPlayer = null
         Bus.listener = null
         onReply = null
         permissionWizardRunning = false
