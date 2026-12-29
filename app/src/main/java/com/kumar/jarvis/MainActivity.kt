@@ -470,7 +470,14 @@ class MainActivity : Activity() {
         }
         addSwitch(privacy, "share_screen_context", "Передача экрана для ИИ", "После включения агент передаёт модели видимые элементы интерфейса во время команды. Текст полей ввода скрыт; защищённые экраны блокируются.", p.getBoolean("share_screen_context", false)) { enabled ->
             p.edit().putBoolean("share_screen_context", enabled).apply()
-            log(if (enabled) "✅ Передача текста и снимков экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача экрана ВЫКЛЮЧЕНА.")
+            if (!enabled) p.edit().putBoolean("share_screen_vision", false).apply()
+            log(if (enabled) "✅ Передача элементов экрана включена." else "⏸ Передача экрана выключена.")
+        }
+        addSwitch(privacy, "share_screen_vision", "Vision · изображения окна", "Android 14+. Во время явной команды отправляет до трёх уменьшенных снимков активного окна серверу и модели. По умолчанию выключено. Не включай, если на экране личные данные.", p.getBoolean("share_screen_vision", false)) { enabled ->
+            if (enabled && (Build.VERSION.SDK_INT < 34 || !p.getBoolean("share_screen_context", false))) {
+                p.edit().putBoolean("share_screen_vision", false).apply()
+                shortToast("Нужны Android 14+ и разрешение передачи контекста экрана.")
+            } else p.edit().putBoolean("share_screen_vision", enabled).apply()
         }
         add(privacy, button("ПАМЯТЬ КУМАРА: ПОКАЗАТЬ", action = {
             GlassDialog.Builder(this).setTitle("Память Кумара").setMessage(Memory.overview(this)).setPositiveButton("Закрыть").show()
@@ -812,6 +819,7 @@ class MainActivity : Activity() {
         val states = mapOf(
             "always_listen" to p.getBoolean("always_listen", false),
             "share_screen_context" to p.getBoolean("share_screen_context", false),
+            "share_screen_vision" to p.getBoolean("share_screen_vision", false),
             "overlay_enabled" to (p.getBoolean("overlay_enabled", true) && Settings.canDrawOverlays(this)),
             "bubble_enabled" to (p.getBoolean("bubble_enabled", false) && Settings.canDrawOverlays(this)),
             "neural_voice" to p.getBoolean("neural_voice", true),

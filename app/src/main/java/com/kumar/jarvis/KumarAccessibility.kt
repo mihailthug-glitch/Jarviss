@@ -5,7 +5,6 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
-import android.view.Display
 import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
@@ -20,21 +19,10 @@ class KumarAccessibility : AccessibilityService() {
 
     companion object {
         @Volatile var instance: KumarAccessibility? = null
-        private val protectedAppHints = listOf(
-            "bank", "finance", "wallet", "revolut", "wise", "paypal", "payu", "blik",
-            "bnp", "bnpparibas", "pkobp", "mbank", "m-bank", "ing", "santander",
-            "authenticator", "1password", "bitwarden", "keepass", "dashlane", "nordpass",
-            "protonpass", "lastpass", "keeper", "authy", "duo", "okta", "microsoftauthenticator",
-            "metamask", "trustwallet", "coinbase", "binance", "kraken", "phantom", "exodus",
-            "ledger", "rabby", "bybit", "okx", "cashapp", "venmo", "zelle", "stripe",
-            "square", "adyen", "klarna", "afterpay", "affirm", "monzo", "n26", "bunq"
-        )
     }
 
-    private fun isProtectedWindow(root: AccessibilityNodeInfo?): Boolean {
-        val pkg = root?.packageName?.toString()?.lowercase().orEmpty()
-        return pkg.isNotBlank() && protectedAppHints.any { pkg.contains(it) }
-    }
+    private fun isProtectedWindow(root: AccessibilityNodeInfo?): Boolean =
+        AgentPrivacy.isProtectedPackage(root?.packageName?.toString().orEmpty())
 
     /** Also block screenshots of browser pages or apps with an active password field. */
     private fun hasPasswordField(root: AccessibilityNodeInfo?): Boolean {
@@ -73,74 +61,156 @@ class KumarAccessibility : AccessibilityService() {
         Bus.log("Спец. возможности подключены ✅")
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    private val teachingHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var teachingActive = false
+    private var lastTeachingPackage = ""
+    private var normalEventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+    private val teachingTimeout = Runnable { stopTeaching(); android.widget.Toast.makeText(this, "Обучение закончено. Вернись в Навыки для проверки.", android.widget.Toast.LENGTH_LONG).show() }
+
+    /** Explicit, bounded demonstration: events only during the named training session. */
+    fun startTeaching(goal: String): Boolean {
+        if (!AgentSkills.begin(this, goal)) return false
+        try {
+            teachingActive = true
+            lastTeachingPackage = ""
+            val info = serviceInfo ?: throw IllegalStateException("Нет конфигурации специальных возможностей")
+            normalEventTypes = info.eventTypes
+            info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_VIEW_CLICKED or AccessibilityEvent.TYPE_VIEW_SCROLLED
+            serviceInfo = info
+            teachingHandler.postDelayed(teachingTimeout, 90_000L)
+            val manager = getSystemService(android.app.NotificationManager::class.java)
+            manager?.createNotificationChannel(android.app.NotificationChannel("kumar_teaching", "Кумар · обучение", android.app.NotificationManager.IMPORTANCE_LOW))
+            val open = android.app.PendingIntent.getActivity(this, 413, android.content.Intent(this, MainActivity::class.java), android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            val notice = android.app.Notification.Builder(this, "kumar_teaching")
+                .setSmallIcon(android.R.drawable.ic_menu_edit).setContentTitle("Кумар учится")
+                .setContentText("До 90 секунд. Вернись в AI Studio → Навыки, чтобы закончить.")
+                .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).build()
+            if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                try { manager?.notify(413, notice) } catch (_: SecurityException) { }
+            }
+            return true
+        } catch (_: Exception) {
+            stopTeaching(discard = true)
+            return false
+        }
+    }
+
+    fun stopTeaching(discard: Boolean = false) {
+        teachingHandler.removeCallbacks(teachingTimeout)
+        teachingActive = false
+        try { serviceInfo?.let { info -> info.eventTypes = normalEventTypes; serviceInfo = info } } catch (_: Exception) { }
+        getSystemService(android.app.NotificationManager::class.java)?.cancel(413)
+        if (discard) AgentSkills.discard() else AgentSkills.finish(this)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (!teachingActive || event == null) return
+        if (!AgentSkills.recording(this) || JarvisService.running) { stopTeaching(); return }
+        val pkg = event.packageName?.toString().orEmpty()
+        if (pkg.isBlank() || pkg == packageName || pkg.contains("systemui", true) || pkg.contains("inputmethod", true) || pkg.contains("keyboard", true) || pkg.contains("launcher", true)) return
+        val current = rootInActiveWindow ?: return
+        val sameWindow = try { current.packageName?.toString() == pkg && (event.windowId == current.windowId || event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) } finally { current.recycle() }
+        if (!sameWindow) return
+        if (rejectProtectedAction()) { stopTeaching(discard = true); return }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != lastTeachingPackage) {
+            lastTeachingPackage = pkg
+            // Package IDs identify the app without reading its content.
+            if (pkg.matches(Regex("[a-zA-Z0-9._]{3,100}"))) AgentSkills.addStep(this, "Открыто приложение: $pkg")
+        } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            val node = event.source ?: return
+            try {
+                if (!node.isEditable && !node.isPassword && node.isVisibleToUser) {
+                    AgentSkillModel.safeLabel(nodeLabel(node))?.let { AgentSkills.addStep(this, "Видимый элемент: $it") }
+                }
+            } finally { node.recycle() }
+        } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && Build.VERSION.SDK_INT >= 28) {
+            val direction = when {
+                event.scrollDeltaY > 0 -> "вниз"
+                event.scrollDeltaY < 0 -> "вверх"
+                else -> return
+            }
+            AgentSkills.addStep(this, "Прокрутка: $direction")
+        }
+        if (!AgentSkills.recording(this)) stopTeaching()
+    }
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        stopTeaching(discard = true)
         instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        stopTeaching(discard = true)
         instance = null
         super.onDestroy()
     }
 
-    /**
-     * Снимок экрана для визуального анализа. Вызывается только когда пользователь
-     * включил передачу контекста экрана. Пароли и защищённые приложения не снимаются.
-     */
-    fun captureScreenshotJpeg(): ByteArray? {
-        if (Build.VERSION.SDK_INT < 30) return null
+    /** Only an active app window, opt-in and fail closed. Never capture the entire display. */
+    private fun eligibleVisionWindow(): Int? {
+        if (Build.VERSION.SDK_INT < 34 || !Brain.prefs(this).getBoolean("share_screen_context", false) ||
+            !Brain.prefs(this).getBoolean("share_screen_vision", false) || teachingActive ||
+            getSystemService(android.os.PowerManager::class.java)?.isInteractive != true ||
+            getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true) return null
         val root = rootInActiveWindow ?: return null
-        if (isProtectedWindow(root) || hasPasswordField(root)) return null
+        try {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (pkg.isBlank() || pkg == packageName || pkg.contains("systemui", true) ||
+                pkg.contains("inputmethod", true) || isProtectedWindow(root) || hasPasswordField(root)) return null
+            val window = windows.firstOrNull { it.id == root.windowId && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive } ?: return null
+            if (windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }) return null
+            val pattern = Regex("password|парол|pin.?code|пин.?код|verification code|код подтверж|otp|cvv|card number|номер карт|оплатить|payment", RegexOption.IGNORE_CASE)
+            var visited = 0
+            fun sensitive(node: AccessibilityNodeInfo, depth: Int): Boolean {
+                // Incomplete inspection is not permission to send pixels.
+                if (depth > 24 || ++visited > 420) return true
+                if (node.isPassword || (node.isVisibleToUser && (node.isEditable || pattern.containsMatchIn(nodeLabel(node))))) return true
+                for (i in 0 until node.childCount) {
+                    val child = node.getChild(i) ?: continue
+                    val blocked = try { sensitive(child, depth + 1) } finally { child.recycle() }
+                    if (blocked) return true
+                }
+                return false
+            }
+            return window.id.takeUnless { sensitive(root, 0) }
+        } finally { root.recycle() }
+    }
+
+    /** Android 14+ window-scoped capture. At most a small JPEG, never stored on disk. */
+    fun captureScreenshotJpeg(): ByteArray? {
+        if (Build.VERSION.SDK_INT < 34) return null
+        val windowId = eligibleVisionWindow() ?: return null
         val resultBytes = AtomicReference<ByteArray?>(null)
         val latch = CountDownLatch(1)
         return try {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                Executor { command -> command.run() },
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        try {
-                            val hardware = screenshot.hardwareBuffer
-                            val source = Bitmap.wrapHardwareBuffer(hardware, screenshot.colorSpace)
-                            val bitmap = source?.copy(Bitmap.Config.ARGB_8888, false)
-                            source?.recycle()
-                            if (bitmap != null) {
-                                val maxSide = 1280
-                                val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height))
-                                val scaled = if (scale < 1f) {
-                                    Bitmap.createScaledBitmap(
-                                        bitmap,
-                                        (bitmap.width * scale).toInt().coerceAtLeast(1),
-                                        (bitmap.height * scale).toInt().coerceAtLeast(1),
-                                        true
-                                    )
-                                } else bitmap
+            takeScreenshotOfWindow(windowId, Executor { it.run() }, object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    val hardware = screenshot.hardwareBuffer
+                    try {
+                        val source = Bitmap.wrapHardwareBuffer(hardware, screenshot.colorSpace)
+                        val bitmap = source?.copy(Bitmap.Config.ARGB_8888, false)
+                        source?.recycle()
+                        if (bitmap != null) {
+                            val scale = minOf(1f, 960f / maxOf(bitmap.width, bitmap.height))
+                            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bitmap,
+                                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                                (bitmap.height * scale).toInt().coerceAtLeast(1), true) else bitmap
+                            try {
                                 val output = ByteArrayOutputStream()
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 65, output)
-                                resultBytes.set(output.toByteArray().takeIf { it.size <= 180_000 })
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 62, output)
+                                resultBytes.set(output.toByteArray().takeIf { it.size <= 150_000 })
+                            } finally {
                                 if (scaled !== bitmap) scaled.recycle()
                                 bitmap.recycle()
                             }
-                            hardware.close()
-                        } catch (_: Exception) {
-                            try { screenshot.hardwareBuffer.close() } catch (_: Exception) { }
-                        } finally {
-                            latch.countDown()
                         }
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        latch.countDown()
-                    }
+                    } catch (_: Exception) { } finally { hardware.close(); latch.countDown() }
                 }
-            )
-            if (!latch.await(1800, TimeUnit.MILLISECONDS)) null else resultBytes.get()
-        } catch (_: Exception) {
-            null
-        }
+                override fun onFailure(errorCode: Int) { latch.countDown() }
+            })
+            if (!latch.await(1800, TimeUnit.MILLISECONDS) || eligibleVisionWindow() != windowId) null else resultBytes.get()
+        } catch (_: Exception) { null }
     }
 
     private fun nodeLabel(node: AccessibilityNodeInfo): String = (

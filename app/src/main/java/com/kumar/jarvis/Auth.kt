@@ -30,6 +30,8 @@ object Auth {
 
     /** Выход: токены стираются на телефоне сразу, на сервере сессия отзывается в фоне. */
     fun logout(ctx: Context) {
+        KumarAccessibility.instance?.stopTeaching(discard = true)
+        AgentSkills.discard()
         val refresh = SecretStore.get(ctx, REFRESH)
         // Keep the non-secret account binding so locally cached E2EE history
         // remains readable offline and can be safely reused after signing in again.

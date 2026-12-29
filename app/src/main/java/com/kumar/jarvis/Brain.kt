@@ -25,7 +25,7 @@ object Brain {
         if (!contains("bubble_enabled")) edit().putBoolean("bubble_enabled", false).apply()
     }
 
-    fun ask(ctx: Context, text: String, screen: String, step: Int, history: String, memory: String = "", retry: Boolean = true, screenImage: ByteArray? = null): JSONObject {
+    fun ask(ctx: Context, text: String, screen: String, step: Int, history: String, memory: String = "", retry: Boolean = true, screenImage: ByteArray? = null, skillHint: String = ""): JSONObject {
         val p = prefs(ctx)
         val base = (p.getString("url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL).trim().trimEnd('/')
         if (base.isBlank()) return JSONObject().put("say", "Не задан адрес сервера.")
@@ -50,6 +50,7 @@ object Brain {
                 .put("step", step.coerceIn(0, 9))
                 .put("history", history.takeLast(1500))
                 .put("memory", memory.take(2400))
+                .put("skill_hint", skillHint.take(2000))
             if (screenImage != null && screenImage.size <= 180_000) {
                 body.put("screen_image", Base64.encodeToString(screenImage, Base64.NO_WRAP))
             }
@@ -58,7 +59,7 @@ object Brain {
             if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")
             if (code == 401) {
                 Auth.expireAccess(ctx)
-                return if (retry) ask(ctx, text, screen, step, history, memory, retry = false, screenImage = screenImage)
+                return if (retry) ask(ctx, text, screen, step, history, memory, retry = false, screenImage = screenImage, skillHint = skillHint)
                 else JSONObject().put("say", "Сессия истекла. Войди в аккаунт заново в настройках.")
             }
             val stream = if (code < 400) c.inputStream else c.errorStream
@@ -90,6 +91,7 @@ object Brain {
         history: String,
         memory: String = "",
         screenImage: ByteArray? = null,
+        skillHint: String = "",
         isActive: () -> Boolean = { true },
         onDelta: (String) -> Unit
     ): JSONObject? {
@@ -132,6 +134,7 @@ object Brain {
                 .put("step", step.coerceIn(0, 9))
                 .put("history", history.takeLast(1500))
                 .put("memory", memory.take(2400))
+                .put("skill_hint", skillHint.take(2000))
             if (screenImage != null && screenImage.size <= 180_000) {
                 body.put("screen_image", Base64.encodeToString(screenImage, Base64.NO_WRAP))
             }
@@ -140,7 +143,7 @@ object Brain {
             if (code in 300..399) return JSONObject().put("say", "Перенаправление сервера заблокировано.")
             if (code == 401) {
                 Auth.expireAccess(ctx)
-                return ask(ctx, text, screen, step, history, memory, screenImage = screenImage)
+                return ask(ctx, text, screen, step, history, memory, screenImage = screenImage, skillHint = skillHint)
             }
             if (code == 404 || code == 405 || code == 501) return null
             if (code != 200) return JSONObject().put("say", "Ошибка потокового сервера: $code")
