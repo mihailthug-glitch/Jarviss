@@ -47,4 +47,25 @@ class AgentLoopGuardTest {
     @Test fun doesNotContinueAfterEmptyActionBatch() {
         assertFalse(AgentLoopGuard.shouldContinue(true, 0, 0, false))
     }
+
+    @Test fun focusAndValueStateMakeRealProgressVisibleWithoutText() {
+        val empty = AgentLoopGuard.fieldState(false, false)
+        val focused = AgentLoopGuard.fieldState(true, false)
+        val filled = AgentLoopGuard.fieldState(true, true)
+        assertNotEquals(empty, focused)
+        assertNotEquals(focused, filled)
+        assertTrue(focused.contains("В ФОКУСЕ"))
+        assertTrue(focused.contains("пустое"))
+        assertTrue(filled.contains("заполнено"))
+        assertTrue(filled.contains("текст скрыт"))
+    }
+
+    @Test fun duplicateClickReplansToInputWithoutExecutingAgain() {
+        val screen = "Приложение: app.example\n@ui:abc " + AgentLoopGuard.fieldState(true, false)
+        val hint = AgentLoopGuard.duplicateRecoveryHint("click", screen, false)
+        assertTrue(hint.contains("НЕ выполнялось"))
+        assertTrue(hint.contains("следующий шаг type"))
+        val afterInput = AgentLoopGuard.duplicateRecoveryHint("type", screen, true)
+        assertTrue(afterInput.contains("не вводи снова"))
+    }
 }

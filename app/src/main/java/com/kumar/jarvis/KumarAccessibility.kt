@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.text.InputType
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -24,13 +26,44 @@ class KumarAccessibility : AccessibilityService() {
     private fun isProtectedWindow(root: AccessibilityNodeInfo?): Boolean =
         AgentPrivacy.isProtectedPackage(root?.packageName?.toString().orEmpty())
 
+    private fun isTextField(node: AccessibilityNodeInfo): Boolean =
+        node.isEditable || node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
+
+    private fun isSecretField(node: AccessibilityNodeInfo): Boolean {
+        if (node.isPassword) return true
+        val fieldClass = node.inputType and InputType.TYPE_MASK_CLASS
+        val variation = node.inputType and InputType.TYPE_MASK_VARIATION
+        return (fieldClass == InputType.TYPE_CLASS_TEXT && variation in setOf(
+            InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)) ||
+            (fieldClass == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+    }
+
+    /** If the IME has focus, use only its single focused underlying application.
+     * Never choose a different app behind a dialog or a protected window. */
+    private fun activeUiRoot(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val active = windows.firstOrNull { it.id == root.windowId }
+        if (active?.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) return root
+        root.recycle()
+        val app = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }.singleOrNull()
+            ?: return null
+        val appRoot = app.root ?: return null
+        val focus = appRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val valid = try { focus != null && focus.isVisibleToUser && isTextField(focus) &&
+            !isSecretField(focus) && !isProtectedWindow(appRoot) && !hasPasswordField(appRoot) }
+            finally { focus?.recycle() }
+        if (!valid) { appRoot.recycle(); return null }
+        return appRoot
+    }
+
     /** Also block screenshots of browser pages or apps with an active password field. */
     private fun hasPasswordField(root: AccessibilityNodeInfo?): Boolean {
         if (root == null) return false
         var visited = 0
         fun inspect(node: AccessibilityNodeInfo, depth: Int): Boolean {
             if (depth > 20 || visited++ >= 250) return false
-            if (node.isPassword) return true
+            if (isSecretField(node)) return true
             for (index in 0 until node.childCount) {
                 val child = node.getChild(index) ?: continue
                 val found = inspect(child, depth + 1)
@@ -42,15 +75,24 @@ class KumarAccessibility : AccessibilityService() {
         return inspect(root, 0)
     }
 
-    fun isProtectedApp(): Boolean = isProtectedWindow(rootInActiveWindow)
+    fun isProtectedApp(): Boolean {
+        val root = activeUiRoot()
+        return try { root == null || isProtectedWindow(root) || hasPasswordField(root) }
+        finally { root?.recycle() }
+    }
+
+    private fun safeUiRoot(): AccessibilityNodeInfo? {
+        if (getSystemService(android.os.PowerManager::class.java)?.isInteractive != true ||
+            getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true) return null
+        val root = activeUiRoot() ?: return null
+        if (isProtectedWindow(root) || hasPasswordField(root)) { root.recycle(); return null }
+        return root
+    }
 
     private fun rejectProtectedAction(): Boolean {
-        val root = rootInActiveWindow
-        val protectedScreen = root == null || isProtectedWindow(root) || hasPasswordField(root) ||
-            getSystemService(android.os.PowerManager::class.java)?.isInteractive != true ||
-            getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true
-        if (!AgentLoopGuard.shouldBlockProtectedInteraction(protectedScreen)) return false
-        Bus.log("🛡️ Действие заблокировано на защищённом экране или экране с паролем.")
+        val root = safeUiRoot()
+        if (root != null) { root.recycle(); return false }
+        Bus.log("🛡️ Действие заблокировано: активный экран недоступен или защищён.")
         return true
     }
 
@@ -165,7 +207,7 @@ class KumarAccessibility : AccessibilityService() {
             fun sensitive(node: AccessibilityNodeInfo, depth: Int): Boolean {
                 // Incomplete inspection is not permission to send pixels.
                 if (depth > 24 || ++visited > 420) return true
-                if (node.isPassword || (node.isVisibleToUser && (node.isEditable || pattern.containsMatchIn(nodeLabel(node))))) return true
+                if (isSecretField(node) || (node.isVisibleToUser && (isTextField(node) || pattern.containsMatchIn(nodeLabel(node))))) return true
                 for (i in 0 until node.childCount) {
                     val child = node.getChild(i) ?: continue
                     val blocked = try { sensitive(child, depth + 1) } finally { child.recycle() }
@@ -214,8 +256,9 @@ class KumarAccessibility : AccessibilityService() {
     }
 
     private fun nodeLabel(node: AccessibilityNodeInfo): String = (
-        if (node.isEditable) node.hintText?.toString()?.takeIf { it.isNotBlank() }
-            ?: node.contentDescription?.toString()
+        if (isTextField(node)) node.hintText?.toString()?.takeIf { it.isNotBlank() }
+            ?: node.text?.toString()?.takeIf { node.isShowingHintText && it.isNotBlank() }
+            ?: node.contentDescription?.toString()?.takeUnless { it == node.text?.toString() }
         else node.text?.toString()?.takeIf { it.isNotBlank() } ?: node.contentDescription?.toString()
     ).orEmpty().replace(Regex("[\\r\\n]+"), " ").trim()
 
@@ -232,7 +275,7 @@ class KumarAccessibility : AccessibilityService() {
         var visited = 0
         fun walk(node: AccessibilityNodeInfo, path: String, depth: Int) {
             if (depth > 24 || visited++ >= 420) return
-            if (node.isVisibleToUser && !node.isPassword) visit(node, path)
+            if (node.isVisibleToUser && !isSecretField(node)) visit(node, path)
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
                 try { walk(child, "$path.$i", depth + 1) } finally { child.recycle() }
@@ -242,34 +285,61 @@ class KumarAccessibility : AccessibilityService() {
         walk(root, "0", 0)
     }
 
-    /** A bounded, ordered accessibility tree: labels, roles and list positions, never editable text. */
+    /** A bounded, ordered accessibility tree. Input focus/value state is visible,
+     * but the editable text itself (including private drafts) is never exported. */
     fun dump(): String {
-        if (getSystemService(android.os.PowerManager::class.java)?.isInteractive != true ||
-            getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true) return ""
-        val root = rootInActiveWindow ?: return ""
+        val root = safeUiRoot() ?: return ""
         val pkg = root.packageName?.toString()?.lowercase().orEmpty()
-        if (isProtectedWindow(root) || hasPasswordField(root)) return ""
-        val sb = StringBuilder().append("Приложение: ").append(pkg).append('\n')
+        val fields = mutableListOf<String>()
+        val labels = mutableListOf<String>()
+        val inputFocus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        var focusFound = false
+        var labelChars = 0
         try {
             walkVisible(root) { node, path ->
-                if (sb.length > 2800) return@walkVisible
                 val label = nodeLabel(node)
                 val position = node.collectionItemInfo?.let { " [строка ${it.rowIndex + 1}]" }.orEmpty()
-                if (node.isEditable) sb.append(nodeRef(node, path)).append(" [поле ввода, текст скрыт] ").append(label.take(70)).append('\n')
-                else if (label.isNotBlank() && !label.contains("password", true) &&
-                    !label.contains("парол", true) && !label.contains("verification code", true)) {
-                    val role = when {
-                        node.isClickable -> "[кнопка]"
-                        node.isScrollable -> "[список]"
-                        node.isCheckable -> if (node.isChecked) "[включено]" else "[выключено]"
-                        else -> "[текст]"
+                if (isTextField(node) && node.isEnabled && !sensitiveInputLabel.containsMatchIn(label)) {
+                    val focused = node.isFocused || node == inputFocus
+                    if (fields.size < 12 || focused) {
+                        val hasValue = !node.isShowingHintText && !node.text.isNullOrEmpty()
+                        val line = nodeRef(node, path) + " " + AgentLoopGuard.fieldState(focused, hasValue) + " " + label.take(70)
+                        if (focused) { fields.add(0, line); focusFound = true } else fields.add(line)
                     }
-                    sb.append(nodeRef(node, path)).append(' ').append(role).append(position).append(' ').append(label.take(90)).append('\n')
-                } else if (node.isScrollable) sb.append("[прокручиваемый список]\n")
+                } else if (!isTextField(node) && labelChars < 2800) {
+                    val line = if (label.isNotBlank() && !label.contains("password", true) &&
+                        !label.contains("парол", true) && !label.contains("verification code", true)) {
+                        val role = when {
+                            node.isClickable -> "[кнопка]"
+                            node.isScrollable -> "[список]"
+                            node.isCheckable -> if (node.isChecked) "[включено]" else "[выключено]"
+                            else -> "[текст]"
+                        }
+                        nodeRef(node, path) + " " + role + position + " " + label.take(90)
+                    } else if (node.isScrollable) "[прокручиваемый список]" else ""
+                    if (line.isNotEmpty()) { labels.add(line); labelChars += line.length + 1 }
+                }
             }
-        } finally { root.recycle() }
-        return sb.toString().take(3000)
+            if (!focusFound && inputFocus != null && eligibleField(inputFocus)) {
+                // A virtual focused field may not appear in the bounded tree.
+                // Expose its state, not a fabricated actionable reference.
+                fields.add(0, AgentLoopGuard.fieldState(true,
+                    !inputFocus.isShowingHintText && !inputFocus.text.isNullOrEmpty()) + " " + nodeLabel(inputFocus).take(70))
+            }
+        } finally { inputFocus?.recycle(); root.recycle() }
+        val sb = StringBuilder().append("Приложение: ").append(pkg).append('
+')
+        // Important fields are always visible in the bounded report, even
+        // when a large list precedes them in the accessibility tree.
+        for (line in fields + labels) {
+            if (sb.length + line.length + 1 > 3000) break
+            sb.append(line).append('
+')
+        }
+        return sb.toString()
     }
+
+    private val sensitiveInputLabel = Regex("password|парол|pin.?code|пин.?код|verification code|код подтверж|otp|cvv|card number|номер карт", RegexOption.IGNORE_CASE)
 
     private val forbiddenTarget = Regex(
         "отправ|send|оплат|pay|перевод|перевест|transfer|удал|delete|купить|buy|заказать|подтверд|confirm|парол|password|wyślij|zapłać|usuń|kup|potwierdź",
@@ -283,7 +353,7 @@ class KumarAccessibility : AccessibilityService() {
         val isRef = text.startsWith("@ui:")
         walkVisible(root) { node, path ->
             val label = nodeLabel(node)
-            if (node.isEnabled && (label.isNotBlank() || (node.isEditable && isRef)) &&
+            if (node.isEnabled && (label.isNotBlank() || (isTextField(node) && isRef)) &&
                 !forbiddenTarget.containsMatchIn(label) &&
                 (if (isRef) nodeRef(node, path) == text else label.equals(text.trim(), true))) {
                 nodes.add(AccessibilityNodeInfo.obtain(node))
@@ -295,20 +365,23 @@ class KumarAccessibility : AccessibilityService() {
     }
 
     private fun performTarget(text: String, long: Boolean): Boolean {
-        if (rejectProtectedAction()) return false
-        val root = rootInActiveWindow ?: return false
+        val root = safeUiRoot() ?: return false
         val target = try { exactTarget(root, text) } finally { root.recycle() } ?: return false
         var n: AccessibilityNodeInfo? = target
         while (n != null) {
             val current = n
             try {
                 if (forbiddenTarget.containsMatchIn(nodeLabel(current))) return false
-                if (current.isEditable) {
-                    if (long) return false
-                    return current.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                if (isTextField(current)) {
+                    if (long || isSecretField(current) || sensitiveInputLabel.containsMatchIn(nodeLabel(current))) return false
+                    if (current.isFocused) return true
+                    // Focus can be denied on some virtual editables; only a
+                    // known non-secret text field may receive the click fallback.
+                    return current.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
+                        current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 }
                 val action = if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
-                if (current.isEnabled && current.isVisibleToUser && current.actionList.any { it.id == action }) {
+                if (current.isEnabled && current.isVisibleToUser && (current.actionList.any { it.id == action } || (!long && current.isClickable) || (long && current.isLongClickable))) {
                     return current.performAction(action)
                 }
                 n = current.parent
@@ -319,44 +392,69 @@ class KumarAccessibility : AccessibilityService() {
 
     fun click(text: String): Boolean = performTarget(text, false)
 
+    private fun eligibleField(node: AccessibilityNodeInfo): Boolean =
+        node.isEnabled && node.isVisibleToUser && isTextField(node) && !isSecretField(node) &&
+            !sensitiveInputLabel.containsMatchIn(nodeLabel(node))
+
     private fun findEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val fields = mutableListOf<AccessibilityNodeInfo>()
         walkVisible(root) { node, _ ->
-            if (node.isEditable && node.isEnabled && !node.isPassword) fields.add(AccessibilityNodeInfo.obtain(node))
+            if (eligibleField(node)) fields.add(AccessibilityNodeInfo.obtain(node))
         }
         if (fields.size == 1) return fields[0]
         fields.forEach { it.recycle() }
         return null
     }
 
-    fun typeText(text: String): Boolean {
-        if (rejectProtectedAction()) return false
-        val root = rootInActiveWindow ?: return false
-        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable && it.isVisibleToUser } ?: findEditable(root) ?: return false
-        if (node.isPassword) {
-            Bus.log("🛡️ Ввод в поле пароля заблокирован.")
-            return false
+    /** ACTION_SET_TEXT only, never clipboard/IME submit. Verify locally;
+     * report status without exporting any text already present in the field. */
+    fun typeTextResult(text: String): String {
+        val root = safeUiRoot() ?: return "действие заблокировано: активный экран недоступен или защищён"
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null && isTextField(focused) && (isSecretField(focused) || sensitiveInputLabel.containsMatchIn(nodeLabel(focused)))) {
+            focused.recycle(); root.recycle()
+            return "действие заблокировано: защищённое поле ввода"
         }
-        val b = Bundle()
-        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+        val node = if (focused != null && eligibleField(focused)) focused
+                   else { focused?.recycle(); findEditable(root) }
+        if (node == null) {
+            root.recycle()
+            return "действие не выполнено: нет однозначного доступного поля ввода; выбери видимое поле или другой безопасный путь"
+        }
+        try {
+            if (!node.isFocused) {
+                val focusedOk = node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
+                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (!focusedOk) return "действие не выполнено: Android не смог сфокусировать поле ввода"
+            }
+            val b = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b))
+                return "действие не выполнено: Android отклонил ввод текста в поле"
+            // Verify against the requested text only on-device. Some apps
+            // replace the node as search results arrive; then acceptance is
+            // known, but exact value still needs a fresh observation.
+            Thread.sleep(100)
+            val verified = node.refresh() && !isSecretField(node) && node.text?.toString() == text
+            return if (verified) "текст введён и подтверждён в поле; не повторяй ввод, проверь результаты на новом экране"
+                else "Android принял действие ввода; проверь результаты на новом экране, точный текст скрыт"
+        } finally { node.recycle(); root.recycle() }
     }
 
     fun enter(): Boolean {
-        if (rejectProtectedAction()) return false
-        val root = rootInActiveWindow ?: return false
-        val pkg = root.packageName?.toString()?.lowercase().orEmpty()
-        if (listOf("telegram", "whatsapp", "viber", "messenger", "signal", "discord", "kumar", "instagram", "mms").any { pkg.contains(it) }) return false
-        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable && it.isVisibleToUser } ?: findEditable(root) ?: return false
-        if (node.isPassword) {
-            Bus.log("🛡️ Отправка формы из поля пароля заблокирована.")
-            return false
-        }
-        if (!Regex("поиск|search|szukaj|buscar|recherche|suche", RegexOption.IGNORE_CASE).containsMatchIn(nodeLabel(node))) return false
-        if (Build.VERSION.SDK_INT >= 30) {
-            return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-        }
-        return false
+        val root = safeUiRoot() ?: return false
+        try {
+            val pkg = root.packageName?.toString()?.lowercase().orEmpty()
+            if (listOf("telegram", "whatsapp", "viber", "messenger", "signal", "discord", "kumar", "instagram", "mms").any { pkg.contains(it) }) return false
+            val focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            val node = if (focus != null && eligibleField(focus)) focus else { focus?.recycle(); findEditable(root) } ?: return false
+            try {
+                if (!Regex("поиск|search|szukaj|buscar|recherche|suche", RegexOption.IGNORE_CASE).containsMatchIn(nodeLabel(node))) return false
+                if (Build.VERSION.SDK_INT >= 30) return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                return false
+            } finally { node.recycle() }
+        } finally { root.recycle() }
     }
 
     fun longPress(text: String): Boolean = performTarget(text, true)
@@ -377,8 +475,7 @@ class KumarAccessibility : AccessibilityService() {
     }
 
     fun scroll(down: Boolean): Boolean {
-        if (rejectProtectedAction()) return false
-        val root = rootInActiveWindow ?: return false
+        val root = safeUiRoot() ?: return false
         val containers = mutableListOf<AccessibilityNodeInfo>()
         try {
             walkVisible(root) { node, _ ->
