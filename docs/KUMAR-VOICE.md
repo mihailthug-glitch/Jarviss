@@ -24,3 +24,29 @@ text and works after download without access to the AI server.
 
 Validate the signature voice via JVM DSP tests, real CPU synthesis with the
 pinned archive, and a physical Android device after verified installation.
+
+## Kumar Live (Supertonic 3)
+
+The new default requested by the project owner is **Kumar Live — deep**.
+After the device user accepts the model licence, downloads the model once,
+and activates local neural voice, speaker 8 is selected by default; speaker
+5 is the energetic alternative. Signature and Dmitri remain selectable
+local fallbacks. If the Live licence is declined, no Live archive is
+downloaded and the previous on-device profile remains available.
+
+- Model card: https://huggingface.co/Supertone/supertonic-3
+- Model licence: BigScience Open RAIL-M, included in
+  `app/src/main/assets/licences/supertonic-3.txt`; the app links usage to
+  explicit acceptance. The model weights are not embedded or republished.
+- Official converted archive:
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2
+- SHA-256: 82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427
+- Archive size ~128.8 MB; resident voice model inference tested on local CPU
+  using sherpa-onnx 1.13.5, 2 threads, Russian language tag, 8 generation
+  steps, speed 1.02. On the test computer speaker 8 produced ~7 seconds of
+  speech in ~2.4 seconds, process RSS ~319 MB. Phone performance not measured.
+- KumarLiveTone preserves the generated phrase's actual pitch and timing.
+  It only balances gain, reduces low-frequency rumble, and softens peaks.
+- For a fresh offline test, stop the assistant, enable airplane mode after
+  model installation, and press the local preview button; unlike previous
+  cached preview, this path forcibly resynthesizes with the installed model.
