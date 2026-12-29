@@ -42,6 +42,25 @@ internal object AgentLoopGuard {
         else -> "снимок экрана изменился"
     }
 
+    /**
+     * Navigation is state-dependent. Repeating a scroll on a different viewport
+     * is valid; repeating it on the same viewport (or cycling back to one) is not.
+     * Other actions remain one-shot, avoiding repeated side effects.
+     */
+    fun attemptKey(action: JSONObject, snapshot: String?): String =
+        if (action.optString("type") in setOf("scroll", "swipe", "click", "long_press", "back", "wait")) {
+            actionKey(action) + "|screen=" + (snapshot?.takeIf { it.isNotBlank() } ?: "(unknown)")
+        } else actionKey(action)
+
+    fun needsFreshScreen(type: String): Boolean =
+        type in setOf("open_app", "open_chat", "open_url", "search", "maps_search",
+            "settings_panel", "app_info", "play_music", "scroll", "swipe", "click",
+            "long_press", "type", "enter", "back", "home", "recents", "notifications", "wait")
+
+    fun isScreenAction(type: String): Boolean =
+        type in setOf("scroll", "swipe", "click", "long_press", "type", "enter",
+            "back", "home", "recents", "notifications")
+
     /** Canonical JSON key: object property order must not bypass duplicate-action protection. */
     fun actionKey(action: JSONObject): String {
         val canonical = JSONObject()

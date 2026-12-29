@@ -345,16 +345,10 @@ class MainActivity : Activity() {
         // Settings only: the assistant dialog itself lives in Chats.
         onReply = { answer -> messengerView?.addKumarAiLine("assistant", answer) }
         fun sendPhoneCommand(text: String) {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                shortToast("Помощнику нужен доступ к микрофону")
-                pendingTextCommandAction = { sendPhoneCommand(text) }
-                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MIC_TEXT_COMMAND)
-                return
-            }
             val command = Intent(this, JarvisService::class.java)
                 .setAction(JarvisService.ACTION_COMMAND).putExtra(JarvisService.EXTRA_TEXT, text.take(500))
             try { if (JarvisService.running) startService(command) else startForegroundService(command) }
-            catch (e: Exception) { log("❌ Не удалось отправить команду: ${e.message}") }
+            catch (e: Exception) { log("❌ Не удалось отправить команду: ${e.message}"); messengerView?.updateKumarAgentStatus("Готов") }
         }
 
         // --- Account ---
@@ -474,7 +468,7 @@ class MainActivity : Activity() {
             p.edit().putBoolean("secure_screen", enabled).apply()
             applySecureScreen()
         }
-        addSwitch(privacy, "share_screen_context", "Передача экрана для ИИ", "После включения отправляет Gemini видимый текст и снимок текущего экрана для понимания интерфейса. Не включай в банковских и приватных приложениях.", p.getBoolean("share_screen_context", false)) { enabled ->
+        addSwitch(privacy, "share_screen_context", "Передача экрана для ИИ", "После включения агент передаёт модели видимые элементы интерфейса во время команды. Текст полей ввода скрыт; защищённые экраны блокируются.", p.getBoolean("share_screen_context", false)) { enabled ->
             p.edit().putBoolean("share_screen_context", enabled).apply()
             log(if (enabled) "✅ Передача текста и снимков экрана ВКЛЮЧЕНА. Не используй её в банковских и приватных приложениях." else "⏸ Передача экрана ВЫКЛЮЧЕНА.")
         }
@@ -576,6 +570,9 @@ class MainActivity : Activity() {
         val content = FrameLayout(this)
         messenger.onKumarTalk = { talkNow() }
         messenger.onKumarPhoneCommand = { sendPhoneCommand(it) }
+        messenger.onKumarCancelCommand = {
+            if (JarvisService.running) startService(Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_CANCEL))
+        }
         content.addView(feed, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(messenger, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val communityPage = KumarPull.wrap(communities) { done -> communities.onSelected(); KumarPull.later(communities, done) }
@@ -750,6 +747,7 @@ class MainActivity : Activity() {
         Bus.listener = { line ->
             runOnUiThread {
                 log(line)
+                if (line.startsWith("AI Agent: ")) messengerView?.updateKumarAgentStatus(line.removePrefix("AI Agent: "))
                 for (prefix in listOf("Кумар: ", "Кумар (Википедия): ")) {
                     if (line.startsWith(prefix)) onReply?.invoke(line.removePrefix(prefix))
                 }

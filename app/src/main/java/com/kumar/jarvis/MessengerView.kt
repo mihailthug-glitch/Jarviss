@@ -134,6 +134,25 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private var activeConvId: String? = null
     private var activeKumarAi = false
     private var kumarAiMessages = JSONArray()
+    private var kumarAgentMessages = JSONArray()
+    private var kumarAgentMode = true
+    private var kumarAgentRunning = false
+    private var kumarAiStatus: TextView? = null
+    private var kumarAiSending = false
+    private var kumarAiRevision = 0
+    private var kumarAiScope = ""
+    private fun currentAiScope() = Auth.username(ctx) + "|" + Brain.prefs(ctx).getString("url", "")
+    private fun checkAiScope() {
+        val scope = currentAiScope()
+        if (scope != kumarAiScope) {
+            kumarAiScope = scope
+            kumarAiMessages = JSONArray()
+            kumarAgentMessages = JSONArray()
+            kumarAiSending = false
+            kumarAgentRunning = false
+            kumarAiRevision++
+        }
+    }
     private var kumarAiHost: LinearLayout? = null
     private var kumarAiScroll: ScrollView? = null
     private var kumarAiInput: EditText? = null
@@ -1235,7 +1254,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun loadCurrentScreen() {
         if (activeKumarAi) {
-            loadKumarAiHistory()
+            // AI history is loaded on entry or manual refresh, never by messenger polling.
         } else if (activeConvId == null) {
             loadConversations()
         } else {
@@ -1523,9 +1542,9 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         activeKumarAi = true
         activeConvId = null
         activeConversation = null
-        kumarAiMessages = JSONArray()
+        checkAiScope()
         build()
-        loadKumarAiHistory()
+        if (!kumarAgentMode) loadKumarAiHistory()
     }
 
     private fun closeKumarAiChat() {
@@ -1533,6 +1552,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         kumarAiInput = null
         kumarAiHost = null
         kumarAiScroll = null
+        kumarAiStatus = null
         build()
         loadConversations()
     }
@@ -1548,27 +1568,35 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         }
         top.addView(flatIcon(R.drawable.ic_back, "Назад к чатам") { closeKumarAiChat() },
             LinearLayout.LayoutParams(dp(44), dp(44)))
-        val avatar = FrameLayout(ctx).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(255, 54, 75), Color.rgb(115, 7, 28))).apply { cornerRadius = dp(14).toFloat() }
-            addView(tv("K", 24f, Color.WHITE, true).apply { gravity = Gravity.CENTER },
-                FrameLayout.LayoutParams(-1, -1))
-        }
-        top.addView(avatar, LinearLayout.LayoutParams(dp(40), dp(40)))
+        top.addView(KumarAvatarView(ctx), LinearLayout.LayoutParams(dp(54), dp(54)))
         val title = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
-        title.addView(tv("Кумар ИИ", 15f, pal.text, true))
-        title.addView(tv("Личный чат", 11f, pal.muted))
+        title.addView(tv("KUMAR AI · Studio", 17f, pal.text, true))
+        kumarAiStatus = tv(if (kumarAgentRunning) "Агент работает" else "●  Готов к работе", 11f, pal.accent)
+        title.addView(kumarAiStatus!!)
         top.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(tv("⋮", 22f, pal.muted, true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(4), dp(4), dp(4))
             setOnClickListener {
+                if (kumarAgentMode) {
+                    if (kumarAgentRunning) { toast("Сначала останови текущую задачу."); return@setOnClickListener }
+                    GlassDialog.Builder(ctx).setTitle("Очистить локальную историю?")
+                        .setNegativeButton("Отмена")
+                        .setPositiveButton("Очистить") { _, _ ->
+                            kumarAgentMessages = JSONArray(); renderKumarAiMessages()
+                        }.show()
+                    return@setOnClickListener
+                }
+                if (kumarAiSending) { toast("Дождись ответа."); return@setOnClickListener }
                 GlassDialog.Builder(ctx).bottom().setItems(arrayOf("Очистить историю")) { _, _ ->
                     GlassDialog.Builder(ctx).setTitle("Очистить историю?")
                         .setMessage("Все сообщения этого AI-диалога будут удалены.")
                         .setNegativeButton("Отмена")
                         .setPositiveButton("Очистить") { _, _ ->
+                            val revision = ++kumarAiRevision
+                            val scope = currentAiScope()
                             kumarChatRequest(JSONObject().put("action", "clear")) { data, error ->
+                                if (revision != kumarAiRevision || scope != currentAiScope()) return@kumarChatRequest
                                 if (error != null) toast(error) else {
                                     kumarAiMessages = data?.optJSONArray("messages") ?: JSONArray()
                                     renderKumarAiMessages()
@@ -1579,7 +1607,17 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             }
         })
         root.addView(top)
-
+        val modes = LinearLayout(ctx).apply { setPadding(dp(12), dp(9), dp(12), dp(6)) }
+        modes.addView(Glass.pillButton(ctx, "Диалог", !kumarAgentMode) {
+            if (kumarAgentMode) { kumarAgentMode = false; build(); loadKumarAiHistory() }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        modes.addView(Glass.pillButton(ctx, "⚡ Агент", kumarAgentMode) {
+            if (!kumarAgentMode) { kumarAgentMode = true; build() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(modes)
+        root.addView(tv(if (kumarAgentMode) "АНАЛИЗ → ДЕЙСТВИЕ → ПРОВЕРКА" else "ЛИЧНЫЙ ДИАЛОГ · ИСТОРИЯ", 10f, pal.muted, true).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(6))
+        })
         val host = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(14), dp(14), dp(14))
@@ -1587,18 +1625,13 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
         kumarAiHost = host
         val scroll = ScrollView(ctx).apply { isFillViewport = true; addView(host) }
         kumarAiScroll = scroll
-        root.addView(KumarPull.wrap(scroll) { done -> loadKumarAiHistory(done) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         val actions = LinearLayout(ctx).apply { setPadding(dp(10), dp(2), dp(10), dp(6)) }
-        actions.addView(Glass.pillButton(ctx, "🎙  Говорить", true) { onKumarTalk?.invoke() },
+        actions.addView(Glass.pillButton(ctx, "🎙  Голос", false) { onKumarTalk?.invoke() },
             LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
-        actions.addView(Glass.pillButton(ctx, "⚡  Выполнить на телефоне", false) {
-            val command = kumarAiInput?.text?.toString()?.trim().orEmpty()
-            if (command.isEmpty()) toast("Сначала напиши команду.")
-            else {
-                kumarAiInput?.setText("")
-                addKumarAiLine("user", command)
-                onKumarPhoneCommand?.invoke(command)
-            }
+        actions.addView(Glass.pillButton(ctx, "■  Остановить", false) {
+            onKumarCancelCommand?.invoke()
+            updateKumarAgentStatus("Остановлено")
         }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(actions)
         val composer = LinearLayout(ctx).apply {
@@ -1607,7 +1640,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             background = round(pal.glass, 26, pal.hair)
         }
         val input = EditText(ctx).apply {
-            hint = "Напиши Кумару…"
+            hint = if (kumarAgentMode) "Что сделать на телефоне?" else "Спроси Кумара…"
             setTextColor(pal.text); setHintTextColor(pal.muted); textSize = sp(14f)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             minLines = 1; maxLines = 4
@@ -1620,7 +1653,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
             gravity = Gravity.CENTER
             background = round(pal.accent, 22)
             setPadding(dp(13), dp(9), dp(13), dp(9))
-            setOnClickListener { sendKumarAiMessage() }
+            setOnClickListener { if (kumarAgentMode) sendKumarAgentMessage() else sendKumarAiMessage() }
             Glass.pressable(this)
         }, LinearLayout.LayoutParams(dp(46), dp(46)).apply { leftMargin = dp(8) })
         root.addView(composer, LinearLayout.LayoutParams(-1, -2).apply {
@@ -1666,16 +1699,35 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
     private fun renderKumarAiMessages() {
         val host = kumarAiHost ?: return
         host.removeAllViews()
-        if (kumarAiMessages.length() == 0) {
-            host.addView(KumarAvatarView(ctx), LinearLayout.LayoutParams(dp(132), dp(132)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20)
+        val entries = if (kumarAgentMode) kumarAgentMessages else kumarAiMessages
+        if (entries.length() == 0) {
+            val hero = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(18), dp(8), dp(18), dp(20))
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(pal.panel, pal.bg, pal.cardFill)).apply {
+                    cornerRadius = dp(26).toFloat(); setStroke(dp(1), pal.hair)
+                }
+            }
+            hero.addView(KumarAvatarView(ctx), LinearLayout.LayoutParams(dp(154), dp(154)))
+            hero.addView(tv(if (kumarAgentMode) "Твой личный агент" else "Твой личный Кумар", 21f, pal.text, true).apply { gravity = Gravity.CENTER })
+            hero.addView(tv(if (kumarAgentMode) "Напиши цель. Кумар сам разбивает её на шаги и проверяет результат."
+                else "Задай любой вопрос, обсуди идею или попроси помочь разобраться.", 13f, pal.muted).apply {
+                gravity = Gravity.CENTER; setPadding(dp(8), dp(8), dp(8), dp(14))
             })
-            host.addView(tv("Я Кумар. Пиши сюда, история нашего диалога будет доступна после повторного входа.", 13f, pal.muted).apply {
-                gravity = Gravity.CENTER; setPadding(dp(24), dp(28), dp(24), dp(28))
-            })
+            if (kumarAgentMode) {
+                for (suggestion in listOf("Открой настройки Wi-Fi", "Найди в приложении нужный раздел", "Открой приложение и перейди к нужному элементу")) {
+                    hero.addView(Glass.pillButton(ctx, suggestion, false) {
+                        kumarAiInput?.setText(suggestion)
+                        kumarAiInput?.setSelection(suggestion.length)
+                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+                }
+            }
+            host.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
-        for (i in 0 until kumarAiMessages.length()) {
-            val item = kumarAiMessages.optJSONObject(i) ?: continue
+        for (i in 0 until entries.length()) {
+            val item = entries.optJSONObject(i) ?: continue
             val mine = item.optString("role") == "user"
             val line = LinearLayout(ctx).apply {
                 gravity = if (mine) Gravity.END else Gravity.START
@@ -1697,18 +1749,45 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     var onKumarTalk: (() -> Unit)? = null
     var onKumarPhoneCommand: ((String) -> Unit)? = null
+    var onKumarCancelCommand: (() -> Unit)? = null
+
+    fun updateKumarAgentStatus(status: String) {
+        checkAiScope()
+        kumarAgentRunning = status != "Готов" && status != "Остановлено"
+        kumarAiStatus?.text = "●  $status"
+    }
+
+    private fun sendKumarAgentMessage() {
+        checkAiScope()
+        if (kumarAgentRunning) { toast("Агент уже выполняет задачу. Можно остановить её."); return }
+        val input = kumarAiInput ?: return
+        val command = input.text.toString().trim()
+        if (command.isBlank()) return
+        if (command.length > 500) { toast("Максимум 500 символов для команды."); return }
+        if (onKumarPhoneCommand == null) { toast("Агент недоступен."); return }
+        input.setText("")
+        kumarAgentMessages.put(JSONObject().put("role", "user").put("text", command))
+        updateKumarAgentStatus("Анализ")
+        renderKumarAiMessages()
+        onKumarPhoneCommand?.invoke(command)
+    }
 
     /** Shows a voice or phone-command exchange in the open Kumar AI dialog. */
     fun addKumarAiLine(role: String, text: String) {
-        if (!activeKumarAi || text.isBlank()) return
-        kumarAiMessages.put(JSONObject().put("role", role).put("text", text))
-        renderKumarAiMessages()
+        checkAiScope()
+        if (text.isBlank()) return
+        kumarAgentMessages.put(JSONObject().put("role", role).put("text", text))
+        if (activeKumarAi && kumarAgentMode) renderKumarAiMessages()
     }
 
     private fun loadKumarAiHistory(onDone: (() -> Unit)? = null) {
+        checkAiScope()
+        if (kumarAiSending || kumarAgentMode) { onDone?.invoke(); return }
+        val revision = ++kumarAiRevision
+        val scope = currentAiScope()
         kumarChatRequest(JSONObject().put("action", "history")) { data, error ->
             onDone?.invoke()
-            if (!activeKumarAi) return@kumarChatRequest
+            if (!activeKumarAi || kumarAgentMode || revision != kumarAiRevision || scope != currentAiScope()) return@kumarChatRequest
             if (data != null) {
                 kumarAiMessages = data.optJSONArray("messages") ?: JSONArray()
                 renderKumarAiMessages()
@@ -1718,20 +1797,26 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
 
     private fun sendKumarAiMessage() {
         val input = kumarAiInput ?: return
+        checkAiScope()
+        if (kumarAiSending) { toast("Кумар ещё отвечает."); return }
         val value = input.text.toString().trim()
         if (value.isBlank()) return
         if (value.length > 2000) { toast("Максимум 2000 символов."); return }
         input.setText("")
         val pending = JSONObject().put("role", "user").put("text", value).put("ts", System.currentTimeMillis() / 1000.0)
+        kumarAiSending = true
+        val revision = ++kumarAiRevision
+        val scope = currentAiScope()
         kumarAiMessages.put(pending)
         renderKumarAiMessages()
         kumarChatRequest(JSONObject().put("action", "send").put("text", value)) { data, error ->
-            if (!activeKumarAi) return@kumarChatRequest
+            if (scope != currentAiScope() || revision != kumarAiRevision) return@kumarChatRequest
+            kumarAiSending = false
             if (data != null) {
                 kumarAiMessages = data.optJSONArray("messages") ?: kumarAiMessages
-                renderKumarAiMessages()
+                if (activeKumarAi && !kumarAgentMode) renderKumarAiMessages()
             } else {
-                toast(error ?: "Кумар пока не ответил. Сообщение сохранено на сервере.")
+                toast(error ?: "Кумар пока не ответил. Проверь историю перед повтором.")
                 loadKumarAiHistory()
             }
         }
@@ -1747,6 +1832,7 @@ class MessengerView(private val ctx: Context) : FrameLayout(ctx) {
                 val base = (Brain.prefs(ctx).getString("url", Brain.DEFAULT_SERVER_URL) ?: Brain.DEFAULT_SERVER_URL).trim().trimEnd('/')
                 if (!base.startsWith("https://")) throw IllegalStateException("Для чата требуется HTTPS.")
                 connection = (URL("$base/jarvis/kumar-chat").openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"; connectTimeout = 10000; readTimeout = 60000; doOutput = true
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")

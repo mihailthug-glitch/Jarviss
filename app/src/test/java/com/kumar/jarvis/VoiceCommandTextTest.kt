@@ -7,6 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceCommandTextTest {
+    @Test fun complexGoalsNeverUseOfflineShortcut() {
+        assertTrue(VoiceCommandText.useLocalFastPath("включи фонарик"))
+        assertFalse(VoiceCommandText.useLocalFastPath("открой приложение и выбери двадцатую строку"))
+        assertFalse(VoiceCommandText.useLocalFastPath("включи фонарик, если темно, и открой настройки"))
+        assertFalse(VoiceCommandText.useLocalFastPath("найди в приложении третий контакт"))
+    }
+
     @Test fun extractsRussianWakeWordCommand() {
         assertEquals("включи фонарик", VoiceCommandText.commandAfterWake("Кумар, включи фонарик"))
     }
