@@ -12,11 +12,23 @@ import java.security.MessageDigest
 /** Проверка новой версии в GitHub Releases. Tag build-signed-N совпадает с versionCode; старые build-N versionName тоже поддерживаются. */
 object Updater {
     const val REPO = "mihailthug-glitch/Jarviss"
+    private const val SUCCESSFUL_CHECK_KEY = "update_success_checked_at_v2"
+    private const val CACHE_TTL_MS = 3 * 3600_000L
     data class Info(val build: Int, val apkUrl: String, val pageUrl: String, val notes: String, val sha256: String = "")
 
     internal fun releaseBuildNumber(versionName: String?, versionCode: Int): Int =
         Regex("^build-(\\d+)$").find(versionName.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
             ?: versionCode
+
+    internal fun isFreshSuccessfulCheck(now: Long, checkedAt: Long): Boolean =
+        checkedAt > 0L && now >= checkedAt && now - checkedAt < CACHE_TTL_MS
+
+    /** Prefer the device ABI order, then the universal APK. Never install a random split. */
+    internal fun selectCompatibleApk(
+        supportedAbis: List<String>, assets: Map<String, Pair<String, String>>
+    ): Pair<String, String>? = supportedAbis.asSequence()
+        .mapNotNull { abi -> assets["Jarviss-$abi.apk"] }
+        .firstOrNull() ?: assets["Jarviss.apk"]
 
     fun currentBuild(ctx: Context): Int = try {
         val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
@@ -29,13 +41,14 @@ object Updater {
         val app = ctx.applicationContext
         val p = Brain.prefs(app)
         val now = System.currentTimeMillis()
-        if (!force && now - p.getLong("update_checked_at", 0L) < 3 * 3600_000L) {
-            // свежая проверка уже была — показываем сохранённый результат
+        if (!force && isFreshSuccessfulCheck(now, p.getLong(SUCCESSFUL_CHECK_KEY, 0L))) {
             val b = p.getInt("update_build", 0)
             val u = p.getString("update_url", "") ?: ""
-            if (b > currentBuild(app) && u.isNotBlank()) {
-                post { cb(Info(b, u, p.getString("update_page", u) ?: u, p.getString("update_notes", "") ?: "", p.getString("update_sha256", "") ?: ""), null) }
-            }
+            val cached = if (b > currentBuild(app) && u.isNotBlank()) {
+                Info(b, u, p.getString("update_page", u) ?: u, p.getString("update_notes", "") ?: "", p.getString("update_sha256", "") ?: "")
+            } else null
+            // Callers must also finish their UI when there is no newer version.
+            post { cb(cached, null) }
             return
         }
         Thread {
@@ -43,49 +56,50 @@ object Updater {
             var err: String? = null
             try {
                 val c = URL("https://api.github.com/repos/$REPO/releases?per_page=15").openConnection() as HttpURLConnection
-                c.connectTimeout = 6000; c.readTimeout = 8000
-                c.setRequestProperty("Accept", "application/vnd.github+json")
-                c.setRequestProperty("User-Agent", "KumarJarviss")
-                if (c.responseCode != 200) err = "GitHub ответил ${c.responseCode}"
-                else {
-                    val arr = JSONArray(c.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
-                    var best = -1
-                    for (i in 0 until arr.length()) {
-                        val r = arr.getJSONObject(i)
-                        if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
-                        val n = Regex("^build-signed-(\\d+)$").find(r.optString("tag_name"))?.groupValues?.get(1)?.toIntOrNull() ?: continue
-                        if (n <= best) continue
-                        val assets = r.optJSONArray("assets") ?: continue
-                        val apkAssets = mutableMapOf<String, Pair<String, String>>()
-                        for (j in 0 until assets.length()) {
-                            val asset = assets.getJSONObject(j)
-                            val name = asset.optString("name")
-                            val url = asset.optString("browser_download_url")
-                            if (name.endsWith(".apk") && url.startsWith("https://")) {
-                                val digest = asset.optString("digest").removePrefix("sha256:")
-                                apkAssets[name] = url to digest.takeIf { it.matches(Regex("^[0-9a-fA-F]{64}$")) }.orEmpty()
+                try {
+                    c.connectTimeout = 6000; c.readTimeout = 8000
+                    c.setRequestProperty("Accept", "application/vnd.github+json")
+                    c.setRequestProperty("User-Agent", "KumarJarviss")
+                    if (c.responseCode != 200) err = "GitHub ответил ${c.responseCode}"
+                    else {
+                        val arr = JSONArray(c.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
+                        var best = -1
+                        for (i in 0 until arr.length()) {
+                            val r = arr.getJSONObject(i)
+                            if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
+                            val n = Regex("^build-signed-(\\d+)$").find(r.optString("tag_name"))?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                            if (n <= best) continue
+                            val assets = r.optJSONArray("assets") ?: continue
+                            val apkAssets = mutableMapOf<String, Pair<String, String>>()
+                            for (j in 0 until assets.length()) {
+                                val asset = assets.getJSONObject(j)
+                                val name = asset.optString("name")
+                                val url = asset.optString("browser_download_url")
+                                if (name.endsWith(".apk") && url.startsWith("https://")) {
+                                    val digest = asset.optString("digest").removePrefix("sha256:")
+                                    apkAssets[name] = url to digest.takeIf { it.matches(Regex("^[0-9a-fA-F]{64}$")) }.orEmpty()
+                                }
                             }
+                            val selected = selectCompatibleApk(Build.SUPPORTED_ABIS.toList(), apkAssets)
+                            val apk = selected?.first.orEmpty()
+                            if (apk.isBlank()) continue
+                            best = n
+                            result = Info(n, apk, r.optString("html_url", apk), r.optString("body", "").take(1800), selected?.second.orEmpty())
                         }
-                        val preferred = Build.SUPPORTED_ABIS.asSequence()
-                            .mapNotNull { abi -> apkAssets["Jarviss-$abi.apk"] }
-                            .firstOrNull()
-                        val selected = preferred ?: apkAssets["Jarviss.apk"] ?: apkAssets.values.firstOrNull()
-                        val apk = selected?.first.orEmpty()
-                        if (apk.isBlank()) continue
-                        best = n
-                        result = Info(n, apk, r.optString("html_url", apk), r.optString("body", "").take(1800), selected?.second.orEmpty())
                     }
-                }
-                c.disconnect()
+                } finally { c.disconnect() }
             } catch (e: Exception) { err = e.message ?: "нет связи" }
-            val info = result
-            p.edit().putLong("update_checked_at", now)
-                .putInt("update_build", info?.build ?: 0)
-                .putString("update_url", info?.apkUrl ?: "")
-                .putString("update_page", info?.pageUrl ?: "")
-                .putString("update_notes", info?.notes ?: "")
-                .putString("update_sha256", info?.sha256 ?: "")
-                .apply()
+            // A transient failure must never masquerade as a successful no-update result.
+            val info = if (err == null) result else null
+            if (err == null) {
+                p.edit().putLong(SUCCESSFUL_CHECK_KEY, now)
+                    .putInt("update_build", info?.build ?: 0)
+                    .putString("update_url", info?.apkUrl ?: "")
+                    .putString("update_page", info?.pageUrl ?: "")
+                    .putString("update_notes", info?.notes ?: "")
+                    .putString("update_sha256", info?.sha256 ?: "")
+                    .apply()
+            }
             post { cb(if (info != null && info.build > currentBuild(app)) info else null, err) }
         }.start()
     }
