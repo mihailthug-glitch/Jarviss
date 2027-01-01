@@ -332,7 +332,7 @@ class MainActivity : Activity() {
         // The previous callback could beat setContentView() on a fast network and lose the popup.
         root.post outer@{
             if (!isFinishing && !isDestroyed) {
-                Updater.check(this, true) { info, _ ->
+                Updater.check(this, false) { info, _ ->
                     root.post inner@{
                         if (isFinishing || isDestroyed) return@inner
                         showUpdate(info, false)
